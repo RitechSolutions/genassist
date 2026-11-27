@@ -3,6 +3,7 @@ import re
 import secrets
 import string
 import unicodedata
+from contextlib import contextmanager
 from contextvars import ContextVar
 from typing import Optional
 from uuid import UUID
@@ -47,6 +48,25 @@ def hash_api_key(raw_key: str) -> str:
 
 def get_current_user_id() -> UUID:
     return socket_user_id.get() or (context.get("user_id") if context.exists() else None)
+
+@contextmanager
+def run_as_user(user_id: Optional[UUID]):
+    """Make get_current_user_id() return `user_id` inside the block.
+
+    Background jobs have no request user, so rows they create or change would
+    get no created_by / updated_by. Wrap the job's work in this with the user
+    it runs for (for example the owner of what it works on). The previous user
+    comes back when the block ends, also on error. Inside an HTTP request,
+    None falls back to the request's user (see get_current_user_id). Code
+    that reads the request context directly, such as group scoping, does not
+    see this user.
+    """
+    token = socket_user_id.set(user_id)
+    try:
+        yield
+    finally:
+        socket_user_id.reset(token)
+
 
 def get_current_operator_id() -> UUID:
     return context.get("operator_id") if context.exists() else None

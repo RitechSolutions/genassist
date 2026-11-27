@@ -4,11 +4,13 @@ Celery tasks for ML model pipeline execution.
 
 import logging
 import os
+from contextlib import ExitStack
 from uuid import UUID
 from typing import Dict, Any
 from pathlib import Path
 
 from celery import shared_task
+from app.auth.utils import run_as_user
 from app.dependencies.injector import injector
 from app.db.multi_tenant_session import multi_tenant_manager
 from app.core.tenant_scope import get_tenant_context
@@ -174,6 +176,8 @@ async def execute_pipeline_run_async(run_id: UUID):
     session_factory = multi_tenant_manager.get_tenant_session_factory(tenant_id)
 
     async with session_factory() as session:
+        # Holds the run's user while it executes; released in the finally below.
+        run_user = ExitStack()
         try:
             run_repository = MLModelPipelineRunRepository(session)
             artifact_repository = MLModelPipelineArtifactRepository(session)
@@ -193,6 +197,11 @@ async def execute_pipeline_run_async(run_id: UUID):
                         )
                         return None  # Skip this tenant - run doesn't belong to it
                     raise
+                # Rows this run writes (the trained model, its artifacts, the
+                # run's status) record the user the run belongs to: whoever
+                # pressed Run now, or the pipeline's owner for a scheduled run.
+                run_user.enter_context(run_as_user(run.created_by))
+
                 if not should_execute_run("Pipeline run", run_id, run.status):
                     if was_abandoned_by_worker(run.status):
                         await _fail_abandoned_run(run_repository, session, run_id, tenant_id)
@@ -327,6 +336,7 @@ async def execute_pipeline_run_async(run_id: UUID):
                 except Exception as update_error:
                     logger.error(f"Error updating run status: {str(update_error)}")
         finally:
+            run_user.close()
             # Ensure session is properly closed
             await session.close()
 
@@ -475,10 +485,13 @@ async def check_and_execute_scheduled_pipelines_async():
                                 workflow_id=config.workflow_id,
                             )
 
-                            run = await run_repository.create(run_data)
-                            # Commit the run before dispatch so the executing worker
-                            # (a separate session) can find it (repos only flush now).
-                            await session.commit()
+                            # A scheduled run belongs to the pipeline's owner, so
+                            # the run (and what it trains) records them.
+                            with run_as_user(config.created_by):
+                                run = await run_repository.create(run_data)
+                                # Commit the run before dispatch so the executing worker
+                                # (a separate session) can find it (repos only flush now).
+                                await session.commit()
 
                             # Queue async execution (import here to avoid circular imports)
                             from app.tasks.ml_model_pipeline_tasks import (
