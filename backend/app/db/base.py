@@ -7,12 +7,11 @@ from sqlalchemy import UUID, Column
 
 from sqlalchemy.orm import Mapped, mapped_column
 
-from app.auth.utils import get_current_user_id
-
 
 class AuditMixin:
-    created_by = Column(UUID(as_uuid=True), nullable=True,
-                        default=get_current_user_id())
+    # Both are filled by the before_flush listener in db/models/audit_log.py
+    # from the user the request or background job runs as.
+    created_by = Column(UUID(as_uuid=True), nullable=True, default=None)
     updated_by = Column(UUID(as_uuid=True), nullable=True, default=None)
 
 
