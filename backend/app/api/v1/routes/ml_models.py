@@ -49,10 +49,17 @@ from app.modules.workflow.engine.nodes.ml.training_file_readers import (
 )
 from app.modules.workflow.engine.utils import has_volatile_template_vars
 from app.schemas.file import FileBase, FileUploadResponse
-from app.schemas.ml_model import MLModelCreate, MLModelRead, MLModelUpdate, is_in_ml_models_dir
+from app.schemas.ml_model import (
+    MLModelCreate,
+    MLModelRead,
+    MLModelUpdate,
+    MLModelVersionRead,
+    is_in_ml_models_dir,
+)
 from app.services.app_settings import AppSettingsService
 from app.services.file_manager import FileManagerService
 from app.services.ml_model_manager import get_ml_model_manager
+from app.services.ml_model_versions import MLModelVersionsService
 from app.services.ml_models import MLModelsService
 
 logger = logging.getLogger(__name__)
@@ -134,6 +141,35 @@ async def get_ml_model(
 ):
     """Get a single ML model by ID."""
     return await service.get_by_id(ml_model_id)
+
+
+@router.get("/{ml_model_id}/versions", response_model=list[MLModelVersionRead], dependencies=[
+    Depends(auth),
+    Depends(permissions(P.MlModel.READ))
+])
+async def list_ml_model_versions(
+    ml_model_id: UUID,
+    service: MLModelsService = Injected(MLModelsService),
+    versions: MLModelVersionsService = Injected(MLModelVersionsService),
+):
+    """A model's versions, newest first. The Active one has stage "active"."""
+    model = await service.get_by_id(ml_model_id)
+    return [MLModelVersionRead.of(v, model.active_version_id) for v in await versions.list_versions(model.id)]
+
+
+@router.get("/{ml_model_id}/versions/{version_id}", response_model=MLModelVersionRead, dependencies=[
+    Depends(auth),
+    Depends(permissions(P.MlModel.READ))
+])
+async def get_ml_model_version(
+    ml_model_id: UUID,
+    version_id: UUID,
+    service: MLModelsService = Injected(MLModelsService),
+    versions: MLModelVersionsService = Injected(MLModelVersionsService),
+):
+    """One version of a model."""
+    model = await service.get_by_id(ml_model_id)
+    return MLModelVersionRead.of(await versions.get_version(model.id, version_id), model.active_version_id)
 
 
 @router.get("", response_model=list[MLModelRead], dependencies=[
