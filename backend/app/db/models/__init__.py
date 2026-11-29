@@ -53,7 +53,7 @@ from .issue_status import IssueStatusModel
 from .knowledge_base import KnowledgeBaseModel
 from .mcp_server import MCPServerModel, MCPServerWorkflowModel
 from .message_issue import MessageIssueModel, MessageIssueNoteModel
-from .ml_model import MLModel
+from .ml_model import MLModel, MLModelVersion
 from .ml_model_pipeline import (
     ArtifactType,
     MLModelPipelineArtifact,
@@ -137,6 +137,7 @@ __all__ = [
     "WorkflowModel",
     "TemplateModel",
     "MLModel",
+    "MLModelVersion",
     "MLModelPipelineConfig",
     "MLModelPipelineRun",
     "MLModelPipelineArtifact",
@@ -217,6 +218,7 @@ models = [
     WorkflowModel,
     TemplateModel,
     MLModel,
+    MLModelVersion,
     MLModelPipelineConfig,
     MLModelPipelineRun,
     MLModelPipelineArtifact,
