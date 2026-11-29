@@ -775,6 +775,10 @@ async def test_is_file_referenced_matches_any_spelling_of_the_id_and_the_path():
         await conn.execute(text(
             "CREATE TABLE ml_models (id CHAR(32) PRIMARY KEY, pkl_file TEXT, pkl_file_id TEXT, is_deleted INTEGER)"
         ))
+        await conn.execute(text(
+            "CREATE TABLE ml_model_versions (id CHAR(32) PRIMARY KEY, model_id CHAR(32), pkl_file TEXT,"
+            " pkl_file_id TEXT, is_deleted INTEGER)"
+        ))
     async with AsyncSession(engine) as db:
         repository = MLModelsRepository(db)
 
@@ -1020,6 +1024,10 @@ async def test_is_training_file_referenced_by_a_workflow_version_or_a_model():
         # Only the columns the queries read; the real tables use Postgres-only types.
         await conn.execute(text(
             "CREATE TABLE ml_models (id CHAR(32) PRIMARY KEY, pkl_file TEXT, pkl_file_id TEXT, is_deleted INTEGER)"
+        ))
+        await conn.execute(text(
+            "CREATE TABLE ml_model_versions (id CHAR(32) PRIMARY KEY, model_id CHAR(32), pkl_file TEXT,"
+            " pkl_file_id TEXT, is_deleted INTEGER)"
         ))
         await conn.execute(text("CREATE TABLE workflows (id CHAR(32) PRIMARY KEY, nodes TEXT, is_deleted INTEGER)"))
     async with AsyncSession(engine) as db:

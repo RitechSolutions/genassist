@@ -25,6 +25,7 @@ from app.schemas.ml_model_pipeline import (
 from app.core.exceptions.error_messages import ErrorKey
 from app.core.exceptions.exception_classes import AppException
 from app.db.models.ml_model_pipeline import PipelineRunStatus as PipelineRunStatusEnum
+from app.services.ml_model_versions import VersionOrigin
 from app.services.ml_models import (
     MLModelsService,
     STALE_CATEGORICAL_DEFAULT_WARNING_PREFIX,
@@ -297,6 +298,7 @@ class MLModelPipelineRunService:
             else None
         )
         execution_output = raw_output if isinstance(raw_output, dict) else {}
+        run_workflow_id = run.workflow_id
         model_file_path = execution_output.get("model_file_path")
         pkl_file_id = execution_output.get("pkl_file_id")
         produced_model_file = bool(model_file_path or pkl_file_id)
@@ -437,6 +439,11 @@ class MLModelPipelineRunService:
                     model_id,
                     model_update,
                     training_metrics=training_metrics,
+                    version_origin=VersionOrigin(
+                        source="training",
+                        trained_by=(run_workflow_id, None),
+                        pipeline_run_id=run_id,
+                    ),
                 )
                 if promotes_run_file:
                     self.model_manager.invalidate_model(model_id)

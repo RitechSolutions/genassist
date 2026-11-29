@@ -2830,7 +2830,8 @@ class TrainModelNode(BaseNode):
             from app.schemas.file import FileBase
             from app.services.app_settings import AppSettingsService
             from app.services.file_manager import FileManagerService
-            from app.services.ml_model_artifacts import ModelArtifactContract
+            from app.services.ml_model_artifacts import ModelArtifactContract, sha256_of_file
+            from app.services.ml_model_versions import VersionOrigin
 
             ml_service = injector.get(MLModelsService)
             pipeline_target = None
@@ -2889,6 +2890,15 @@ class TrainModelNode(BaseNode):
                 delete_source=False,
             )
             resolved_pkl_file_id = str(uploaded_file.id)
+            # The new version records the workflow and node that trained it, on a
+            # pipeline run too, where the model's own owner columns stay as they are.
+            try:
+                file_sha256 = await asyncio.to_thread(sha256_of_file, local_pkl_path)
+            except OSError:
+                file_sha256 = None  # the service reads the uploaded file instead
+            version_origin = VersionOrigin(
+                source="training", trained_by=self._trained_by(), file_sha256=file_sha256
+            )
 
             model_fields = {
                 "features": feature_columns,
@@ -2934,6 +2944,7 @@ class TrainModelNode(BaseNode):
                     artifact_contract=artifact_contract,
                     training_metrics=training_metrics,
                     trained_by=trained_by,
+                    version_origin=version_origin,
                 )
                 return str(updated.id), resolved_pkl_file_id, None, registration_warnings
 
@@ -2953,6 +2964,7 @@ class TrainModelNode(BaseNode):
                 artifact_contract=artifact_contract,
                 training_metrics=training_metrics,
                 trained_by=trained_by,
+                version_origin=version_origin,
             )
             return str(created.id), resolved_pkl_file_id, None, registration_warnings
 

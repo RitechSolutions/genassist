@@ -1,0 +1,202 @@
+"""Model versions: each change to a model's file or inputs is kept as a new version.
+
+The model row keeps its columns and mirrors its Active version, so the readers
+that don't know about versions (Inference, the ML Models screen, pipelines) keep
+working. Only this service creates versions or moves the Active pointer.
+"""
+
+import asyncio
+import copy
+import logging
+import os
+import shutil
+import uuid
+from dataclasses import dataclass
+from typing import Any, List, Optional
+from uuid import UUID
+
+from injector import inject
+
+from app.core.exceptions.error_messages import ErrorKey
+from app.core.exceptions.exception_classes import AppException
+from app.core.utils.model_validator import ML_MODELS_DIR, resolve_model_path
+from app.db.models.ml_model import MLModel, MLModelVersion
+from app.repositories.ml_model_versions import MLModelVersionsRepository
+
+logger = logging.getLogger(__name__)
+
+# The columns a version keeps and the model row mirrors. A change to any of them
+# makes a new version; name and description never do.
+VERSIONED_FIELDS = (
+    "pkl_file_id",
+    "pkl_file",
+    "model_type",
+    "features",
+    "target_variable",
+    "inference_params",
+    "training_metrics",
+)
+
+# Copies of files that only had a local path, one per version.
+VERSION_FILES_DIR = os.path.join(ML_MODELS_DIR, "versions")
+
+
+@dataclass(frozen=True)
+class VersionOrigin:
+    """Where a new version comes from.
+
+    source: training (Train Model), upload (a new uploaded file) or edit (the form).
+    trained_by: the saved workflow and Train Model node that trained it (node unknown
+    for a promoted pipeline run).
+    pipeline_run_id: the pipeline run whose file it is.
+    file_sha256: pass it when the caller already has the file's bytes.
+    """
+
+    source: str
+    trained_by: Optional[tuple[UUID, Optional[str]]] = None
+    file_sha256: Optional[str] = None
+    pipeline_run_id: Optional[UUID] = None
+
+
+def _model_type_value(model_type: Any) -> Any:
+    return getattr(model_type, "value", model_type)
+
+
+def versioned_values(model: Any) -> dict:
+    """The versioned columns of a model row, as a version stores them.
+
+    With an uploaded file, pkl_file is only a local download of it, recorded by
+    Inference, so it is neither part of the version nor a change.
+    """
+    values = {field: copy.deepcopy(getattr(model, field, None)) for field in VERSIONED_FIELDS}
+    values["model_type"] = _model_type_value(values["model_type"])
+    if values["pkl_file_id"]:
+        values["pkl_file_id"] = str(values["pkl_file_id"])
+        values["pkl_file"] = None
+    # Empty metrics are no scores.
+    values["training_metrics"] = values["training_metrics"] or None
+    return values
+
+
+def _copy_local_file(model_id: UUID, pkl_file: str) -> Optional[str]:
+    """Copy a local model file into the version files folder, so a later run that
+    writes the same name can't replace this version's file. None when the file
+    can't be read in place (outside the ML models folder, or missing)."""
+    source = resolve_model_path(pkl_file)
+    if not source or not os.path.isfile(source):
+        return None
+    folder = os.path.join(VERSION_FILES_DIR, str(model_id))
+    os.makedirs(folder, exist_ok=True)
+    destination = os.path.join(folder, f"{uuid.uuid4().hex}.pkl")
+    shutil.copyfile(source, destination)
+    return destination
+
+
+def _remove_quietly(path: Optional[str]) -> None:
+    if path and os.path.isfile(path):
+        try:
+            os.remove(path)
+        except OSError as e:
+            logger.warning("Could not remove the unused version file copy %s: %s", path, type(e).__name__)
+
+
+@inject
+class MLModelVersionsService:
+    def __init__(self, repository: MLModelVersionsRepository):
+        self.repository = repository
+
+    async def record_version(self, model: MLModel, origin: VersionOrigin) -> MLModelVersion:
+        """Keep the model row's current file and inputs as a new version and make it Active.
+
+        Call after the row is saved with its new values, in the same transaction.
+        The previous Active version is retired.
+        """
+        values = versioned_values(model)
+
+        # File work first, before the model row is locked.
+        copied = None
+        if values["pkl_file"] and not values["pkl_file_id"]:
+            copied = await asyncio.to_thread(_copy_local_file, model.id, values["pkl_file"])
+            if copied:
+                values["pkl_file"] = copied
+        try:
+            file_sha256 = origin.file_sha256 or await self._checksum(values)
+            trained_by_workflow_id, trained_by_node_id = origin.trained_by or (None, None)
+            workflow_version = await self.repository.workflow_version_label(trained_by_workflow_id)
+
+            model = await self.repository.lock_model(model.id)
+            version = MLModelVersion(
+                model_id=model.id,
+                version_number=await self.repository.next_version_number(model.id),
+                stage="candidate",
+                file_sha256=file_sha256,
+                score_status="scored" if values["training_metrics"] else "not_scored",
+                source=origin.source,
+                trained_by_workflow_id=trained_by_workflow_id,
+                trained_by_workflow_version=workflow_version,
+                trained_by_node_id=trained_by_node_id,
+                pipeline_run_id=origin.pipeline_run_id,
+                **values,
+            )
+            await self.repository.add(version)
+        except BaseException:
+            _remove_quietly(copied)
+            raise
+
+        if copied:
+            model.pkl_file = copied
+        await self._make_active(model, version)
+        return version
+
+    async def activate(self, model_id: UUID, version_id: UUID) -> MLModelVersion:
+        """Make one of the model's versions Active: the row takes its file and inputs."""
+        model = await self.repository.lock_model(model_id)
+        version = await self.repository.get_for_model(model_id, version_id)
+        for field in VERSIONED_FIELDS:
+            value = copy.deepcopy(getattr(version, field))
+            if field == "pkl_file" and version.pkl_file_id:
+                # The model's local download belongs to the file it had before.
+                value = None
+            setattr(model, field, value)
+        await self._make_active(model, version)
+        return version
+
+    async def retire(self, model_id: UUID, version_id: UUID) -> MLModelVersion:
+        """Retire a version that isn't Active. Its file is kept."""
+        model = await self.repository.lock_model(model_id)
+        version = await self.repository.get_for_model(model_id, version_id)
+        if model.active_version_id == version.id:
+            raise AppException(error_key=ErrorKey.ML_MODEL_VERSION_IS_ACTIVE, status_code=409)
+        version.stage = "retired"
+        await self.repository.flush()
+        return version
+
+    async def list_versions(self, model_id: UUID) -> List[MLModelVersion]:
+        return await self.repository.list_for_model(model_id)
+
+    async def get_version(self, model_id: UUID, version_id: UUID) -> MLModelVersion:
+        return await self.repository.get_for_model(model_id, version_id)
+
+    async def _make_active(self, model: MLModel, version: MLModelVersion) -> None:
+        previous_id = model.active_version_id
+        if previous_id is not None and previous_id != version.id:
+            try:
+                previous = await self.repository.get_for_model(model.id, previous_id)
+                previous.stage = "retired"
+            except AppException:  # a deleted previous version has nothing to retire
+                logger.warning("Active version %s of model %s was not found", previous_id, model.id)
+        version.stage = "candidate"
+        model.active_version_id = version.id
+        await self.repository.flush()
+
+    @staticmethod
+    async def _checksum(values: dict) -> Optional[str]:
+        """SHA-256 of the version's file. A checksum that can't be computed is left
+        empty rather than blocking the save; the file was already checked."""
+        from app.services.ml_model_artifacts import artifact_sha256
+
+        try:
+            return await artifact_sha256(values["pkl_file"], values["pkl_file_id"])
+        except Exception as e:
+            logger.warning("Could not compute the model file checksum: %s", type(e).__name__)
+            return None

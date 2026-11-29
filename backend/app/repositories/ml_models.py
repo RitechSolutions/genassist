@@ -8,7 +8,7 @@ from sqlalchemy.exc import IntegrityError
 from typing import List, Optional, Sequence
 from app.core.exceptions.error_messages import ErrorKey
 from app.core.exceptions.exception_classes import AppException
-from app.db.models.ml_model import MLModel
+from app.db.models.ml_model import MLModel, MLModelVersion
 from app.db.models.workflow import WorkflowModel
 from app.repositories.db_repository import DbRepository
 from app.schemas.ml_model import MLModelCreate
@@ -83,24 +83,33 @@ class MLModelsRepository(DbRepository[MLModel]):
         return result.scalars().first()
 
     async def is_file_referenced(self, pkl_file_id: UUID, pkl_file_paths: Sequence[str] = ()) -> bool:
-        """True when a live ML model points at this File Manager file, by id or by path.
+        """True when a live ML model, or any version of one, points at this File Manager
+        file, by id or by path. Retired versions count: their files are kept.
 
         pkl_file_id is stored as free text, so the stored id is cleaned the way Python's
         UUID() reads it (no case, hyphens, braces, "urn:" or "uuid:" prefix): any spelling
         that still names this file counts.
         """
-        stored_id = func.lower(MLModel.pkl_file_id)
-        for noise in ("urn:", "uuid:", "-", "{", "}"):
-            stored_id = func.replace(stored_id, noise, "")
-        matches = [stored_id == pkl_file_id.hex]
-        if pkl_file_paths:
-            matches.append(MLModel.pkl_file.in_(list(pkl_file_paths)))
-        query = select(MLModel.id).where(
-            or_(*matches),
-            MLModel.is_deleted == 0,
-        ).limit(1)
-        result = await self.db.execute(query)
-        return result.first() is not None
+        def matches(table) -> list:
+            stored_id = func.lower(table.pkl_file_id)
+            for noise in ("urn:", "uuid:", "-", "{", "}"):
+                stored_id = func.replace(stored_id, noise, "")
+            found = [stored_id == pkl_file_id.hex]
+            if pkl_file_paths:
+                found.append(table.pkl_file.in_(list(pkl_file_paths)))
+            return found
+
+        by_model = select(MLModel.id).where(or_(*matches(MLModel)), MLModel.is_deleted == 0)
+        by_version = (
+            select(MLModelVersion.id)
+            .join(MLModel, MLModel.id == MLModelVersion.model_id)
+            .where(or_(*matches(MLModelVersion)), MLModelVersion.is_deleted == 0, MLModel.is_deleted == 0)
+        )
+        for query in (by_model, by_version):
+            result = await self.db.execute(query.limit(1))
+            if result.first() is not None:
+                return True
+        return False
 
     async def is_training_file_referenced(self, file_id: UUID, file_paths: Sequence[str] = ()) -> bool:
         """True when a live workflow version or ML model still points at this training upload.

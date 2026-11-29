@@ -24,6 +24,7 @@ from app.services.ml_model_artifacts import (
     validate_model_artifact_registration,
 )
 from app.services.ml_model_manager import ML_MODELS_UPLOAD_DIR, is_outdated_download
+from app.services.ml_model_versions import MLModelVersionsService, VersionOrigin, VERSIONED_FIELDS, versioned_values
 
 logger = logging.getLogger(__name__)
 
@@ -236,8 +237,11 @@ def _collect_notices(notices: Optional[list[str]], check: Optional[RegistryContr
 class MLModelsService:
     """Service for ML models business logic."""
 
-    def __init__(self, repository: MLModelsRepository):
+    def __init__(self, repository: MLModelsRepository, versions: MLModelVersionsService = None):
         self.repository = repository
+        # The injector always provides it; only tests that don't cover versions leave it out.
+        self.versions = versions
+
 
     async def create(
         self,
@@ -246,12 +250,15 @@ class MLModelsService:
         training_metrics: Optional[dict] = None,
         trained_by: Optional[tuple[UUID, str]] = None,
         notices: Optional[list[str]] = None,
+        version_origin: Optional[VersionOrigin] = None,
     ) -> MLModel:
-        """Create a new ML model.
+        """Create a new ML model, with its v1 as the Active version.
 
         ``training_metrics`` is for server-side callers (Train Model registration);
         the client schemas do not carry it. Pass a list as ``notices`` to receive
         what the model-file check changed or could not check (not stored).
+        ``version_origin`` says where v1 comes from; by default an upload, or an
+        edit when the model has no uploaded file.
         """
         validate_model_inference_params(ml_model.features, ml_model.inference_params)
 
@@ -281,6 +288,13 @@ class MLModelsService:
             training_metrics=normalize_training_metrics(training_metrics),
             trained_by=trained_by,
         )
+        if self.versions is not None:
+            await self.versions.record_version(
+                db_ml_model,
+                version_origin or VersionOrigin(
+                    source="upload" if db_ml_model.pkl_file_id else "edit", trained_by=trained_by
+                ),
+            )
         _collect_notices(notices, check)
         return db_ml_model
 
@@ -306,10 +320,15 @@ class MLModelsService:
         training_metrics: Optional[dict] = None,
         trained_by: Optional[tuple[UUID, str]] = None,
         notices: Optional[list[str]] = None,
+        version_origin: Optional[VersionOrigin] = None,
     ) -> MLModel:
         """Update an existing ML model.
 
-        ``notices``: as in ``create``.
+        A change to the file, type, inputs, inference settings or scores is kept as
+        a new version, which becomes Active; the previous one is retired. Name and
+        description changes make no version. ``notices`` and ``version_origin``: as
+        in ``create``; by default the version is an upload when the file changed,
+        otherwise an edit.
 
         ``training_metrics`` is for server-side callers (Train Model registration and
         promotion): a dict replaces the stored metrics. ``None`` keeps them, unless
@@ -322,6 +341,9 @@ class MLModelsService:
             update_data["trained_by_workflow_id"], update_data["trained_by_node_id"] = trained_by
         if update_data.get("pkl_file_id") is not None:
             update_data["pkl_file_id"] = str(update_data["pkl_file_id"])
+        before = None
+        if self.versions is not None and set(VERSIONED_FIELDS).intersection(update_data):
+            before = versioned_values(await self.repository.get_by_id(ml_model_id))
 
         # Cheap checks first: validating the artifact may download and read it.
         if 'name' in update_data:
@@ -342,7 +364,9 @@ class MLModelsService:
                 )
         contract_fields = {"features", "target_variable", "pkl_file", "pkl_file_id"}
         if not (contract_fields.intersection(update_data) or "inference_params" in update_data):
-            return await self.repository.update(ml_model_id, update_data)
+            db_ml_model = await self.repository.update(ml_model_id, update_data)
+            await self._version_if_changed(before, db_ml_model, version_origin, file_changed=False)
+            return db_ml_model
 
         existing_model = await self.repository.get_by_id(ml_model_id)
 
@@ -398,8 +422,22 @@ class MLModelsService:
                 update_data["features"] = list(check.features)
 
         db_ml_model = await self.repository.update(ml_model_id, update_data)
+        await self._version_if_changed(before, db_ml_model, version_origin, file_changed=file_changed)
         _collect_notices(notices, check)
         return db_ml_model
+
+    async def _version_if_changed(
+        self,
+        before: Optional[dict],
+        model: MLModel,
+        origin: Optional[VersionOrigin],
+        file_changed: bool,
+    ) -> None:
+        if before is None or versioned_values(model) == before:
+            return
+        await self.versions.record_version(
+            model, origin or VersionOrigin(source="upload" if file_changed and model.pkl_file_id else "edit")
+        )
 
     @staticmethod
     def _artifact_source(
