@@ -317,3 +317,31 @@ class TestDryRun:
             after = dry_run.report(conn, migration)
         assert after["already_versioned"] == len(_versions(db)) == before["will_get_v1"]
         assert after["will_get_v1"] == 0
+
+
+class TestActiveVersionKey:
+    def test_added_not_valid_then_validated_by_00136(self, db, migration, monkeypatch):
+        _seed(db)
+        migration.run(db, "upgrade")
+        validated = (
+            "SELECT convalidated FROM pg_constraint WHERE conname = 'ml_models_active_version_id_fkey'"
+        )
+        with db.connect() as conn:
+            assert conn.execute(sa.text(validated)).scalar_one() is False
+
+        follow_up = _load(_MIGRATION_PATH.with_name("00136_validate_ml_model_active_version_key.py"), "migration_00136")
+        with db.begin() as conn:
+            monkeypatch.setattr(follow_up, "op", Operations(MigrationContext.configure(conn)))
+            follow_up.upgrade()
+        with db.connect() as conn:
+            assert conn.execute(sa.text(validated)).scalar_one() is True
+
+    def test_the_key_is_enforced_before_it_is_validated(self, db, migration):
+        m = _seed(db)
+        migration.run(db, "upgrade")
+        with pytest.raises(sa.exc.IntegrityError):
+            with db.begin() as conn:
+                conn.execute(
+                    sa.text("UPDATE ml_models SET active_version_id = :v WHERE id = :id"),
+                    {"v": uuid.uuid4(), "id": m["no_file"]},
+                )
