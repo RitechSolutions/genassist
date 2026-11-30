@@ -68,6 +68,43 @@ async def test_a_pipeline_retrain_records_its_workflow_but_keeps_the_models_owne
 
 
 @pytest.mark.asyncio
+async def test_a_pipeline_run_names_itself_on_the_version_it_trains(monkeypatch, tmp_path):
+    model = MagicMock(id=uuid.uuid4(), model_type="linear_regression", inference_params=None)
+    model.name = "my-model"
+    ml_service = MagicMock()
+    ml_service.get_by_id = AsyncMock(return_value=model)
+    ml_service.update = AsyncMock(return_value=model)
+    _patch_dependencies(monkeypatch, ml_service)
+    node = _make_node(uuid.uuid4())
+    run_id = uuid.uuid4()
+    node.state.initial_values = {"model_id": str(model.id), "pipeline_run_id": str(run_id)}
+    path, _ = _trained_file(tmp_path)
+
+    _, _, error, _ = await node._register_trained_model(
+        name="my-model", model_type="linear_regression", feature_columns=["x"],
+        target_column="y", local_pkl_path=path, target_model_id=str(model.id),
+    )
+
+    assert error is None
+    assert ml_service.update.await_args.kwargs["version_origin"].pipeline_run_id == run_id
+
+
+@pytest.mark.asyncio
+async def test_a_run_id_in_a_chat_input_is_ignored_without_a_target_model(monkeypatch, tmp_path):
+    ml_service = MagicMock()
+    ml_service.get_by_name = AsyncMock(return_value=None)
+    ml_service.create = AsyncMock(return_value=MagicMock(id=uuid.uuid4()))
+    _patch_dependencies(monkeypatch, ml_service)
+    node = _make_node(uuid.uuid4())
+    node.state.initial_values = {"pipeline_run_id": str(uuid.uuid4())}
+    path, _ = _trained_file(tmp_path)
+
+    await _register(node, path)
+
+    assert ml_service.create.await_args.kwargs["version_origin"].pipeline_run_id is None
+
+
+@pytest.mark.asyncio
 async def test_an_unreadable_local_file_leaves_the_checksum_to_the_service(monkeypatch):
     ml_service = MagicMock()
     ml_service.get_by_name = AsyncMock(return_value=None)

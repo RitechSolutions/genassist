@@ -2694,6 +2694,9 @@ class TrainModelNode(BaseNode):
         # Old pods and models from before the owner columns still match on this text.
         return f"[train-model-node:{self.node_id}]"
 
+    def _pipeline_run_id(self) -> Optional[UUID]:
+        return coerce_uuid((self.state.initial_values or {}).get("pipeline_run_id"))
+
     def _trained_by(self) -> Optional[tuple[UUID, str]]:
         config = self.state.workflow.get("config") or {}
         workflow_id = coerce_uuid(config.get(SAVED_WORKFLOW_ID_KEY) or config.get("id"))
@@ -2897,7 +2900,11 @@ class TrainModelNode(BaseNode):
             except OSError:
                 file_sha256 = None  # the service reads the uploaded file instead
             version_origin = VersionOrigin(
-                source="training", trained_by=self._trained_by(), file_sha256=file_sha256
+                source="training",
+                trained_by=self._trained_by(),
+                file_sha256=file_sha256,
+                # A pipeline run trains its own model: the version names the run.
+                pipeline_run_id=self._pipeline_run_id() if target_model_id else None,
             )
 
             model_fields = {
