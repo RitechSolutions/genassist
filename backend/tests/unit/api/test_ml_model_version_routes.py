@@ -101,3 +101,7 @@ async def test_a_deleted_or_unknown_model_has_no_versions_to_read(sessions):
             with pytest.raises(AppException) as error:
                 await list_ml_model_versions(model_id, service=service, versions=versions)
             assert error.value.error_key is ErrorKey.ML_MODEL_NOT_FOUND
+            assert error.value.status_code == 404
+        with pytest.raises(AppException) as error:
+            await get_ml_model_version(model.id, uuid.uuid4(), service=service, versions=versions)
+        assert (error.value.error_key, error.value.status_code) == (ErrorKey.ML_MODEL_NOT_FOUND, 404)

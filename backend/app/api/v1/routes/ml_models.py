@@ -143,6 +143,16 @@ async def get_ml_model(
     return await service.get_by_id(ml_model_id)
 
 
+async def _model_for_versions(service: MLModelsService, ml_model_id: UUID):
+    """The live model whose versions are read. A missing one answers 404, like a missing version."""
+    try:
+        return await service.get_by_id(ml_model_id)
+    except AppException as e:
+        if e.error_key is ErrorKey.ML_MODEL_NOT_FOUND:
+            raise AppException(error_key=ErrorKey.ML_MODEL_NOT_FOUND, status_code=404) from e
+        raise
+
+
 @router.get("/{ml_model_id}/versions", response_model=list[MLModelVersionRead], dependencies=[
     Depends(auth),
     Depends(permissions(P.MlModel.READ))
@@ -153,7 +163,7 @@ async def list_ml_model_versions(
     versions: MLModelVersionsService = Injected(MLModelVersionsService),
 ):
     """A model's versions, newest first. The Active one has stage "active"."""
-    model = await service.get_by_id(ml_model_id)
+    model = await _model_for_versions(service, ml_model_id)
     return [MLModelVersionRead.of(v, model.active_version_id) for v in await versions.list_versions(model.id)]
 
 
@@ -168,7 +178,7 @@ async def get_ml_model_version(
     versions: MLModelVersionsService = Injected(MLModelVersionsService),
 ):
     """One version of a model."""
-    model = await service.get_by_id(ml_model_id)
+    model = await _model_for_versions(service, ml_model_id)
     return MLModelVersionRead.of(await versions.get_version(model.id, version_id), model.active_version_id)
 
 
