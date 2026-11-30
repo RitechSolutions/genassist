@@ -92,6 +92,23 @@ def _copy_local_file(model_id: UUID, pkl_file: str) -> Optional[str]:
     return destination
 
 
+def _same_file(values: dict, active: Optional[MLModelVersion]) -> bool:
+    """True when the row still uses the Active version's file (its upload, or its
+    local copy), so the new version shares it."""
+    if active is None:
+        return False
+    if values["pkl_file_id"]:
+        return str(active.pkl_file_id or "") == values["pkl_file_id"]
+    return not active.pkl_file_id and bool(values["pkl_file"]) and active.pkl_file == values["pkl_file"]
+
+
+def remove_version_files(model_id: UUID) -> None:
+    """Remove the local copies kept for a model's versions."""
+    folder = os.path.join(VERSION_FILES_DIR, str(model_id))
+    if os.path.isdir(folder):
+        shutil.rmtree(folder, ignore_errors=True)
+
+
 def _remove_quietly(path: Optional[str]) -> None:
     if path and os.path.isfile(path):
         try:
@@ -105,26 +122,56 @@ class MLModelVersionsService:
     def __init__(self, repository: MLModelVersionsRepository):
         self.repository = repository
 
+    async def record_if_changed(
+        self, model_id: UUID, before: Optional[dict], origin: VersionOrigin
+    ) -> Optional[MLModelVersion]:
+        """Record a new version when the saved row differs from its Active version.
+
+        Call after the row is saved, in the same transaction. The row is locked and
+        read again first, so a save that waited on another one compares with what
+        that one stored, not with what it read before. ``before`` (the row's values
+        before this save) only decides for a model that has no Active version.
+        """
+        model = await self.repository.lock_model(model_id)
+        active = await self._active(model)
+        reference = versioned_values(active) if active is not None else before
+        if versioned_values(model) == reference:
+            return None
+        return await self.record_version(model, origin)
+
     async def record_version(self, model: MLModel, origin: VersionOrigin) -> MLModelVersion:
         """Keep the model row's current file and inputs as a new version and make it Active.
 
         Call after the row is saved with its new values, in the same transaction.
-        The previous Active version is retired.
+        The previous Active version is retired. The row stays locked until the
+        transaction ends, so a file that has to be downloaded for its checksum is
+        best checksummed by the caller first (``origin.file_sha256``). A file the
+        Active version already has is neither copied nor read again.
         """
+        model = await self.repository.lock_model(model.id)
         values = versioned_values(model)
+        active = await self._active(model)
 
-        # File work first, before the model row is locked.
         copied = None
-        if values["pkl_file"] and not values["pkl_file_id"]:
+        file_sha256 = origin.file_sha256
+        if _same_file(values, active):
+            file_sha256 = file_sha256 or active.file_sha256
+        elif values["pkl_file"] and not values["pkl_file_id"]:
             copied = await asyncio.to_thread(_copy_local_file, model.id, values["pkl_file"])
             if copied:
                 values["pkl_file"] = copied
         try:
-            file_sha256 = origin.file_sha256 or await self._checksum(values)
+            if file_sha256 is None:
+                file_sha256 = await self.checksum(values["pkl_file"], values["pkl_file_id"])
             trained_by_workflow_id, trained_by_node_id = origin.trained_by or (None, None)
             workflow_version = await self.repository.workflow_version_label(trained_by_workflow_id)
+            pipeline_run_id = origin.pipeline_run_id
+            if pipeline_run_id is not None and not await self.repository.is_run_of_model(
+                pipeline_run_id, model.id
+            ):
+                logger.warning("Pipeline run %s is not a run of model %s; not recorded", pipeline_run_id, model.id)
+                pipeline_run_id = None
 
-            model = await self.repository.lock_model(model.id)
             version = MLModelVersion(
                 model_id=model.id,
                 version_number=await self.repository.next_version_number(model.id),
@@ -135,7 +182,7 @@ class MLModelVersionsService:
                 trained_by_workflow_id=trained_by_workflow_id,
                 trained_by_workflow_version=workflow_version,
                 trained_by_node_id=trained_by_node_id,
-                pipeline_run_id=origin.pipeline_run_id,
+                pipeline_run_id=pipeline_run_id,
                 **values,
             )
             await self.repository.add(version)
@@ -177,6 +224,14 @@ class MLModelVersionsService:
     async def get_version(self, model_id: UUID, version_id: UUID) -> MLModelVersion:
         return await self.repository.get_for_model(model_id, version_id)
 
+    async def _active(self, model: MLModel) -> Optional[MLModelVersion]:
+        if model.active_version_id is None:
+            return None
+        try:
+            return await self.repository.get_for_model(model.id, model.active_version_id)
+        except AppException:
+            return None
+
     async def _make_active(self, model: MLModel, version: MLModelVersion) -> None:
         previous_id = model.active_version_id
         if previous_id is not None and previous_id != version.id:
@@ -190,13 +245,13 @@ class MLModelVersionsService:
         await self.repository.flush()
 
     @staticmethod
-    async def _checksum(values: dict) -> Optional[str]:
-        """SHA-256 of the version's file. A checksum that can't be computed is left
+    async def checksum(pkl_file: Optional[str], pkl_file_id: Optional[str]) -> Optional[str]:
+        """SHA-256 of a model file. A checksum that can't be computed is left
         empty rather than blocking the save; the file was already checked."""
         from app.services.ml_model_artifacts import artifact_sha256
 
         try:
-            return await artifact_sha256(values["pkl_file"], values["pkl_file_id"])
+            return await artifact_sha256(pkl_file, pkl_file_id)
         except Exception as e:
             logger.warning("Could not compute the model file checksum: %s", type(e).__name__)
             return None

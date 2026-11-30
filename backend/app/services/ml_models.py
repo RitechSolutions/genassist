@@ -2,6 +2,7 @@ import logging
 import math
 import numbers
 import os
+from dataclasses import replace
 from datetime import datetime, timedelta, timezone
 from typing import Any, Optional, Sequence
 from uuid import UUID
@@ -24,7 +25,13 @@ from app.services.ml_model_artifacts import (
     validate_model_artifact_registration,
 )
 from app.services.ml_model_manager import ML_MODELS_UPLOAD_DIR, is_outdated_download
-from app.services.ml_model_versions import MLModelVersionsService, VersionOrigin, VERSIONED_FIELDS, versioned_values
+from app.services.ml_model_versions import (
+    MLModelVersionsService,
+    VersionOrigin,
+    VERSIONED_FIELDS,
+    remove_version_files,
+    versioned_values,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -283,18 +290,26 @@ class MLModelsService:
         if check is not None:
             changes["features"] = list(check.features)
         model_to_create = ml_model.model_copy(update=changes) if changes else ml_model
-        db_ml_model = await self.repository.create(
-            model_to_create,
-            training_metrics=normalize_training_metrics(training_metrics),
-            trained_by=trained_by,
-        )
-        if self.versions is not None:
-            await self.versions.record_version(
-                db_ml_model,
-                version_origin or VersionOrigin(
-                    source="upload" if db_ml_model.pkl_file_id else "edit", trained_by=trained_by
-                ),
+        if self.versions is None:
+            db_ml_model = await self.repository.create(
+                model_to_create,
+                training_metrics=normalize_training_metrics(training_metrics),
+                trained_by=trained_by,
             )
+        else:
+            # The model and its v1 are saved together, or neither is.
+            async with self.repository.db.begin_nested():
+                db_ml_model = await self.repository.create(
+                    model_to_create,
+                    training_metrics=normalize_training_metrics(training_metrics),
+                    trained_by=trained_by,
+                )
+                await self.versions.record_version(
+                    db_ml_model,
+                    version_origin or VersionOrigin(
+                        source="upload" if db_ml_model.pkl_file_id else "edit", trained_by=trained_by
+                    ),
+                )
         _collect_notices(notices, check)
         return db_ml_model
 
@@ -364,9 +379,7 @@ class MLModelsService:
                 )
         contract_fields = {"features", "target_variable", "pkl_file", "pkl_file_id"}
         if not (contract_fields.intersection(update_data) or "inference_params" in update_data):
-            db_ml_model = await self.repository.update(ml_model_id, update_data)
-            await self._version_if_changed(before, db_ml_model, version_origin, file_changed=False)
-            return db_ml_model
+            return await self._save(ml_model_id, update_data, before, version_origin, file_changed=False)
 
         existing_model = await self.repository.get_by_id(ml_model_id)
 
@@ -421,23 +434,36 @@ class MLModelsService:
             if check is not None:
                 update_data["features"] = list(check.features)
 
-        db_ml_model = await self.repository.update(ml_model_id, update_data)
-        await self._version_if_changed(before, db_ml_model, version_origin, file_changed=file_changed)
+        if before is not None and file_id_changed and file_id and not (version_origin and version_origin.file_sha256):
+            # Read the new upload for its checksum now, before the save locks the model row.
+            file_sha256 = await self.versions.checksum(None, file_id)
+            version_origin = replace(
+                version_origin or VersionOrigin(source="upload"), file_sha256=file_sha256
+            )
+        db_ml_model = await self._save(ml_model_id, update_data, before, version_origin, file_changed=file_changed)
         _collect_notices(notices, check)
         return db_ml_model
 
-    async def _version_if_changed(
+    async def _save(
         self,
+        ml_model_id: UUID,
+        update_data: dict,
         before: Optional[dict],
-        model: MLModel,
         origin: Optional[VersionOrigin],
         file_changed: bool,
-    ) -> None:
-        if before is None or versioned_values(model) == before:
-            return
-        await self.versions.record_version(
-            model, origin or VersionOrigin(source="upload" if file_changed and model.pkl_file_id else "edit")
-        )
+    ) -> MLModel:
+        """Save the row and, when its file or inputs changed, its new version:
+        both or neither, so a failed version leaves the row as it was."""
+        if before is None:
+            return await self.repository.update(ml_model_id, update_data)
+        async with self.repository.db.begin_nested():
+            db_ml_model = await self.repository.update(ml_model_id, update_data)
+            await self.versions.record_if_changed(
+                ml_model_id,
+                before,
+                origin or VersionOrigin(source="upload" if file_changed and db_ml_model.pkl_file_id else "edit"),
+            )
+        return db_ml_model
 
     @staticmethod
     def _artifact_source(
@@ -566,7 +592,40 @@ class MLModelsService:
                 # Continue with soft delete even if file deletion fails
 
         # Soft delete the model
+        versions = await self.versions.list_versions(ml_model_id) if self.versions is not None else []
         await self.repository.delete(ml_model_id)
+        if versions:
+            await self._delete_version_files(ml_model, versions)
+
+    async def _delete_version_files(self, ml_model: MLModel, versions: list) -> None:
+        """Remove the files only the deleted model's earlier versions used: their local
+        copies and any upload or local file no other live model or version points at."""
+        remove_version_files(ml_model.id)
+        own_file_id = str(ml_model.pkl_file_id) if ml_model.pkl_file_id else None
+        file_ids = {str(v.pkl_file_id) for v in versions if v.pkl_file_id} - {own_file_id}
+        paths = {v.pkl_file for v in versions if v.pkl_file and not v.pkl_file_id} - {ml_model.pkl_file}
+        for path in sorted(paths):
+            if not is_in_ml_models_dir(path) or not os.path.isfile(path):
+                continue
+            if await self.repository.is_file_referenced(None, [path]):
+                continue
+            try:
+                os.remove(path)
+            except OSError as e:
+                logger.error(f"Error deleting an earlier version's pkl file {path}: {e}")
+        if not file_ids:
+            return
+        from app.dependencies.injector import injector
+        from app.services.file_manager import FileManagerService
+
+        file_manager_service = injector.get(FileManagerService)
+        for file_id in sorted(file_ids):
+            try:
+                if await self.repository.is_file_referenced(UUID(file_id)):
+                    continue
+                await file_manager_service.delete_file(file_id)
+            except Exception as e:
+                logger.error(f"Error deleting an earlier version's pkl file {file_id}: {e}")
 
     async def validate_pkl_file(self, pkl_file_path: str, file: Optional[FileModel] = None) -> dict:
         """Validate the PKL file for an ML model."""

@@ -82,7 +82,7 @@ class MLModelsRepository(DbRepository[MLModel]):
         result = await self.db.execute(query)
         return result.scalars().first()
 
-    async def is_file_referenced(self, pkl_file_id: UUID, pkl_file_paths: Sequence[str] = ()) -> bool:
+    async def is_file_referenced(self, pkl_file_id: Optional[UUID], pkl_file_paths: Sequence[str] = ()) -> bool:
         """True when a live ML model, or any version of one, points at this File Manager
         file, by id or by path. Retired versions count: their files are kept.
 
@@ -94,11 +94,13 @@ class MLModelsRepository(DbRepository[MLModel]):
             stored_id = func.lower(table.pkl_file_id)
             for noise in ("urn:", "uuid:", "-", "{", "}"):
                 stored_id = func.replace(stored_id, noise, "")
-            found = [stored_id == pkl_file_id.hex]
+            found = [stored_id == pkl_file_id.hex] if pkl_file_id is not None else []
             if pkl_file_paths:
                 found.append(table.pkl_file.in_(list(pkl_file_paths)))
             return found
 
+        if pkl_file_id is None and not pkl_file_paths:
+            return False
         by_model = select(MLModel.id).where(or_(*matches(MLModel)), MLModel.is_deleted == 0)
         by_version = (
             select(MLModelVersion.id)

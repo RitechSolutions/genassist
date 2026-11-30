@@ -9,6 +9,7 @@ from sqlalchemy.future import select
 from app.core.exceptions.error_messages import ErrorKey
 from app.core.exceptions.exception_classes import AppException
 from app.db.models.ml_model import MLModel, MLModelVersion
+from app.db.models.ml_model_pipeline import MLModelPipelineRun
 from app.db.models.workflow import WorkflowModel
 from app.repositories.db_repository import DbRepository
 
@@ -82,3 +83,13 @@ class MLModelVersionsRepository(DbRepository[MLModelVersion]):
             return None
         result = await self.db.execute(select(WorkflowModel.version).where(WorkflowModel.id == workflow_id))
         return result.scalar_one_or_none()
+
+
+    async def is_run_of_model(self, run_id: UUID, model_id: UUID) -> bool:
+        """True when the pipeline run exists and belongs to this model."""
+        result = await self.db.execute(
+            select(MLModelPipelineRun.id).where(
+                MLModelPipelineRun.id == run_id, MLModelPipelineRun.model_id == model_id
+            )
+        )
+        return result.first() is not None
