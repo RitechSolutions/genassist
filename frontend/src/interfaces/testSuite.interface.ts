@@ -60,6 +60,8 @@ export interface DatasetFileResult {
   turns: number;
   /** Skipped because the dataset already holds them. */
   duplicates: number;
+  /** Already in the dataset; the file sets their expected articles. */
+  articles_updated: number;
   /** Skipped because an earlier file in this import, or this one, already has them. */
   repeated: number;
   /** Positions in `files` of the files holding the first copies. */
@@ -75,6 +77,7 @@ export interface ImportCasesFromFilesResult {
   conversations: number;
   turns: number;
   duplicates: number;
+  articles_updated: number;
   repeated: number;
   failed_files: number;
   /** Set when the import cannot go ahead at all, e.g. it adds too many turns. */
