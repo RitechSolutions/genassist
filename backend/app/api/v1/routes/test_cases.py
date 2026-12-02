@@ -118,7 +118,7 @@ async def import_cases_from_files(
     files: List[UploadFile] = File(...),
     service: TestSuiteService = Injected(TestSuiteService),
 ):
-    """Add the conversations in these dataset files; unreadable files are reported, not fatal."""
+    """Add the conversations in these dataset files and set their expected articles on those already here; unreadable files are reported, not fatal."""
     return await service.import_cases_from_files(suite_id, await read_uploads(files))
 
 

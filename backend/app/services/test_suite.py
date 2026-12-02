@@ -368,6 +368,39 @@ def _group_cases_into_conversations(
     return list(conversations.values())
 
 
+def _conversations_by_content(cases: List[TestCaseModel]) -> Dict[str, List[List[TestCaseModel]]]:
+    """The dataset's conversations by their messages and expected replies, as a file import compares them."""
+    by_content: Dict[str, List[List[TestCaseModel]]] = {}
+    for group in _group_cases_into_conversations(cases):
+        key = conversation_key((case.input_data, case.expected_output) for case in group)
+        by_content.setdefault(key, []).append(group)
+    return by_content
+
+
+def _sets_new_articles(turn: DatasetTurn, case: TestCaseModel) -> bool:
+    """The file gives the turn expected articles other than the stored ones; a turn without any keeps its own."""
+    has_articles = bool(turn.expected_articles)
+    return has_articles and turn.expected_articles != case.expected_articles
+
+
+def _article_changes(
+    groups: List[List[TestCaseModel]], conversation: List[DatasetTurn]
+) -> List[List[Tuple[TestCaseModel, List[str]]]]:
+    """Per stored copy of the conversation, its turns whose expected articles the file sets; copies left as they are are omitted."""
+    per_copy = [
+        [(case, turn.expected_articles) for case, turn in zip(group, conversation) if _sets_new_articles(turn, case)]
+        for group in groups
+    ]
+    return [changes for changes in per_copy if changes]
+
+
+@dataclasses.dataclass
+class _FileImportPlan:
+    result: ImportCasesFromFilesResult
+    accepted: List[List[DatasetTurn]]
+    article_changes: List[Tuple[TestCaseModel, List[str]]]
+
+
 # Rule 1 of any technique keeps the technique's own position as call_index,
 # unchanged from before multi-rule judging existed. A second+ rule on the same
 # technique would otherwise collide with that position (or another
@@ -2412,26 +2445,23 @@ class TestSuiteService:
             failed=sum(1 for r in results if r.status == "failed"),
         )
 
-    async def _plan_file_import(
-        self, suite_id: UUID, uploads: List[DatasetUpload]
-    ) -> Tuple[ImportCasesFromFilesResult, List[List[DatasetTurn]]]:
-        """Read every file and decide which conversations it adds, writing nothing."""
+    async def _plan_file_import(self, suite_id: UUID, uploads: List[DatasetUpload]) -> _FileImportPlan:
+        """Read every file and decide which conversations it adds and which expected articles it sets, writing nothing."""
         suite = await self.suite_repo.get_by_id(suite_id)
         if not suite:
             raise AppException(status_code=404, error_key=ErrorKey.NOT_FOUND)
 
-        # Conversations already here turn for turn are skipped, so a repeated
-        # import adds nothing.
-        existing = await self.case_repo.get_all_for_suite(suite_id)
-        in_dataset = {
-            conversation_key((case.input_data, case.expected_output) for case in group)
-            for group in _group_cases_into_conversations(existing)
-        }
+        # Conversations already here turn for turn are not added again; the file
+        # only sets their expected articles.
+        in_dataset = _conversations_by_content(await self.case_repo.get_all_for_suite(suite_id))
         # Where each conversation of this import first appeared, by file position.
         first_seen: Dict[str, int] = {}
+        # Conversations already here whose first copy in this import left them as they are.
+        settled: Set[str] = set()
 
         files: List[DatasetFileResult] = []
         accepted: List[List[DatasetTurn]] = []
+        article_changes: List[Tuple[TestCaseModel, List[str]]] = []
         for position, upload in enumerate(uploads):
             if upload.error:
                 files.append(
@@ -2450,8 +2480,18 @@ class TestSuiteService:
                 key = conversation_key(
                     (turn.input_data, turn.expected_output) for turn in conversation
                 )
-                if key in in_dataset:
-                    entry.duplicates += 1
+                is_first_copy_of_existing = key in in_dataset and key not in first_seen
+                if is_first_copy_of_existing:
+                    changed_copies = [] if key in settled else _article_changes(in_dataset[key], conversation)
+                    if not changed_copies:
+                        # The first copy decides; a later one cannot change the articles.
+                        settled.add(key)
+                        entry.duplicates += 1
+                        continue
+                    first_seen[key] = position
+                    for changes in changed_copies:
+                        article_changes.extend(changes)
+                    entry.articles_updated += len(changed_copies)
                     continue
                 if key in first_seen:
                     entry.repeated += 1
@@ -2470,29 +2510,30 @@ class TestSuiteService:
             conversations=len(accepted),
             turns=turns,
             duplicates=sum(entry.duplicates for entry in files),
+            articles_updated=sum(entry.articles_updated for entry in files),
             repeated=sum(entry.repeated for entry in files),
             failed_files=sum(1 for entry in files if entry.status != FILE_STATUS_OK),
             error=turn_limit_error(turns),
         )
-        return result, accepted
+        return _FileImportPlan(result, accepted, article_changes)
 
     async def preview_cases_from_files(
         self, suite_id: UUID, uploads: List[DatasetUpload]
     ) -> ImportCasesFromFilesResult:
         """Report what importing these files would add, without saving anything."""
-        result, _accepted = await self._plan_file_import(suite_id, uploads)
-        return result
+        plan = await self._plan_file_import(suite_id, uploads)
+        return plan.result
 
     async def import_cases_from_files(
         self, suite_id: UUID, uploads: List[DatasetUpload]
     ) -> ImportCasesFromFilesResult:
-        """Add every new conversation from the readable files in one insert."""
-        result, accepted = await self._plan_file_import(suite_id, uploads)
-        if result.error:
-            raise invalid_file_import(result.error)
+        """Add every new conversation from the readable files in one insert, and set the files' expected articles on those already here."""
+        plan = await self._plan_file_import(suite_id, uploads)
+        if plan.result.error:
+            raise invalid_file_import(plan.result.error)
 
         cases: List[TestCaseModel] = []
-        for conversation in accepted:
+        for conversation in plan.accepted:
             conversation_id = uuid4()
             for turn_index, turn in enumerate(conversation):
                 cases.append(
@@ -2509,7 +2550,9 @@ class TestSuiteService:
                 )
         if cases:
             await self.case_repo.add_many(cases)
-        return result
+        if plan.article_changes:
+            await self.case_repo.set_expected_articles(plan.article_changes)
+        return plan.result
 
     async def remove_conversation_from_suite(
         self, suite_id: UUID, conversation_id: UUID

@@ -139,6 +139,8 @@ class DatasetFileResult(BaseModel):
     turns: int = 0
     # Skipped because the dataset already holds them.
     duplicates: int = 0
+    # Already in the dataset; the file sets their expected articles.
+    articles_updated: int = 0
     # Skipped because a file earlier in this import, or this one, already has them.
     repeated: int = 0
     # Positions in `files` of the files holding the first copies.
@@ -153,6 +155,7 @@ class ImportCasesFromFilesResult(BaseModel):
     conversations: int = 0
     turns: int = 0
     duplicates: int = 0
+    articles_updated: int = 0
     repeated: int = 0
     failed_files: int = 0
     # Set when the import cannot go ahead as a whole, e.g. it adds too many turns.
