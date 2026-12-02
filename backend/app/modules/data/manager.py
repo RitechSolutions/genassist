@@ -510,7 +510,7 @@ class AgentRAGServiceManager:
         if not has_text(document["content"]):
             return _not_indexed(document_id, NO_TEXT_ERROR, name)
         metadata = {
-            "name": getattr(item, "name", ""),
+            "name": name or getattr(item, "name", ""),
             "description": getattr(item, "description", ""),
             "id": document_id,
             "kb_id": kb_id,
