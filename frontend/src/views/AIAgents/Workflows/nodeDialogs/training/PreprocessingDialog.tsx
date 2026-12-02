@@ -84,6 +84,24 @@ type PreprocessingDialogProps = BaseNodeDialogProps<
   PreprocessingNodeData
 >;
 
+
+/**
+ * The steps from the first up to `stepId`, as text, without the columns
+ * High-Null steps remembered - to tell whether a run's result still belongs
+ * to the steps as they are now.
+ */
+function stepsUpTo(config: PreprocessingConfig, stepId: string): string {
+  const end = config.steps.findIndex((step) => step.id === stepId);
+  const steps = end === -1 ? config.steps : config.steps.slice(0, end + 1);
+  return JSON.stringify(
+    steps.map((step) =>
+      step.type === "drop_high_null_columns"
+        ? { ...step, config: { ...step.config, expectedColumns: undefined } }
+        : step
+    )
+  );
+}
+
 export const PreprocessingDialog: React.FC<PreprocessingDialogProps> = (
   props
 ) => {
@@ -463,6 +481,7 @@ export const PreprocessingDialog: React.FC<PreprocessingDialogProps> = (
 
       // Generate code up to this step
       const stepCode = generateCodeUpToStep(stepId);
+      const stepsRun = stepsUpTo(config, stepId);
 
       const resolvedFileUrl = input.fileUrl;
       const result = await analyzeCSV(resolvedFileUrl, stepCode, input.file);
@@ -477,7 +496,7 @@ export const PreprocessingDialog: React.FC<PreprocessingDialogProps> = (
       // Record the file, so the next open doesn't take these results for
       // another dataset's and delete them.
       setAnalyzedFileUrl(resolvedFileUrl);
-      rememberHighNullColumns(result.step_reports ?? []);
+      rememberHighNullColumns(result.step_reports ?? [], stepId, stepsRun);
 
       const stepReports = (result.step_reports ?? []).filter((report) => report.stepId === stepId);
       toast({
@@ -506,14 +525,22 @@ export const PreprocessingDialog: React.FC<PreprocessingDialogProps> = (
    * run. A workflow run that removes a different set warns that the data
    * changed under the step (2.14).
    */
-  const rememberHighNullColumns = (reports: PreprocessingStepReport[]) => {
+  const rememberHighNullColumns = (
+    reports: PreprocessingStepReport[],
+    runStepId: string,
+    stepsRun: string
+  ) => {
     const removedByStep = new Map(
       reports
         .filter((report) => report.step === "drop_high_null_columns")
-        .map((report) => [report.stepId, report.columns.map(String)])
+        .map((report) => [report.stepId, (report.columns ?? []).map(String)])
     );
     if (removedByStep.size === 0) return;
-    setConfig((prevConfig) => ({
+    setConfig((prevConfig) => {
+      // Steps edited while the run was in flight (e.g. a new threshold): the
+      // result no longer says what the steps remove, so nothing is kept.
+      if (stepsUpTo(prevConfig, runStepId) !== stepsRun) return prevConfig;
+      return {
       ...prevConfig,
       steps: prevConfig.steps.map((step) => {
         const removed = removedByStep.get(step.id);
@@ -524,7 +551,8 @@ export const PreprocessingDialog: React.FC<PreprocessingDialogProps> = (
           stepConfig.expectedColumns.every((col, i) => col === removed[i]);
         return same ? step : { ...step, config: { ...stepConfig, expectedColumns: removed } };
       }),
-    }));
+      };
+    });
   };
 
   // Step management functions
@@ -993,7 +1021,7 @@ export const PreprocessingDialog: React.FC<PreprocessingDialogProps> = (
                           {isTrainingOnlyStep(step.type) && (
                             <span
                               className="rounded border px-1.5 py-0.5 text-[10px] font-medium uppercase tracking-wide text-muted-foreground"
-                              title="Runs only when training. Skipped when the model predicts."
+                              title="Prepares training data only. Don't use it on data you predict on."
                             >
                               Training only
                             </span>

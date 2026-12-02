@@ -1687,9 +1687,12 @@ def _user_code_failure(raw_error: str, python_code: str) -> str:
 # preprocessingConfig.ts): {"stepId", "step", "mode", "axis": "rows" or
 # "columns", "removed", "total", "columns"}.
 STEP_REPORT_PREFIX = "STEP_REPORT:"
-# A step that removes at least this share of the rows or columns it was given
-# also raises a warning on the run.
+# A step whose removal depends on the data (missing values, high-null columns)
+# and removes at least this share of the rows or columns it was given also
+# raises a warning on the run. Removing columns or rows the user picked by name
+# or index is on purpose, so only removing all of them warns.
 STEP_REPORT_WARNING_SHARE = 0.2
+_DATA_DEPENDENT_REPORT_MODES = {"missing_rows", "high_null"}
 _MAX_REPORTED_COLUMNS = 10
 
 
@@ -1699,6 +1702,8 @@ def _percent_text(removed: int, total: int) -> str:
     share = removed / total * 100
     if 0 < share < 1:
         return "<1%"
+    if 99 < share < 100:
+        return ">99%"
     return f"{share:.0f}%"
 
 
@@ -1759,39 +1764,61 @@ def _changed_columns_message(report: Dict[str, Any]) -> Optional[str]:
     return f"{name} {' and '.join(parts)}, compared with when the step was last run in the dialog."
 
 
+def _parse_step_report(text: str) -> Optional[Dict[str, Any]]:
+    """A STEP_REPORT's JSON with the fields the messages use checked, or None
+    when it isn't one (user code can print anything after the prefix)."""
+    try:
+        report = json.loads(text)
+        if not isinstance(report, dict):
+            return None
+        removed, total = int(report["removed"]), int(report["total"])
+    except (ValueError, KeyError, TypeError, OverflowError):
+        return None
+    if removed < 0 or total < 0 or removed > total or report.get("axis") not in ("rows", "columns"):
+        return None
+    columns = report.get("columns", [])
+    expected = report.get("expected")
+    if not isinstance(report.get("step", ""), str) or not isinstance(report.get("mode", ""), str):
+        return None
+    if not isinstance(columns, list) or (expected is not None and not isinstance(expected, list)):
+        return None
+    report["removed"], report["total"], report["columns"] = removed, total, columns
+    return report
+
+
 def collect_step_reports(output: Optional[str]) -> Tuple[List[Dict[str, Any]], str]:
     """The step reports in a preprocessing run's printed output, and that output without them.
 
     Each report gets a "message" saying how much data the step removed, and
-    "warning": True when that is at least STEP_REPORT_WARNING_SHARE of what it
-    was given (all of it included), or when it removed different columns
-    than it expected to ("changed": True). Lines that look like a report but don't
+    "warning": True when it removed all of it, when a data-dependent removal
+    took at least STEP_REPORT_WARNING_SHARE of it, or when it removed
+    different columns than it expected to ("changed": True). Lines that look like a report but don't
     parse are left in the output, as the user's own prints.
     """
     reports: List[Dict[str, Any]] = []
     kept: List[str] = []
-    for line in (output or "").splitlines():
+    for line in (output or "").splitlines(keepends=True):
         if not line.startswith(STEP_REPORT_PREFIX):
             kept.append(line)
             continue
-        try:
-            report = json.loads(line[len(STEP_REPORT_PREFIX):])
-            removed, total = int(report["removed"]), int(report["total"])
-            if report.get("axis") not in ("rows", "columns"):
-                raise ValueError("axis")
-        except (ValueError, KeyError, TypeError):
+        report = _parse_step_report(line[len(STEP_REPORT_PREFIX):].strip())
+        if report is None:
             kept.append(line)
             continue
-        report["removed"], report["total"] = removed, total
+        removed, total = report["removed"], report["total"]
         report["message"] = _step_report_message(report)
-        report["warning"] = total > 0 and removed / total >= STEP_REPORT_WARNING_SHARE
+        removed_all = total > 0 and removed == total
+        large_share = total > 0 and removed / total >= STEP_REPORT_WARNING_SHARE
+        report["warning"] = removed_all or (
+            large_share and report.get("mode") in _DATA_DEPENDENT_REPORT_MODES
+        )
         changed = _changed_columns_message(report)
         if changed:
             report["message"] = f"{report['message']} {changed}"
             report["changed"] = True
             report["warning"] = True
         reports.append(report)
-    return reports, "\n".join(kept)
+    return reports, "".join(kept)
 
 
 async def execute_and_process_preprocessing_code(

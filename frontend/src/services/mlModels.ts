@@ -145,7 +145,10 @@ export interface PreprocessingStepReport {
   total: number;
   columns: string[];
   message: string; // e.g. "Remove Column/Row removed 120 of 300 rows (40%) ..."
-  warning: boolean; // a large share (or all) of the data was removed
+  warning: boolean; // all, or a large share of data-dependent removal, or changed
+  changed?: boolean; // High-Null: removed different columns than at its last Run
+  expected?: string[]; // High-Null: the columns removed at its last Run
+  thresholdPercent?: number; // High-Null: its missing-value threshold
 }
 
 export interface CSVAnalysisResult {

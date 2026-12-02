@@ -132,3 +132,41 @@ describe("saving an older node in Configure mode", () => {
     expect(keepsOlderNodeCode("stored", true, handEdited, config)).toBe(false);
   });
 });
+
+describe("code saved before step reports (2.4, 2.14) is not a hand edit", () => {
+  it("matches its stored steps although today's generator adds report lines", () => {
+    const config: PreprocessingConfig = {
+      steps: [
+        { id: "step_c", type: "drop_column_or_row", enabled: true, config: { target: "column", columns: ["notes"], rowIndices: [] } },
+        { id: "step_h", type: "drop_high_null_columns", enabled: true, config: { thresholdPercent: 80 } },
+      ],
+    };
+    // What the generator wrote before this change.
+    const saved = BASE_PYTHON_TEMPLATE.replace(
+      "    # STEP_MARKER_START: Preprocessing steps will be inserted here\n    # STEP_MARKER_END\n",
+      [
+        "    # Create a copy to avoid SettingWithCopyWarning",
+        "    df = df.copy()",
+        "",
+        "    # STEP_START:step_c:drop_column_or_row",
+        '    # STEP_CONFIG:{"target":"column"}',
+        "    # Remove column(s)",
+        '    df = df.drop(columns=["notes"], errors="ignore")',
+        "    # STEP_END:step_c:drop_column_or_row",
+        "",
+        "    # STEP_START:step_h:drop_high_null_columns",
+        "    # Remove columns with more than 80% missing values",
+        "    df = df.loc[:, df.isnull().mean() * 100 <= 80]",
+        "    # STEP_END:step_h:drop_high_null_columns",
+        "",
+        "    return df",
+        "",
+      ].join("\n")
+    ).replace("    return df\n\ndef executable_function", "def executable_function");
+    expect(generatedSectionMatchesConfig(saved, config)).toBe(true);
+    // A real hand edit still counts.
+    expect(
+      generatedSectionMatchesConfig(saved.replace("errors=\"ignore\")", "errors=\"ignore\")\n    df = df.head(5)"), config)
+    ).toBe(false);
+  });
+});

@@ -98,7 +98,8 @@ def test_column_step_reports_only_the_columns_that_were_there():
     (report,) = collect_step_reports(output)[0]
     assert (report["removed"], report["total"], report["columns"]) == (1, 4, ["notes"])
     assert report["message"] == "Remove Column/Row removed 1 of 4 columns (25%): notes."
-    assert report["warning"] is True
+    # Removing a column picked by name is on purpose: a message, not a warning
+    assert report["warning"] is False
 
 
 def test_removing_every_row_says_nothing_is_left():
@@ -122,11 +123,44 @@ def test_small_share_is_a_message_but_not_a_warning():
     assert report["warning"] is False
 
 
-def test_user_prints_are_kept_and_malformed_reports_are_not_reports():
-    output = 'hello\nSTEP_REPORT:{not json}\nSTEP_REPORT:{"removed": 1, "total": 2, "axis": "sideways"}\nbye'
+@pytest.mark.parametrize(
+    "bad",
+    [
+        "{not json}",
+        '{"removed": 1, "total": 2, "axis": "sideways"}',
+        '{"removed": 1, "total": 2, "axis": "rows", "columns": 5}',
+        '{"removed": 1, "total": 2, "axis": "rows", "step": []}',
+        '{"removed": Infinity, "total": 2, "axis": "rows"}',
+        '{"removed": 3, "total": 2, "axis": "rows"}',
+        '{"removed": 1, "total": 2, "axis": "columns", "expected": "fax"}',
+        "[1, 2]",
+    ],
+)
+def test_user_prints_are_kept_and_malformed_reports_are_not_reports(bad):
+    output = f"hello\nSTEP_REPORT:{bad}\nbye\n"
     reports, rest = collect_step_reports(output)
     assert reports == []
     assert rest == output
+
+
+def test_report_lines_are_taken_out_of_the_printed_output():
+    output = 'debug 1\nSTEP_REPORT:{"removed": 1, "total": 4, "axis": "rows", "mode": "row"}\ndebug 2\n'
+    reports, rest = collect_step_reports(output)
+    assert len(reports) == 1
+    assert rest == "debug 1\ndebug 2\n"
+
+
+def test_removing_all_columns_by_name_still_warns_and_99_percent_is_not_100():
+    (all_columns,) = collect_step_reports(
+        'STEP_REPORT:{"step": "drop_column_or_row", "removed": 3, "total": 3, "axis": "columns", "mode": "column", "columns": ["a", "b", "c"]}'
+    )[0]
+    assert all_columns["warning"] is True
+    assert all_columns["message"] == "Remove Column/Row removed all 3 columns. No data is left to train on."
+
+    (almost,) = collect_step_reports(
+        'STEP_REPORT:{"step": "drop_column_or_row", "removed": 199, "total": 200, "axis": "rows", "mode": "missing_rows", "columns": ["a"]}'
+    )[0]
+    assert almost["message"] == "Remove Column/Row removed 199 of 200 rows (>99%) with missing values in a."
 
 
 HIGH_NULL_STEP = '''

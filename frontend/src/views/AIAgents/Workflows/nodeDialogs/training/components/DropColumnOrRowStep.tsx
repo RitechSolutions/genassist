@@ -94,8 +94,8 @@ export const DropColumnOrRowStep: React.FC<DropColumnOrRowStepProps> = ({
         <Label>Remove Column/Row</Label>
         <p className="text-xs text-muted-foreground">
           Remove specific columns, rows with missing values in chosen columns,
-          or specific rows by their index. Runs only when training: it is
-          skipped when the model predicts. The run reports how much data it
+          or specific rows by their index. For training data only: don't use
+          this step on data you predict on. The run reports how much data it
           removed.
         </p>
       </div>

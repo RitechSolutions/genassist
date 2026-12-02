@@ -659,7 +659,9 @@ function generateDropHighNullColumnsCode(
   stepId: string,
   lines: string[]
 ): void {
-  const threshold = config.thresholdPercent ?? 80;
+  // Written into the code, so only ever a number.
+  const value = Number(config.thresholdPercent ?? 80);
+  const threshold = Number.isFinite(value) ? value : 80;
   lines.push(`    # Remove columns with more than ${threshold}% missing values`);
   lines.push("    _columns_before = list(df.columns)");
   lines.push(`    df = df.loc[:, df.isnull().mean() * 100 <= ${threshold}]`);

@@ -84,8 +84,10 @@ class TrainPreprocessNode(BaseNode):
                 # The run failed: fail the node with the short message (the
                 # full traceback is only in the server log)
                 if errors:
-                    # Keep what the code printed: users debug with print()
-                    output = {"success": False, "errors": errors, "output": (response or {}).get("output", "")}
+                    # Keep what the code printed: users debug with print().
+                    # Earlier steps' report lines aren't theirs, so they go.
+                    _, printed = ml_utils.collect_step_reports((response or {}).get("output", ""))
+                    output = {"success": False, "errors": errors, "output": printed}
                     return node_failure(errors, output=output)
 
                 # Convert DataFrame to dict format for saving
