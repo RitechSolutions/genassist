@@ -95,6 +95,23 @@ class TestArticleFact:
         assert article_fact(["article_1"], searches)[0] is True
         assert article_fact(["article_10"], searches)[0] is False
 
+    def test_the_id_every_text_entry_shares_names_no_article(self):
+        searches = [search(article("content", "Lock the bike"))]
+
+        assert article_fact(["content"], searches)[0] is False
+        assert article_fact([f"{KB}#content"], searches)[0] is True
+        assert article_fact(["Lock the bike"], searches)[0] is True
+
+    def test_an_article_titled_like_the_shared_id_is_still_found_by_title(self):
+        searches = [search(article("article_1", "Content"))]
+
+        assert article_fact(["content"], searches)[0] is True
+
+    def test_a_file_is_found_by_the_name_it_was_uploaded_with(self):
+        searches = [search(article("file_0:/data/uploads/9f3a-refunds.txt", "refund-policy.txt"))]
+
+        assert article_fact(["Refund-Policy.txt"], searches)[0] is True
+
     def test_any_of_the_wanted_articles_counts(self):
         searches = [search(article("article_1", "Lock the bike"), article("article_2", "Return the bike"))]
 

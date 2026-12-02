@@ -54,6 +54,8 @@ NO_PASSAGES = "This turn found no knowledge-base passages to check against."
 NO_TOOL_CALLS = "This turn called no tools to check against."
 NO_SESSION = "This turn has no session values to check against."
 NO_EXPECTED_ARTICLE = "This turn has no expected article in the dataset."
+_SEARCH_WAITING = "The turn was waiting for a person, and no knowledge search was recorded."
+_SEARCH_FAILED_TURN = "The turn did not finish, and no knowledge search was recorded."
 # The same reasons, said of a whole conversation.
 _CONVERSATION_REASONS = {
     NO_EXPECTED_REPLY: "No turn of this conversation has an expected reply in the dataset.",
@@ -62,11 +64,28 @@ _CONVERSATION_REASONS = {
     NO_SESSION: "No turn of this conversation has session values to check against.",
     NO_EXPECTED_ARTICLE: "No turn of this conversation has an expected article in the dataset.",
 }
+# Said of the conversation, but still a turn that had something to check.
+_STOPPED_TURN_REASONS = {
+    _SEARCH_WAITING: "A turn was waiting for a person, and no knowledge search was recorded.",
+    _SEARCH_FAILED_TURN: "A turn did not finish, and no knowledge search was recorded.",
+}
+
+
+def _telling_fact(facts: List[Tuple["TurnRecord", Optional[bool], str]]) -> Tuple["TurnRecord", Optional[bool], str]:
+    """The first turn that had something to check, over turns with nothing to check; else the first turn."""
+    for fact in facts:
+        _turn, _holds, reason = fact
+        had_something_to_check = reason not in _CONVERSATION_REASONS
+        if had_something_to_check:
+            return fact
+    return facts[0]
 
 
 def _said_of_conversation(reason: str) -> str:
     if reason in _CONVERSATION_REASONS:
         return _CONVERSATION_REASONS[reason]
+    if reason in _STOPPED_TURN_REASONS:
+        return _STOPPED_TURN_REASONS[reason]
     if reason.endswith(" on this turn."):
         return reason[: -len(" on this turn.")] + " in this conversation."
     if reason.startswith("This turn has no value at "):
@@ -894,6 +913,9 @@ def _search_fact(check: Check, turn: TurnRecord) -> Tuple[Optional[bool], str]:
     """Whether the turn's knowledge searches found one of the turn's expected articles."""
     if not turn.expected_articles:
         return None, NO_EXPECTED_ARTICLE
+    stopped_before_search = not turn.searches and (turn.crashed or turn.waiting_for_human)
+    if stopped_before_search:
+        return None, _SEARCH_WAITING if turn.waiting_for_human else _SEARCH_FAILED_TURN
     return article_fact(turn.expected_articles, turn.searches, check.within_first)
 
 
@@ -1694,11 +1716,12 @@ def _grade_turns(
             turn, reason = unanswered[0]
             return _not_evaluated(sentence, f"{turn.label}: {reason}", error=True)
     if not known:
-        first, _, reason = facts[0]
-        # One reason for every turn is said of the conversation; mixed ones name the first turn.
+        is_article_check = check.kind == "search_finds"
+        named, _, reason = _telling_fact(facts) if is_article_check else facts[0]
+        # One reason for every turn is said of the conversation; mixed ones name a turn.
         if len({fact for _, _, fact in facts}) == 1:
             return _not_evaluated(sentence, _said_of_conversation(reason))
-        return _not_evaluated(sentence, f"{first.label}: {reason}")
+        return _not_evaluated(sentence, f"{named.label}: {reason}")
     if check.scored:
         return read(_result(RULE_PASSED, sentence, _all_of("Met", len(known), len(facts))))
 

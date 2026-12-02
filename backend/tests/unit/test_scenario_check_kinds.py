@@ -177,6 +177,15 @@ class TestExpectedReply:
         assert entry["result"]["status"] == "not_evaluated"
         assert entry["result"]["comment"] == NO_EXPECTED_REPLY
 
+    def test_mixed_reasons_still_name_the_first_turn_for_reply_checks(self):
+        conversations = [[
+            turn("a1", "a", 0, reply="Hi"),
+            turn("a2", "a", 1, expected="Refund sent", waiting_for_human=True),
+        ]]
+        (entry,) = grade([check(match="exact")], conversations)
+        assert entry["result"]["status"] == "not_evaluated"
+        assert entry["result"]["comment"] == f"Turn 1: {NO_EXPECTED_REPLY}"
+
     def test_a_crashed_turn_fails_a_turn_level_check(self):
         item = check(match="exact", level="turn", case_id="a1")
         (entry,) = grade([item], [[turn("a1", "a", 0, crashed=True, error="boom", expected="x")]])
@@ -284,6 +293,51 @@ class TestKnowledgeSearch:
         (entry,) = grade([search()], [[turn("a1", "a", 0, expected_articles=["Lock the bike"])]])
         assert entry["result"]["status"] == "failed"
         assert entry["result"]["observed"] == "Turn 1: No knowledge search ran on this turn."
+
+    @pytest.mark.parametrize(
+        "fields, reason",
+        [
+            ({"waiting_for_human": True}, "The turn was waiting for a person, and no knowledge search was recorded."),
+            ({"crashed": True, "error": "boom"}, "The turn did not finish, and no knowledge search was recorded."),
+        ],
+    )
+    def test_a_turn_that_stopped_before_its_search_is_not_a_miss(self, fields, reason):
+        conversations = [[
+            turn("a1", "a", 0, expected_articles=["Lock the bike"], searches=found("Lock the bike")),
+            turn("a2", "a", 1, expected_articles=["Return the bike"], **fields),
+        ]]
+        (entry,) = grade([search()], conversations)
+        assert entry["result"]["status"] == "passed"
+        assert reason not in entry["result"]["checked_facts"]
+        assert turn_fact(search(), Targets(), conversations[0][1]) == (None, reason)
+
+    def test_the_stopped_turn_is_named_over_a_turn_without_an_expected_article(self):
+        conversations = [[
+            turn("a1", "a", 0, searches=found("Lock the bike")),
+            turn("a2", "a", 1, expected_articles=["Return the bike"], waiting_for_human=True),
+        ]]
+        (entry,) = grade([search()], conversations)
+        assert entry["result"]["status"] == "not_evaluated"
+        assert entry["result"]["comment"] == "Turn 2: The turn was waiting for a person, and no knowledge search was recorded."
+
+    def test_a_single_stopped_turn_is_said_of_the_conversation(self):
+        conversations = [[turn("a1", "a", 0, expected_articles=["Lock the bike"], waiting_for_human=True)]]
+        (entry,) = grade([search()], conversations)
+        assert entry["result"]["comment"] == "A turn was waiting for a person, and no knowledge search was recorded."
+
+    def test_a_crash_before_the_search_still_fails_the_conversation(self):
+        conversations = [[turn("a1", "a", 0, expected_articles=["Lock the bike"], crashed=True, error="boom")]]
+        entries = grade([search()], conversations)
+        assert entries[0]["result"]["status"] == "not_evaluated"
+        assert conversation_verdicts(entries, conversations)["a"] == "failed"
+
+    def test_a_search_that_ran_before_a_pause_is_graded(self):
+        paused = turn("a1", "a", 0, expected_articles=["Return the bike"], searches=found("Pay for a ride"), waiting_for_human=True)
+        (entry,) = grade([search()], [[paused]])
+        assert entry["result"]["status"] == "failed"
+        assert entry["result"]["observed"] == (
+            'Turn 1: The knowledge search did not find "Return the bike". It found: "Pay for a ride".'
+        )
 
     def test_no_expected_article_anywhere_is_said_of_the_conversation(self):
         (entry,) = grade([search()], [[turn("a1", "a", 0, searches=found("Lock the bike"))]])

@@ -10,6 +10,8 @@ from typing import Any, Dict, List, Optional, Tuple
 from app.services.evaluation_text import normalize_text
 
 KNOWLEDGE_SEARCH_NODE_TYPES = frozenset({"knowledgebasenode", "knowledgetoolnode"})
+# The id every text or web page entry shares, so it names no article.
+SHARED_OWN_IDS = frozenset({"content"})
 # The most article names one fact lists; the rest are counted.
 MAX_LISTED_ARTICLES = 10
 
@@ -86,8 +88,11 @@ def _best_match(wanted: List[str], searches: List[Dict[str, Any]]) -> Optional[T
 def _is_article(article: Dict[str, Any], wanted: str) -> bool:
     """By title or id; the id also without its knowledge-base part, which differs between environments."""
     article_id = str(article.get("id") or "")
-    own_id = article_id.partition("#")[2]
-    names = {_folded(article.get("title")), _folded(article_id), _folded(own_id)} - {""}
+    own_id = _folded(article_id.partition("#")[2])
+    names = {_folded(article.get("title")), _folded(article_id)}
+    if own_id not in SHARED_OWN_IDS:
+        names.add(own_id)
+    names.discard("")
     return _folded(wanted) in names
 
 
