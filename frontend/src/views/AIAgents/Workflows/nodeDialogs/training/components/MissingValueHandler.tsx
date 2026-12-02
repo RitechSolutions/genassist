@@ -15,6 +15,17 @@ import {
 } from "../../../types/nodes";
 import { CSVAnalysisResult } from "@/services/mlModels";
 
+// Removing a column or its incomplete rows moved to Data Preprocessing
+// (Remove Column/Row). A saved node that uses one keeps it, and it still runs
+// in Train Model, but it isn't offered for new choices.
+const MOVED_STRATEGIES: ReadonlySet<MissingValueStrategy> = new Set([
+  "drop_column",
+  "drop_rows",
+]);
+
+const MOVED_STRATEGY_NOTICE =
+  "Removing columns or rows moved to Data Preprocessing (Remove Column/Row). This saved setting still runs.";
+
 interface MissingValueHandlerProps {
   config: MissingValueHandlingConfig | undefined;
   onChange: (config: MissingValueHandlingConfig) => void;
@@ -215,6 +226,11 @@ export const MissingValueHandler: React.FC<MissingValueHandlerProps> = ({
                           {column.missingPercentage.toFixed(1)}%)
                         </span>
                       </div>
+                      {MOVED_STRATEGIES.has(column.strategy) && (
+                        <p className="mt-1 text-xs text-amber-700 dark:text-amber-400">
+                          {MOVED_STRATEGY_NOTICE}
+                        </p>
+                      )}
                     </div>
                     <div className="flex items-center gap-2 flex-shrink-0">
                       <Select
@@ -233,10 +249,16 @@ export const MissingValueHandler: React.FC<MissingValueHandlerProps> = ({
                           <SelectItem value="no_action">
                             No Action
                           </SelectItem>
-                          <SelectItem value="drop_column">
-                            Drop Column
-                          </SelectItem>
-                          <SelectItem value="drop_rows">Drop Rows</SelectItem>
+                          {column.strategy === "drop_column" && (
+                            <SelectItem value="drop_column">
+                              Drop Column (moved)
+                            </SelectItem>
+                          )}
+                          {column.strategy === "drop_rows" && (
+                            <SelectItem value="drop_rows">
+                              Drop Rows (moved)
+                            </SelectItem>
+                          )}
                           <SelectItem value="impute_constant">
                             Impute as Constant
                           </SelectItem>

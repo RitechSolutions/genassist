@@ -113,13 +113,23 @@ class TrainPreprocessNode(BaseNode):
                 # Get first 3 and last 3 records for response
                 sample_data = ml_utils.get_sample_data(processed_data)
 
+                # How much data each removing step dropped; a large share
+                # (or all of it) is also a warning on the run
+                step_reports, _ = ml_utils.collect_step_reports((response or {}).get("output"))
+                warnings = [report["message"] for report in step_reports if report["warning"]]
+                if warnings:
+                    logger.warning(f"Train preprocess {self.node_id}: {' '.join(warnings)}")
+                    self.state.annotate_node_execution(self.node_id, warnings=warnings)
+
                 return {
                     "success": True,
                     "data": sample_data,
                     "data_path": ml_utils.data_volume_reference(csv_file_path),
+                    "messages": [report["message"] for report in step_reports],
                     "metadata": {
                         "rowCount": row_count,
                         "columns": columns,
+                        "stepReports": step_reports,
                     },
                 }
 

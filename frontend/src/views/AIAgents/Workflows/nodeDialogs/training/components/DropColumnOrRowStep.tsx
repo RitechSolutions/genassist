@@ -9,7 +9,7 @@ import {
   SelectTrigger,
   SelectValue,
 } from "@/components/select";
-import { DropColumnOrRowStepConfig } from "../preprocessingConfig";
+import { DropColumnOrRowStepConfig, DropColumnOrRowTarget } from "../preprocessingConfig";
 
 const parseColumnNames = (value: string): string[] =>
   value
@@ -67,11 +67,15 @@ export const DropColumnOrRowStep: React.FC<DropColumnOrRowStepProps> = ({
   const [columnText, setColumnText] = useListText(columns, parseColumnNames);
   const [rowText, setRowText] = useListText(rowIndices, parseRowIndices);
 
+  // "column" and "missing_rows" both pick columns; the list is kept when
+  // switching between them.
+  const picksColumns = target === "column" || target === "missing_rows";
+
   const toggleColumn = (columnName: string) => {
     const next = columns.includes(columnName)
       ? columns.filter((c) => c !== columnName)
       : [...columns, columnName];
-    onChange({ target: "column", columns: next, rowIndices });
+    onChange({ target, columns: next, rowIndices });
   };
 
   const handleRowIndicesChange = (value: string) => {
@@ -81,7 +85,7 @@ export const DropColumnOrRowStep: React.FC<DropColumnOrRowStepProps> = ({
 
   const handleColumnNamesChange = (value: string) => {
     setColumnText(value);
-    onChange({ target: "column", columns: parseColumnNames(value), rowIndices });
+    onChange({ target, columns: parseColumnNames(value), rowIndices });
   };
 
   return (
@@ -89,7 +93,10 @@ export const DropColumnOrRowStep: React.FC<DropColumnOrRowStepProps> = ({
       <div className="space-y-0.5">
         <Label>Remove Column/Row</Label>
         <p className="text-xs text-muted-foreground">
-          Remove specific columns, or specific rows by their index.
+          Remove specific columns, rows with missing values in chosen columns,
+          or specific rows by their index. Runs only when training: it is
+          skipped when the model predicts. The run reports how much data it
+          removed.
         </p>
       </div>
 
@@ -99,7 +106,7 @@ export const DropColumnOrRowStep: React.FC<DropColumnOrRowStepProps> = ({
           value={target}
           onValueChange={(value) =>
             onChange({
-              target: value as "column" | "row",
+              target: value as DropColumnOrRowTarget,
               columns,
               rowIndices,
             })
@@ -110,14 +117,19 @@ export const DropColumnOrRowStep: React.FC<DropColumnOrRowStepProps> = ({
           </SelectTrigger>
           <SelectContent>
             <SelectItem value="column">Column(s)</SelectItem>
+            <SelectItem value="missing_rows">Rows with missing values</SelectItem>
             <SelectItem value="row">Row(s) by index</SelectItem>
           </SelectContent>
         </Select>
       </div>
 
-      {target === "column" ? (
+      {picksColumns ? (
         <div className="space-y-2">
-          <Label className="text-sm">Columns to remove</Label>
+          <Label className="text-sm">
+            {target === "missing_rows"
+              ? "Remove a row when any of these columns is missing"
+              : "Columns to remove"}
+          </Label>
           {availableColumns.length > 0 ? (
             <div className="flex flex-wrap gap-2 max-h-64 overflow-y-auto p-2 border rounded">
               {availableColumns.map((columnName) => (

@@ -546,9 +546,11 @@ async def analyze_csv(
                 )
                 # Execute preprocessing code using shared utility
                 # Use raise_on_error=True to raise exceptions for API endpoint
-                processed_df, _, _ = await ml_utils.execute_and_process_preprocessing_code(
+                processed_df, _, response = await ml_utils.execute_and_process_preprocessing_code(
                     python_code, df, code_file_url, raise_on_error=True
                 )
+                # How much data each removing step dropped, shown under the step
+                step_reports, _ = ml_utils.collect_step_reports((response or {}).get("output"))
 
                 # Save processed data to a temporary CSV file. Keep the column
                 # types the preprocessing code produced, so the analysis reports
@@ -568,7 +570,10 @@ async def analyze_csv(
                             except OSError as e:
                                 logger.warning(f"Failed to delete temporary file {leftover}: {str(e)}")
 
-                return await asyncio.to_thread(_analyze_processed)
+                analysis = await asyncio.to_thread(_analyze_processed)
+                if isinstance(analysis, dict):
+                    analysis["step_reports"] = step_reports
+                return analysis
 
             except AppException as e:
                 # Convert AppException to HTTPException for API endpoint

@@ -135,7 +135,22 @@ export const uploadModelFile = async (
   }
 };
 
+/** How much data a Data Preprocessing step removed (collect_step_reports in the backend). */
+export interface PreprocessingStepReport {
+  stepId: string;
+  step: string;
+  mode: string;
+  axis: "rows" | "columns";
+  removed: number;
+  total: number;
+  columns: string[];
+  message: string; // e.g. "Remove Column/Row removed 120 of 300 rows (40%) ..."
+  warning: boolean; // a large share (or all) of the data was removed
+}
+
 export interface CSVAnalysisResult {
+  // Set when preprocessing code ran first: what each removing step dropped.
+  step_reports?: PreprocessingStepReport[];
   row_count: number;
   column_count: number;
   column_names: string[];

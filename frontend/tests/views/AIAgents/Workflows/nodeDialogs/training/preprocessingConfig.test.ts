@@ -10,6 +10,8 @@ import {
   parsePythonCodeToConfig,
   createPreprocessingStep,
   getStepTypeDisplayName,
+  isTrainingOnlyStep,
+  TRAINING_ONLY_MARKER,
 } from "@/views/AIAgents/Workflows/nodeDialogs/training/preprocessingConfig";
 
 describe("preprocessingConfig - new operations", () => {
@@ -637,5 +639,127 @@ describe("preprocessingConfig - column checks (DP-19)", () => {
       BASE_PYTHON_TEMPLATE
     );
     expect(code).not.toContain("_missing");
+  });
+});
+
+describe("preprocessingConfig - Remove Column/Row moved from Train Model (2.4)", () => {
+  const step = (config: DropColumnOrRowStepConfig, enabled = true): PreprocessingConfig => ({
+    steps: [{ id: "step_mr", type: "drop_column_or_row", enabled, config }],
+  });
+
+  it("missing_rows mode drops rows with a gap in the chosen columns and round-trips", () => {
+    const config = step({ target: "missing_rows", columns: ["age", "income"], rowIndices: [] });
+    const code = generatePythonCodeFromConfig(config, BASE_PYTHON_TEMPLATE);
+
+    expect(code).toContain('_missing = [c for c in ["age", "income"] if c not in df.columns]');
+    expect(code).toContain('    df = df.dropna(subset=["age", "income"])\n    df = df.reset_index(drop=True)');
+    expect(parsePythonCodeToConfig(code).steps[0]).toEqual(config.steps[0]);
+  });
+
+  it("missing_rows mode with no columns picked generates nothing but keeps its mode", () => {
+    const config = step({ target: "missing_rows", columns: [], rowIndices: [] });
+    const code = generatePythonCodeFromConfig(config, BASE_PYTHON_TEMPLATE);
+
+    expect(code).not.toContain("dropna");
+    expect(parsePythonCodeToConfig(code).steps[0].config).toEqual({
+      target: "missing_rows",
+      columns: [],
+      rowIndices: [],
+    });
+  });
+
+  it("every mode prints one STEP_REPORT line with what it removed", () => {
+    const missingRows = generatePythonCodeFromConfig(
+      step({ target: "missing_rows", columns: ["age", "income"], rowIndices: [] }),
+      BASE_PYTHON_TEMPLATE
+    );
+    // The exact line backend/tests/unit/test_preprocessing_step_reports.py runs.
+    expect(missingRows).toContain(
+      '    print("STEP_REPORT:" + _json.dumps({"stepId": "step_mr", "step": "drop_column_or_row", "mode": "missing_rows", "axis": "rows", "removed": _rows_before - len(df), "total": _rows_before, "columns": ["age", "income"]}))'
+    );
+
+    const columns = generatePythonCodeFromConfig(
+      step({ target: "column", columns: ["notes"], rowIndices: [] }),
+      BASE_PYTHON_TEMPLATE
+    );
+    expect(columns).toContain('_removed_columns = [c for c in ["notes"] if c in df.columns]');
+    expect(columns).toContain('"axis": "columns", "removed": len(_removed_columns), "total": _columns_before');
+
+    const rows = generatePythonCodeFromConfig(
+      step({ target: "row", columns: [], rowIndices: [3] }),
+      BASE_PYTHON_TEMPLATE
+    );
+    expect(rows).toContain('"mode": "row", "axis": "rows", "removed": _rows_before - len(df)');
+
+    for (const code of [missingRows, columns, rows]) {
+      expect(code.match(/print\("STEP_REPORT:"/g)).toHaveLength(1);
+      expect(code).toContain("    import json as _json");
+    }
+  });
+
+  it("is marked training only, in the code and by isTrainingOnlyStep", () => {
+    const code = generatePythonCodeFromConfig(
+      step({ target: "column", columns: ["notes"], rowIndices: [] }),
+      BASE_PYTHON_TEMPLATE
+    );
+    expect(code).toContain(
+      `    # STEP_START:step_mr:drop_column_or_row\n    ${TRAINING_ONLY_MARKER}\n`
+    );
+    expect(isTrainingOnlyStep("drop_column_or_row")).toBe(true);
+    expect(isTrainingOnlyStep("change_dtype")).toBe(false);
+    expect(isTrainingOnlyStep("remove_duplicates")).toBe(false);
+  });
+
+  it("a switched-off missing_rows step keeps its config and generates no code", () => {
+    const config = step({ target: "missing_rows", columns: ["age"], rowIndices: [] }, false);
+    const code = generatePythonCodeFromConfig(config, BASE_PYTHON_TEMPLATE);
+
+    expect(code).not.toContain("dropna");
+    expect(code).not.toContain("STEP_REPORT");
+    expect(parsePythonCodeToConfig(code).steps[0]).toEqual(config.steps[0]);
+  });
+
+  it("code saved before this change (no report, no marker) still reads back", () => {
+    const saved = BASE_PYTHON_TEMPLATE.replace(
+      "    # STEP_MARKER_START: Preprocessing steps will be inserted here\n    # STEP_MARKER_END\n",
+      [
+        "    # STEP_START:step_old:drop_column_or_row",
+        '    # STEP_CONFIG:{"target":"column"}',
+        "    # Remove column(s)",
+        '    df = df.drop(columns=["legacy_id"], errors="ignore")',
+        "    # STEP_END:step_old:drop_column_or_row",
+        "",
+      ].join("\n")
+    );
+    expect(parsePythonCodeToConfig(saved).steps).toEqual([
+      {
+        id: "step_old",
+        type: "drop_column_or_row",
+        enabled: true,
+        config: { target: "column", columns: ["legacy_id"], rowIndices: [] },
+      },
+    ]);
+  });
+});
+
+describe("preprocessingConfig - Remove High-Null Columns lists what it removed (2.14)", () => {
+  const step = (config: DropHighNullColumnsStepConfig): PreprocessingConfig => ({
+    steps: [{ id: "step_hn", type: "drop_high_null_columns", enabled: true, config }],
+  });
+
+  it("reports the removed columns and the threshold", () => {
+    const code = generatePythonCodeFromConfig(step({ thresholdPercent: 60 }), BASE_PYTHON_TEMPLATE);
+    expect(code).toContain("    df = df.loc[:, df.isnull().mean() * 100 <= 60]");
+    expect(code).toContain(
+      '    print("STEP_REPORT:" + _json.dumps({"stepId": "step_hn", "step": "drop_high_null_columns", "mode": "high_null", "axis": "columns", "removed": len(_removed_columns), "total": len(_columns_before), "columns": _removed_columns, "thresholdPercent": 60}))'
+    );
+    expect(parsePythonCodeToConfig(code).steps[0].config).toEqual({ thresholdPercent: 60 });
+  });
+
+  it("keeps the columns removed at the last Run and sends them as expected", () => {
+    const config = step({ thresholdPercent: 80, expectedColumns: ["notes", "fax"] });
+    const code = generatePythonCodeFromConfig(config, BASE_PYTHON_TEMPLATE);
+    expect(code).toContain('"thresholdPercent": 80, "expected": ["notes", "fax"]}))');
+    expect(parsePythonCodeToConfig(code).steps[0]).toEqual(config.steps[0]);
   });
 });

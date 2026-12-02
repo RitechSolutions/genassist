@@ -165,15 +165,40 @@ export interface RemoveDuplicatesStepConfig {
 }
 
 // Remove Column/Row Step
+export type DropColumnOrRowTarget = "column" | "row" | "missing_rows";
+
 export interface DropColumnOrRowStepConfig {
-  target: "column" | "row";
-  columns: string[]; // used when target === "column"
+  target: DropColumnOrRowTarget;
+  // "column": the columns to remove. "missing_rows": remove a row when any of
+  // these columns is missing in it.
+  columns: string[];
   rowIndices: number[]; // used when target === "row"
+}
+
+/**
+ * Step types that only prepare training data, so they are skipped when the
+ * model predicts: removing rows or columns makes no sense for the one row
+ * being predicted, and the model never sees a removed column anyway. Marked
+ * in the code with TRAINING_ONLY_MARKER, for when steps are repeated at
+ * prediction time.
+ */
+const TRAINING_ONLY_STEP_TYPES: ReadonlySet<PreprocessingStepType> = new Set([
+  "drop_column_or_row",
+]);
+
+export const TRAINING_ONLY_MARKER = "# TRAINING_ONLY: skipped when the model predicts";
+
+export function isTrainingOnlyStep(type: PreprocessingStepType): boolean {
+  return TRAINING_ONLY_STEP_TYPES.has(type);
 }
 
 // Remove High-Null Columns Step
 export interface DropHighNullColumnsStepConfig {
   thresholdPercent: number; // default 80 - columns with a higher missing % are dropped
+  // The columns it removed when last run in the dialog. A workflow run that
+  // removes a different set warns (the data changed under the step). Unset
+  // until the step is first run.
+  expectedColumns?: string[];
 }
 
 // Change Column Data Type Step
@@ -339,6 +364,9 @@ export function generatePythonCodeFromConfig(
 
     // Step marker with ID and type
     autogenBodyLines.push(`    # STEP_START:${step.id}:${step.type}`);
+    if (isTrainingOnlyStep(step.type)) {
+      autogenBodyLines.push(`    ${TRAINING_ONLY_MARKER}`);
+    }
 
     // A disabled step generates no code, but its markers stay - with its full
     // config in STEP_CONFIG, since there's no code left to parse it back
@@ -373,10 +401,10 @@ export function generatePythonCodeFromConfig(
         generateRemoveDuplicatesCode(step.config as RemoveDuplicatesStepConfig, autogenBodyLines);
         break;
       case "drop_column_or_row":
-        generateDropColumnOrRowCode(step.config as DropColumnOrRowStepConfig, autogenBodyLines);
+        generateDropColumnOrRowCode(step.config as DropColumnOrRowStepConfig, step.id, autogenBodyLines);
         break;
       case "drop_high_null_columns":
-        generateDropHighNullColumnsCode(step.config as DropHighNullColumnsStepConfig, autogenBodyLines);
+        generateDropHighNullColumnsCode(step.config as DropHighNullColumnsStepConfig, step.id, autogenBodyLines);
         break;
       case "change_dtype":
         generateChangeDtypeCode(step.config as ChangeDtypeStepConfig, autogenBodyLines);
@@ -418,6 +446,10 @@ function extractMinimalConfig(
       // read back as the default ("column").
       return { target: (config as DropColumnOrRowStepConfig).target };
     }
+    case "drop_high_null_columns": {
+      const expected = (config as DropHighNullColumnsStepConfig).expectedColumns;
+      return expected ? { expectedColumns: expected } : null;
+    }
     default:
       return null;
   }
@@ -451,6 +483,13 @@ function restoreConfigFromMinimal(
       const parsed = parsedConfig as DropColumnOrRowStepConfig;
       const minimal = minimalConfig as { target?: DropColumnOrRowStepConfig["target"] };
       return minimal.target ? { ...parsed, target: minimal.target } : parsed;
+    }
+    case "drop_high_null_columns": {
+      const parsed = parsedConfig as DropHighNullColumnsStepConfig;
+      const expected = (minimalConfig as { expectedColumns?: unknown }).expectedColumns;
+      return Array.isArray(expected)
+        ? { ...parsed, expectedColumns: expected.map(String) }
+        : parsed;
     }
     default:
       return parsedConfig;
@@ -519,39 +558,125 @@ function generateRemoveDuplicatesCode(
   lines.push("    df = df.reset_index(drop=True)");
 }
 
+export const STEP_REPORT_PREFIX = "STEP_REPORT:";
+
+/**
+ * Print how much data the step removed, as one STEP_REPORT line the
+ * Data Preprocessing node turns into a message ("removed 120 of 300 rows
+ * (40%)") and, for a large share, a warning (collect_step_reports in the
+ * backend's ml_utils.py). Values are Python expressions.
+ */
+function pushStepReport(
+  lines: string[],
+  stepId: string,
+  report: {
+    step?: PreprocessingStepType;
+    mode: string;
+    axis: "rows" | "columns";
+    removed: string;
+    total: string;
+    columns: string;
+    // Extra fields, as Python expressions.
+    extra?: Record<string, string>;
+  }
+): void {
+  const fields = [
+    `"stepId": ${pyStr(stepId)}`,
+    `"step": ${pyStr(report.step ?? "drop_column_or_row")}`,
+    `"mode": ${pyStr(report.mode)}`,
+    `"axis": ${pyStr(report.axis)}`,
+    `"removed": ${report.removed}`,
+    `"total": ${report.total}`,
+    `"columns": ${report.columns}`,
+    ...Object.entries(report.extra ?? {}).map(([key, value]) => `${pyStr(key)}: ${value}`),
+  ];
+  lines.push("    import json as _json");
+  lines.push(`    print(${pyStr(STEP_REPORT_PREFIX)} + _json.dumps({${fields.join(", ")}}))`);
+}
+
 function generateDropColumnOrRowCode(
   config: DropColumnOrRowStepConfig,
+  stepId: string,
   lines: string[]
 ): void {
   if (config.target === "row") {
     const indices = (config.rowIndices || []).join(", ");
     if (config.rowIndices && config.rowIndices.length > 0) {
       lines.push("    # Remove row(s) by index");
+      lines.push("    _rows_before = len(df)");
       lines.push(`    df = df.drop(index=[${indices}], errors="ignore")`);
       lines.push("    df = df.reset_index(drop=True)");
+      pushStepReport(lines, stepId, {
+        mode: "row",
+        axis: "rows",
+        removed: "_rows_before - len(df)",
+        total: "_rows_before",
+        columns: "[]",
+      });
     }
     return;
   }
 
-  const columns = (config.columns || [])
-    .filter((col) => col.trim().length > 0)
-    .map((col) => pyStr(col.trim()))
-    .join(", ");
+  const names = (config.columns || [])
+    .map((col) => col.trim())
+    .filter((col) => col.length > 0);
+  if (names.length === 0) return;
+  const columns = names.map(pyStr).join(", ");
+
+  if (config.target === "missing_rows") {
+    pushColumnCheck("drop_column_or_row", names, lines);
+    lines.push("    # Remove rows with missing values in the chosen column(s)");
+    lines.push("    _rows_before = len(df)");
+    lines.push(`    df = df.dropna(subset=[${columns}])`);
+    lines.push("    df = df.reset_index(drop=True)");
+    pushStepReport(lines, stepId, {
+      mode: "missing_rows",
+      axis: "rows",
+      removed: "_rows_before - len(df)",
+      total: "_rows_before",
+      columns: `[${columns}]`,
+    });
+    return;
+  }
+
   // No column check: removing a column that's already gone (e.g. dropped by
   // an earlier Remove High-Null Columns step) is a no-op, not an error.
-  if (columns) {
-    lines.push("    # Remove column(s)");
-    lines.push(`    df = df.drop(columns=[${columns}], errors="ignore")`);
-  }
+  lines.push("    # Remove column(s)");
+  lines.push(`    _removed_columns = [c for c in [${columns}] if c in df.columns]`);
+  lines.push("    _columns_before = len(df.columns)");
+  lines.push(`    df = df.drop(columns=[${columns}], errors="ignore")`);
+  pushStepReport(lines, stepId, {
+    mode: "column",
+    axis: "columns",
+    removed: "len(_removed_columns)",
+    total: "_columns_before",
+    columns: "[str(c) for c in _removed_columns]",
+  });
 }
 
 function generateDropHighNullColumnsCode(
   config: DropHighNullColumnsStepConfig,
+  stepId: string,
   lines: string[]
 ): void {
   const threshold = config.thresholdPercent ?? 80;
   lines.push(`    # Remove columns with more than ${threshold}% missing values`);
+  lines.push("    _columns_before = list(df.columns)");
   lines.push(`    df = df.loc[:, df.isnull().mean() * 100 <= ${threshold}]`);
+  lines.push("    _removed_columns = [str(c) for c in _columns_before if c not in df.columns]");
+  const extra: Record<string, string> = { thresholdPercent: String(threshold) };
+  if (config.expectedColumns) {
+    extra.expected = `[${config.expectedColumns.map(pyStr).join(", ")}]`;
+  }
+  pushStepReport(lines, stepId, {
+    step: "drop_high_null_columns",
+    mode: "high_null",
+    axis: "columns",
+    removed: "len(_removed_columns)",
+    total: "len(_columns_before)",
+    columns: "_removed_columns",
+    extra,
+  });
 }
 
 function generateChangeDtypeCode(
@@ -742,6 +867,15 @@ function parseRemoveDuplicatesStep(code: string): RemoveDuplicatesStepConfig | n
 }
 
 function parseDropColumnOrRowStep(code: string): DropColumnOrRowStepConfig | null {
+  const missingRowsMatch = code.match(
+    new RegExp(String.raw`df\s*=\s*df\.dropna\(subset\s*=\s*${PY_STR_LIST_SOURCE}`)
+  );
+  if (missingRowsMatch) {
+    const columns = parsePyStringList(missingRowsMatch[1]);
+    if (columns.length === 0) return null;
+    return { target: "missing_rows", columns, rowIndices: [] };
+  }
+
   const columnMatch = code.match(
     new RegExp(String.raw`df\s*=\s*df\.drop\(columns\s*=\s*${PY_STR_LIST_SOURCE}`)
   );

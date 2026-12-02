@@ -32,7 +32,9 @@ export const DropHighNullColumnsStep: React.FC<DropHighNullColumnsStepProps> = (
         <Label>Remove High-Null Columns</Label>
         <p className="text-xs text-muted-foreground">
           Drops any column where more than the threshold percentage of its
-          values are missing.
+          values are missing. The run lists the columns it removed, and warns
+          when a workflow run removes different columns than the last Run
+          here.
         </p>
       </div>
 
@@ -45,11 +47,21 @@ export const DropHighNullColumnsStep: React.FC<DropHighNullColumnsStepProps> = (
           value={thresholdPercent}
           onChange={(e) => {
             const value = parseFloat(e.target.value);
+            // A new threshold forgets the columns the old one removed: they
+            // no longer say what to expect.
             onChange({ thresholdPercent: isNaN(value) ? 80 : value });
           }}
           className="w-[140px]"
         />
       </div>
+
+      {config?.expectedColumns && (
+        <p className="text-xs text-muted-foreground">
+          {config.expectedColumns.length > 0
+            ? `Removed when last run: ${config.expectedColumns.join(", ")}`
+            : "Removed no columns when last run."}
+        </p>
+      )}
 
       {analysisResult && (
         <p className="text-xs text-muted-foreground">

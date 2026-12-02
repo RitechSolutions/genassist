@@ -1682,6 +1682,118 @@ def _user_code_failure(raw_error: str, python_code: str) -> str:
     return _short_user_code_error(raw_error, python_code)
 
 
+# A Data Preprocessing step that removes data prints one line starting with
+# this, followed by a JSON object (see pushStepReport in the frontend's
+# preprocessingConfig.ts): {"stepId", "step", "mode", "axis": "rows" or
+# "columns", "removed", "total", "columns"}.
+STEP_REPORT_PREFIX = "STEP_REPORT:"
+# A step that removes at least this share of the rows or columns it was given
+# also raises a warning on the run.
+STEP_REPORT_WARNING_SHARE = 0.2
+_MAX_REPORTED_COLUMNS = 10
+
+
+def _percent_text(removed: int, total: int) -> str:
+    if total <= 0:
+        return "0%"
+    share = removed / total * 100
+    if 0 < share < 1:
+        return "<1%"
+    return f"{share:.0f}%"
+
+
+def _column_list_text(columns: List[str]) -> str:
+    shown = ", ".join(columns[:_MAX_REPORTED_COLUMNS])
+    extra = len(columns) - _MAX_REPORTED_COLUMNS
+    return f"{shown} and {extra} more" if extra > 0 else shown
+
+
+def _step_report_message(report: Dict[str, Any]) -> str:
+    """One sentence saying how much of the data a step removed, e.g. "... removed 120 of 300 rows (40%) ..."."""
+    name = _PREPROCESSING_STEP_NAMES.get(report.get("step", ""), "Preprocessing step")
+    removed, total = report["removed"], report["total"]
+    axis = report["axis"]
+    columns = [str(c) for c in report.get("columns") or []]
+    if axis == "rows":
+        detail = (
+            f" with missing values in {_column_list_text(columns)}"
+            if report.get("mode") == "missing_rows" and columns
+            else " by index"
+        )
+        if total > 0 and removed == total:
+            return f"{name} removed all {total} rows{detail}. No data is left to train on."
+        return f"{name} removed {removed} of {total} rows ({_percent_text(removed, total)}){detail}."
+    if total > 0 and removed == total:
+        return f"{name} removed all {total} columns. No data is left to train on."
+    if removed == 0:
+        if report.get("mode") == "high_null":
+            threshold = report.get("thresholdPercent")
+            limit = f"more than {threshold}%" if threshold is not None else "over the threshold"
+            return f"{name} removed no columns: none is {limit} missing."
+        return f"{name} removed no columns: none of the chosen columns are in the data."
+    return (
+        f"{name} removed {removed} of {total} columns ({_percent_text(removed, total)}): "
+        f"{_column_list_text(columns)}."
+    )
+
+
+def _changed_columns_message(report: Dict[str, Any]) -> Optional[str]:
+    """For a step that knows which columns it removed when it was set up
+    ("expected"), what is different now, e.g. new data pushed another column
+    over the missing-value threshold. None when nothing changed."""
+    expected = report.get("expected")
+    if not isinstance(expected, list):
+        return None
+    now = [str(c) for c in report.get("columns") or []]
+    before = [str(c) for c in expected]
+    added = [c for c in now if c not in before]
+    kept = [c for c in before if c not in now]
+    if not added and not kept:
+        return None
+    name = _PREPROCESSING_STEP_NAMES.get(report.get("step", ""), "Preprocessing step")
+    parts = []
+    if added:
+        parts.append(f"now also removes {_column_list_text(added)}")
+    if kept:
+        parts.append(f"no longer removes {_column_list_text(kept)}")
+    return f"{name} {' and '.join(parts)}, compared with when the step was last run in the dialog."
+
+
+def collect_step_reports(output: Optional[str]) -> Tuple[List[Dict[str, Any]], str]:
+    """The step reports in a preprocessing run's printed output, and that output without them.
+
+    Each report gets a "message" saying how much data the step removed, and
+    "warning": True when that is at least STEP_REPORT_WARNING_SHARE of what it
+    was given (all of it included), or when it removed different columns
+    than it expected to ("changed": True). Lines that look like a report but don't
+    parse are left in the output, as the user's own prints.
+    """
+    reports: List[Dict[str, Any]] = []
+    kept: List[str] = []
+    for line in (output or "").splitlines():
+        if not line.startswith(STEP_REPORT_PREFIX):
+            kept.append(line)
+            continue
+        try:
+            report = json.loads(line[len(STEP_REPORT_PREFIX):])
+            removed, total = int(report["removed"]), int(report["total"])
+            if report.get("axis") not in ("rows", "columns"):
+                raise ValueError("axis")
+        except (ValueError, KeyError, TypeError):
+            kept.append(line)
+            continue
+        report["removed"], report["total"] = removed, total
+        report["message"] = _step_report_message(report)
+        report["warning"] = total > 0 and removed / total >= STEP_REPORT_WARNING_SHARE
+        changed = _changed_columns_message(report)
+        if changed:
+            report["message"] = f"{report['message']} {changed}"
+            report["changed"] = True
+            report["warning"] = True
+        reports.append(report)
+    return reports, "\n".join(kept)
+
+
 async def execute_and_process_preprocessing_code(
     python_code: str,
     df: Optional[pd.DataFrame],
