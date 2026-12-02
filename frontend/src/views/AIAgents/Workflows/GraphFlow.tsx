@@ -35,10 +35,12 @@ import { FIX_ISSUES_MESSAGE } from "./utils/assistantDraft";
 import { useSchemaValidation } from "./hooks/useSchemaValidation";
 import { useUndoRedo } from "./hooks/useUndoRedo";
 import { AgentConfig, getAgentConfig, updateAgentConfig } from "@/services/api";
-import { useParams, useSearchParams } from "react-router-dom";
+import { useNavigate, useParams, useSearchParams } from "react-router-dom";
 import { WorkflowLoadingOverlay } from "./components/WorkflowLoadingOverlay";
 import { getWorkflowById, updateWorkflow } from "@/services/workflows";
 import { extractErrorMessage } from "@/helpers/apiError";
+import { isServerDown } from "@/config/serverStatus";
+import { useToast } from "@/hooks/useToast";
 import AgentTopPanel from "./components/panels/AgentTopPanel";
 import { v4 as uuidv4 } from "uuid";
 import { WorkflowProvider } from "./context/WorkflowContext";
@@ -404,6 +406,8 @@ const GraphFlowContent: React.FC = () => {
   const { validateConnection } = useSchemaValidation();
 
   const { agentId } = useParams<{ agentId: string }>();
+  const navigate = useNavigate();
+  const { toast: notify } = useToast();
   // True from the moment an agent's workflow is requested until its nodes have
   // been mounted and framed — drives the canvas loading overlay.
   const [isLoadingWorkflow, setIsLoadingWorkflow] = useState(!!agentId);
@@ -848,6 +852,7 @@ const GraphFlowContent: React.FC = () => {
 
   const handleAgentUpdated = useCallback(async () => {
     const agent = await getAgentConfig(agentId);
+    if (!agent) return;
     setAgent(agent);
   }, [agentId]);
 
@@ -879,10 +884,23 @@ const GraphFlowContent: React.FC = () => {
   );
 
   useEffect(() => {
-    if (agentId) {
-      loadAgent(agentId);
-    }
-  }, [agentId, loadAgent]);
+    if (!agentId) return;
+
+    let cancelled = false;
+    loadAgent(agentId).catch(() => {
+      if (cancelled || isServerDown()) return;
+      notify({
+        title: "Could not open agent",
+        description: "This agent may not exist or you may not have access.",
+        variant: "destructive",
+      });
+      navigate("/ai-agents", { replace: true });
+    });
+
+    return () => {
+      cancelled = true;
+    };
+  }, [agentId, loadAgent, navigate, notify]);
 
   // One gate for connect, reconnect, and assistant edges
   const checkConnection = useCallback(
