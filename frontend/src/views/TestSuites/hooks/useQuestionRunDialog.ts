@@ -24,7 +24,7 @@ import {
   startFallbackText,
   usableEstimate,
 } from "../helpers/questionRun";
-import { startQuestionRun } from "../helpers/questionRunStart";
+import { runAfterLostAnswer, startQuestionRun } from "../helpers/questionRunStart";
 
 export interface QuestionRunForm {
   knowledgeBaseId: string;
@@ -132,6 +132,13 @@ const useRunStart = (open: boolean, run: QuestionRunStatus, onStarted: (run: Que
       setFollowsRun(true);
       onStarted(answer.run);
     } catch (error) {
+      const startedAnyway = await runAfterLostAnswer(suiteId, error);
+      if (startedAnyway) {
+        setWasAlreadyRunning(false);
+        setFollowsRun(true);
+        onStarted(startedAnyway);
+        return;
+      }
       setStartError(apiErrorDetail(error) ?? startFallbackText(error));
     } finally {
       setIsStarting(false);
