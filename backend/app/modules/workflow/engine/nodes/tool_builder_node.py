@@ -5,7 +5,7 @@ Tool builder node implementation using the BaseNode class.
 import logging
 import json
 import re
-from typing import Any, Dict, List
+from typing import Any, Dict, List, Set
 
 from app.modules.workflow.engine.base_node import BaseNode
 from app.modules.workflow.engine.node_result import INPUT_REJECTED, input_rejection, node_failure
@@ -13,19 +13,56 @@ from app.modules.workflow.engine.utils import _is_in_string_context
 from app.modules.workflow.engine.workflow_state import (
     SAVED_WORKFLOW_ID_KEY,
     WorkflowPausedException,
+    WorkflowState,
     failed_nodes_summary,
 )
 
 logger = logging.getLogger(__name__)
 
 
-def _subflow_failure(blocking_failures: List[Dict[str, Any]]) -> Dict[str, Any]:
+def _subflow_failure(blocking_failures: List[Dict[str, Any]], finished_steps: List[str]) -> Dict[str, Any]:
     """Failure of a tool whose subflow stopped at a failed node."""
     reason = failed_nodes_summary({"failed_nodes": blocking_failures})
+    details = {"finished_steps": finished_steps} if finished_steps else None
     only_refused_input = all(failure.get("code") == INPUT_REJECTED for failure in blocking_failures)
     if only_refused_input:
-        return input_rejection(reason)
-    return node_failure(reason)
+        return input_rejection(reason, details=details)
+    return node_failure(reason, details=details)
+
+
+def _connected_node_ids(edges: List[Dict[str, Any]], node_ids: List[str], *, forward: bool) -> Set[str]:
+    """The given nodes and every node reached from them along edges, forward or backward."""
+    origin, destination = ("source", "target") if forward else ("target", "source")
+    neighbours: Dict[str, List[str]] = {}
+    for edge in edges:
+        neighbours.setdefault(edge.get(origin), []).append(edge.get(destination))
+    found: Set[str] = set()
+    pending = list(node_ids)
+    while pending:
+        node_id = pending.pop()
+        if node_id not in found:
+            found.add(node_id)
+            pending.extend(neighbours.get(node_id, []))
+    return found
+
+
+def _finished_on_other_branches(
+    state: WorkflowState,
+    edges: List[Dict[str, Any]],
+    start_node_id: str,
+    blocking_failures: List[Dict[str, Any]],
+) -> List[str]:
+    """Names of the tool's own steps that finished on a branch not leading into a failed step."""
+    in_tool_chain = _connected_node_ids(edges, [start_node_id], forward=True)
+    failed_node_ids = [failure["node_id"] for failure in blocking_failures]
+    leading_into_failure = _connected_node_ids(edges, failed_node_ids, forward=False)
+    names = []
+    for node in state.finished_nodes():
+        is_own_step = node["node_id"] in in_tool_chain
+        is_other_branch = node["node_id"] not in leading_into_failure
+        if is_own_step and is_other_branch:
+            names.append(node["name"])
+    return names
 
 
 def _is_optional_text(parameter: Any) -> bool:
@@ -142,6 +179,9 @@ class ToolBuilderNode(BaseNode):
 
         blocking_failures = state.blocking_failures()
         if blocking_failures:
-            return _subflow_failure(blocking_failures)
+            finished_steps = _finished_on_other_branches(
+                state, workflow_config["edges"], start_node_id, blocking_failures
+            )
+            return _subflow_failure(blocking_failures, finished_steps)
 
         return state.get_last_node_output()

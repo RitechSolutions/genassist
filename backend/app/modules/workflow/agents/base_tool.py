@@ -123,6 +123,9 @@ class BaseTool(Tool):
             self._record_event(kwargs, result, status="failed", error=reason)
             if self.return_direct:
                 return self._failure_shown_to_user(reason)
+            finished_steps = (failure.get("details") or {}).get("finished_steps")
+            if finished_steps:
+                return self._partly_run_observation(reason, finished_steps)
             if is_input_rejection(failure):
                 return self._refused_input_observation(reason)
             logger.warning("Tool '%s' (node %s) failed: %s", self.name, self.node_id, reason)
@@ -165,6 +168,16 @@ class BaseTool(Tool):
         """Reply of a return_direct tool that failed: it goes to the user as written, so it holds no instructions."""
         logger.warning("Tool '%s' (node %s) failed: %s", self.name, self.node_id, reason)
         return FAILURE_SHOWN_TO_USER
+
+    def _partly_run_observation(self, reason: str, finished_steps: list[str]) -> str:
+        """Tell the agent which steps already ran, so it does not repeat their actions."""
+        logger.warning("Tool '%s' (node %s) partly ran: %s", self.name, self.node_id, reason)
+        steps = ", ".join(finished_steps)
+        return (
+            f"ERROR: the '{self.name}' tool only partly ran. These steps finished: {steps}. "
+            f"Failed: {reason}. Do not call the tool again if a finished step "
+            f"already did what the user asked; tell the user what was done and what was not."
+        )
 
     def _refused_input_observation(self, reason: str) -> str:
         """Tell the agent a value was refused, so it corrects the value instead of reporting a failure."""

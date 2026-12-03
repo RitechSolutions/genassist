@@ -14,6 +14,7 @@ from fastapi import HTTPException
 
 from app.modules.integration.zendesk import ZendeskAPIError, ZendeskConnector
 from app.modules.workflow.agents.base_tool import FAILURE_SHOWN_TO_USER
+from app.modules.workflow.engine.nodes.agent_node import AgentNode
 from app.modules.workflow.engine.workflow_engine import WorkflowEngine
 from app.modules.workflow.engine.workflow_state import WorkflowState
 
@@ -106,6 +107,49 @@ def _with_unquoted_reference() -> dict:
     tool["inputSchema"]["reference"] = {"type": "string", "required": False}
     tool["forwardTemplate"] = tool["forwardTemplate"][:-1] + ',"source.reference":{{direct_input.parameters.reference}}}'
     return workflow
+
+
+def _with_side_step(side_step: dict) -> dict:
+    """The workflow with a step that runs beside the ticket step, after the prepare step."""
+    workflow = deepcopy(WORKFLOW)
+    workflow["nodes"].append(side_step)
+    workflow["edges"].append(_edge("prepare", side_step["id"]))
+    return workflow
+
+
+FAILING_SIDE_STEP = _node("log", "dataMapperNode", name="Log ticket")
+WORKING_SIDE_STEP = _node("log", "templateNode", name="Log ticket", template="Logged")
+
+
+def _with_agent_using_its_own_tool() -> dict:
+    """The workflow with an agent before the ticket step, whose own tool runs a "Fetch order" step."""
+    workflow = deepcopy(WORKFLOW)
+    workflow["nodes"] += [
+        _node("order_agent", "agentNode", name="Check order"),
+        _node(
+            "order_tool",
+            "toolBuilderNode",
+            name="Look up order",
+            description="Looks up an order",
+            inputSchema={"order": {"type": "string", "required": True}},
+            forwardTemplate='{"source.order":"{{direct_input.parameters.order}}"}',
+        ),
+        _node("fetch", "templateNode", name="Fetch order", template="Order found"),
+    ]
+    workflow["edges"].remove(_edge("prepare", "ticket"))
+    workflow["edges"] += [
+        _edge("prepare", "order_agent"),
+        _edge("order_agent", "ticket"),
+        _edge("order_tool", "order_agent", "output_tool", "input_tools"),
+        _edge("order_tool", "fetch", "starter_processor"),
+    ]
+    return workflow
+
+
+async def _agent_that_calls_its_tool(agent: AgentNode, config: dict) -> str:
+    """Stands in for the model: calls the agent's one tool, then answers."""
+    await agent.get_connected_nodes("tools")[0].invoke(order="A1")
+    return "Order checked"
 
 
 def _ticket_tool(workflow: dict = WORKFLOW):
@@ -277,3 +321,72 @@ async def test_failed_tool_that_replies_to_the_user_directly_gives_no_agent_inst
 
     assert answer == FAILURE_SHOWN_TO_USER
     assert state.tool_events[-1]["status"] == "failed"
+
+
+@pytest.mark.asyncio
+async def test_failed_side_step_does_not_hide_a_created_ticket():
+    zendesk_request = AsyncMock(return_value=CREATED_TICKET)
+
+    answer, state = await _call_ticket_tool(
+        zendesk_request, workflow=_with_side_step(FAILING_SIDE_STEP), email=VALID_EMAIL
+    )
+
+    zendesk_request.assert_awaited_once()
+    assert "only partly ran" in answer
+    assert "Send ticket" in answer and "Mark ticket sent" in answer
+    assert "Log ticket" in answer
+    assert "no action was taken" not in answer
+    assert "Prepare ticket" not in answer
+    assert state.tool_events[-1]["status"] == "failed"
+
+
+@pytest.mark.asyncio
+async def test_steps_leading_into_the_failed_step_are_not_named():
+    answer, _ = await _open_ticket(AsyncMock(return_value=CREATED_TICKET), email="unknown")
+
+    assert "was not run and no action was taken" in answer
+    assert "only partly ran" not in answer
+    assert "Prepare ticket" not in answer
+
+
+@pytest.mark.asyncio
+async def test_refused_email_names_a_side_step_that_already_ran():
+    zendesk_request = AsyncMock(return_value=CREATED_TICKET)
+
+    answer, _ = await _call_ticket_tool(zendesk_request, workflow=_with_side_step(WORKING_SIDE_STEP), email="unknown")
+
+    zendesk_request.assert_not_awaited()
+    assert "only partly ran" in answer
+    assert "Log ticket" in answer
+    assert "not a valid email address" in answer
+    assert "Prepare ticket" not in answer
+
+
+@pytest.mark.asyncio
+async def test_unreachable_zendesk_names_a_side_step_that_already_ran():
+    network_error = HTTPException(status_code=500, detail="Zendesk API network error: ConnectTimeout")
+
+    answer, _ = await _call_ticket_tool(
+        AsyncMock(side_effect=network_error), workflow=_with_side_step(WORKING_SIDE_STEP), email=VALID_EMAIL
+    )
+
+    assert "only partly ran" in answer
+    assert "Log ticket" in answer
+    assert "Zendesk could not be reached" in answer
+    assert "Prepare ticket" not in answer
+
+
+@pytest.mark.asyncio
+async def test_steps_of_a_tool_used_inside_the_chain_are_not_named():
+    zendesk_request = AsyncMock(return_value=CREATED_TICKET)
+
+    with patch.object(AgentNode, "process", _agent_that_calls_its_tool):
+        answer, state = await _call_ticket_tool(
+            zendesk_request, workflow=_with_agent_using_its_own_tool(), email="unknown"
+        )
+
+    assert _step_status(state, "fetch") == "success"
+    zendesk_request.assert_not_awaited()
+    assert "was not run and no action was taken" in answer
+    assert "only partly ran" not in answer
+    assert "Fetch order" not in answer

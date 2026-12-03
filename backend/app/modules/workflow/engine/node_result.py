@@ -62,9 +62,9 @@ def node_failure(
     }
 
 
-def input_rejection(message: str) -> Dict[str, Any]:
+def input_rejection(message: str, details: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
     """Failure envelope of a node that refused its input and took no action."""
-    return node_failure(message, code=INPUT_REJECTED)
+    return node_failure(message, code=INPUT_REJECTED, details=details)
 
 
 def is_input_rejection(failure: Optional[Dict[str, Any]]) -> bool:

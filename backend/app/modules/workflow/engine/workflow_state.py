@@ -5,6 +5,7 @@ Enhanced workflow state management for execution tracking and performance metric
 import copy
 import json
 import logging
+import re
 import time
 import uuid
 from contextvars import ContextVar
@@ -117,6 +118,12 @@ def _is_main_flow_edge(edge: Dict[str, Any]) -> bool:
         edge.get("sourceHandle") not in _ATTACHMENT_SOURCE_HANDLES
         and edge.get("targetHandle") not in _ATTACHMENT_TARGET_HANDLES
     )
+
+
+def _is_archived_run(node_id: str, keys: set) -> bool:
+    """Whether the key is an earlier run of a re-run node ("<id>_<n>" while "<id>" is also a key)."""
+    match = re.match(r"^(.+)_(\d+)$", node_id)
+    return bool(match) and match.group(1) in keys
 
 
 def failed_nodes_summary(response: Dict[str, Any]) -> str:
@@ -890,14 +897,10 @@ class WorkflowState:
         keys so a node that failed once and later succeeded is not reported as
         failed (mirrors the frontend's `stripArchivedKeys`).
         """
-        import re
-
         keys = set(self.node_execution_status.keys())
         failed: list[dict] = []
         for node_id, entry in self.node_execution_status.items():
-            # Skip archived earlier runs: "<base>_<n>" where <base> is also a key.
-            match = re.match(r"^(.+)_(\d+)$", node_id)
-            if match and match.group(1) in keys:
+            if _is_archived_run(node_id, keys):
                 continue
             if not isinstance(entry, dict):
                 continue
@@ -924,6 +927,16 @@ class WorkflowState:
             if left_no_output:
                 blocking.append({**failed_node, "code": entry.get("failure_code")})
         return blocking
+
+    def finished_nodes(self) -> list[dict]:
+        """Nodes whose latest run in this run succeeded."""
+        keys = set(self.node_execution_status.keys())
+        finished = []
+        for node_id, entry in self.node_execution_status.items():
+            succeeded = isinstance(entry, dict) and entry.get("status") == "success"
+            if succeeded and not _is_archived_run(node_id, keys):
+                finished.append({"node_id": node_id, "name": entry.get("name") or node_id})
+        return finished
 
     def _run_status(self, output: Any, failed_nodes: list[dict]) -> str:
         """The run's overall status, as reported by every run surface.
