@@ -18,6 +18,7 @@ import {
   estimateNote,
   isRunInProgress,
   knowledgeBaseNameOf,
+  listedPick,
   sampleSizeOf,
   showsRunView,
   startFallbackText,
@@ -142,10 +143,16 @@ const useRunStart = (open: boolean, run: QuestionRunStatus, onStarted: (run: Que
 
 /** Everything the question-writing dialog shows and does, without its markup. */
 export const useQuestionRunDialog = ({ open, suite, run, onStarted }: QuestionRunDialogInput) => {
-  const [form, setForm] = useState<QuestionRunForm>(EMPTY_FORM);
+  const [typedForm, setForm] = useState<QuestionRunForm>(EMPTY_FORM);
   const suiteId = suite?.id ?? "";
   const knowledgeBases = usePickList("question-run-knowledge-bases", loadKnowledgeBases, open);
   const providers = usePickList("question-run-models", loadActiveModels, open);
+  // Picks from an earlier open count only while their lists still have them.
+  const form: QuestionRunForm = {
+    ...typedForm,
+    knowledgeBaseId: listedPick(typedForm.knowledgeBaseId, knowledgeBases.items),
+    providerId: listedPick(typedForm.providerId, providers.items),
+  };
   const count = useArticleCount(open, suiteId, form);
   const starting = useRunStart(open, run, onStarted);
 

@@ -68,6 +68,10 @@ export const estimateNote = (
   return { text: describeEstimate(estimate), isProblem: estimate.articles === 0 };
 };
 
+/** The pick while the loaded list still has it, else none, so an entry removed since it was picked is not sent. */
+export const listedPick = (pickedId: string, items: ReadonlyArray<{ id: string }>): string =>
+  items.some((item) => item.id === pickedId) ? pickedId : "";
+
 /** A run can start once both picks are made, the number is valid and there are articles to read. */
 export const canStartRun = (
   knowledgeBaseId: string,

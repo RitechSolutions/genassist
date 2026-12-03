@@ -14,6 +14,7 @@ import {
   isRunInProgress,
   knowledgeBaseNameOf,
   listPlaceholder,
+  listedPick,
   nextStatusCheckMs,
   progressPercent,
   sampleSizeOf,
@@ -121,6 +122,23 @@ describe("estimateNote", () => {
       text: NO_ARTICLES_NOTE,
       isProblem: true,
     });
+  });
+});
+
+describe("listedPick", () => {
+  const listed = [{ id: "kb-1" }, { id: "kb-2" }];
+
+  it("keeps a pick its list still has", () => {
+    expect(listedPick("kb-2", listed)).toBe("kb-2");
+  });
+
+  it("drops a pick its list no longer has, such as a model switched off since", () => {
+    expect(listedPick("kb-gone", listed)).toBe("");
+  });
+
+  it("drops every pick while the list is empty or not loaded", () => {
+    expect(listedPick("kb-1", [])).toBe("");
+    expect(listedPick("", listed)).toBe("");
   });
 });
 
