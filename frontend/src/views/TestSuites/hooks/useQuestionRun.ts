@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef } from "react";
-import { useQuery, useQueryClient } from "@tanstack/react-query";
+import { type QueryClient, type QueryKey, useQuery, useQueryClient } from "@tanstack/react-query";
 import type { QuestionRunStatus } from "@/interfaces/testSuite.interface";
 import { getQuestionRunStatus } from "@/services/testSuites";
 import {
@@ -12,6 +12,12 @@ import {
   nextStatusCheckMs,
   statusProblemNote,
 } from "../helpers/questionRun";
+
+/** Puts a run the server answered with in the cache; a status check still in flight is stopped first, so its older answer cannot replace it. */
+export const showAnsweredRun = async (queryClient: QueryClient, queryKey: QueryKey, run: QuestionRunStatus) => {
+  await queryClient.cancelQueries({ queryKey });
+  queryClient.setQueryData(queryKey, afterStatusAnswer(run));
+};
 
 /**
  * The dataset's question-writing run, asked for again while it is in progress.
@@ -59,7 +65,7 @@ export const useQuestionRun = (
 
   /** Shows a run the server just answered with, without waiting for the next check. */
   const showRun = useCallback(
-    (started: QuestionRunStatus) => queryClient.setQueryData(queryKey, afterStatusAnswer(started)),
+    (started: QuestionRunStatus) => void showAnsweredRun(queryClient, queryKey, started),
     [queryClient, queryKey],
   );
 
