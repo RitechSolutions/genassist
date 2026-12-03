@@ -341,6 +341,7 @@ async def seed_data(session: AsyncSession, injector: Injector):
         llm_model="gpt-4o",
         connection_data={
             "api_key": encrypt_key(settings.OPENAI_API_KEY),
+            "model": "gpt-4o",
         }
     )
     # The Workflow Builder agent runs on this one (see workflow_builder_wf_data.json). Not the
@@ -353,6 +354,7 @@ async def seed_data(session: AsyncSession, injector: Injector):
         llm_model=seed_test_data.workflow_builder_llm_model,
         connection_data={
             "api_key": encrypt_key(settings.OPENAI_API_KEY),
+            "model": seed_test_data.workflow_builder_llm_model,
         }
     )
     local_llm_provider_gpt_oss = LlmProvidersModel(

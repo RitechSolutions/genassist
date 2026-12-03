@@ -23,6 +23,7 @@ import type { ConnectionStatus } from "@/interfaces/connectionStatus.interface";
 import { SchemaFormRenderer } from "@/components/SchemaFormRenderer";
 import { FormField } from "@/components/ui/form-field";
 import { CRUDDialog } from "@/components/ui/crud-dialog";
+import { connectionDefaults } from "@/views/LlmProviders/helpers/llmProviderFormDefaults";
 
 /**
  * Error whose message should be surfaced verbatim by the dialog (required-field
@@ -110,30 +111,35 @@ export function LLMProviderDialog({
   }, [isOpen, providerToEdit]);
 
   useEffect(() => {
-    if (llmType && supportedModels[llmType]) {
-      setConnectionData((prev) => {
-        const defaultValues = supportedModels[llmType].fields.reduce(
-          (acc, field) => {
-            // Only fill fields that were never set: a saved 0, false or a
-            // field the user cleared (null) must survive reopening the dialog.
-            if (field.default !== undefined && prev[field.name] === undefined) {
-              acc[field.name] = field.default as string | number | string[];
-            }
-            return acc;
-          },
-          {} as Record<string, string | number | string[]>
-        );
+    if (!isOpen) return;
+    setConnectionData((prev) => {
+      // On the render that opens the dialog, this runs right after the effect
+      // above queued the provider's own connection_data, but `llmType` here is
+      // still the previous open's: take the type from the provider instead.
+      const justLoaded =
+        !!providerToEdit && prev === providerToEdit.connection_data;
+      const type = justLoaded ? providerToEdit.llm_model_provider : llmType;
+      const fields = type ? supportedModels[type]?.fields : undefined;
+      if (!fields) return prev;
 
-        if (Object.keys(defaultValues).length > 0) {
-          if (defaultValues.model) {
-            setLlmModel(defaultValues.model.toString());
-          }
-          return { ...prev, ...defaultValues };
+      // The saved model only applies while the provider keeps its own type.
+      const savedModel =
+        providerToEdit?.llm_model_provider === type
+          ? providerToEdit.llm_model
+          : undefined;
+      const defaultValues = connectionDefaults(fields, prev, savedModel);
+
+      if (Object.keys(defaultValues).length > 0) {
+        if (defaultValues.model) {
+          setLlmModel(defaultValues.model.toString());
         }
-        return prev;
-      });
-    }
-  }, [llmType, supportedModels]);
+        return { ...prev, ...defaultValues };
+      }
+      return prev;
+    });
+    // isOpen and providerToEdit: refill on every open, after the effect above
+    // has reset the connection data to the provider's saved values.
+  }, [isOpen, llmType, supportedModels, providerToEdit]);
 
   const resetForm = () => {
     setProviderId(undefined);
