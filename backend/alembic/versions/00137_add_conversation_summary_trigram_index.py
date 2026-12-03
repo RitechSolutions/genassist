@@ -3,7 +3,7 @@
 Skipped with a warning when pg_trgm is not available to the migration role.
 
 Revision ID: 9a763f065641
-Revises: f1376a542c32
+Revises: 2434847a42e8
 Create Date: 2026-11-27 13:57:06.000000
 
 """
@@ -17,7 +17,7 @@ from sqlalchemy.exc import DBAPIError
 from alembic import op
 
 revision: str = "9a763f065641"
-down_revision: Union[str, None] = "f1376a542c32"
+down_revision: Union[str, None] = "2434847a42e8"
 branch_labels: Union[str, Sequence[str], None] = None
 depends_on: Union[str, Sequence[str], None] = None
 
