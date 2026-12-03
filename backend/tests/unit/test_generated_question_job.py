@@ -241,6 +241,16 @@ class TestRun:
         assert (status["status"], status["articles_done"], status["articles_failed"]) == ("succeeded", 2, 1)
 
     @pytest.mark.asyncio
+    async def test_a_message_the_dataset_refuses_is_dropped_and_the_run_goes_on(self):
+        stored = documents()
+        long_key = "folder/" * 80 + "return.txt"
+        stored[1] = StoredDocument(id=f"KB:kb-1#{long_key}", title="Return the bike " + "x" * 500, content=stored[1].content)
+        world = World(stored=stored)
+        status = await world.run()
+        assert [case.expected_articles for case in world.added] == [["Lock the bike"], ["Pay for a ride"]]
+        assert (status["status"], status["messages_added"], status["messages_dropped"]) == ("succeeded", 2, 1)
+
+    @pytest.mark.asyncio
     async def test_a_knowledge_base_without_stored_articles_fails_with_the_reason(self):
         status = await World(stored=[]).run()
         assert (status["status"], status["error"]) == ("failed", job_module.NO_ARTICLES_ERROR)

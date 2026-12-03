@@ -10,9 +10,11 @@ import json
 import re
 from collections import Counter
 from dataclasses import dataclass, field
-from typing import Awaitable, Callable, Dict, List, Optional, Sequence, Tuple
+from typing import Awaitable, Callable, Dict, List, Optional, Sequence, Set, Tuple
 
 from app.modules.data.providers.models import SearchResult, StoredDocument
+from app.schemas.test_suite import MAX_ARTICLE_NAME_LENGTH
+from app.services.search_checks import article_names, folded_name
 
 MESSAGES_PER_ARTICLE = 2
 # The most of an article the model reads.
@@ -109,23 +111,35 @@ def copies_article(message: str, document: StoredDocument) -> bool:
     return repeats_title or bool(copied_runs)
 
 
-def _same_title(title: str) -> str:
-    return " ".join(title.lower().split())
-
-
 def portable_id(document_id: str) -> str:
     """The id without its knowledge-base part, which differs between environments."""
     return document_id.split("#", 1)[-1]
 
 
 def expected_names(documents: Sequence[StoredDocument]) -> Dict[str, str]:
-    """How each document is written as an expected article: its title when no other shares it, else its id."""
-    shared = Counter(_same_title(document.title) for document in documents if document.title)
-    names = {}
-    for document in documents:
-        has_own_title = bool(document.title) and shared[_same_title(document.title)] == 1
-        names[document.id] = document.title if has_own_title else portable_id(document.id)
-    return names
+    """How each document is written as an expected article, so the article check finds only that document."""
+    answering = Counter(name for document in documents for name in article_names(_as_found(document)))
+    return {document.id: _own_name(document, answering) for document in documents}
+
+
+def _as_found(document: StoredDocument) -> Dict[str, Optional[str]]:
+    return {"id": document.id, "title": document.title}
+
+
+def _own_name(document: StoredDocument, answering: Counter) -> str:
+    """The first of its title, its id without the knowledge base and its full id that only this document answers to."""
+    own_names = article_names(_as_found(document))
+    candidates = (document.title, portable_id(document.id), document.id)
+    usable = [name for name in candidates if _names_only(name, own_names, answering)]
+    return usable[0] if usable else document.id
+
+
+def _names_only(name: Optional[str], own_names: Set[str], answering: Counter) -> bool:
+    """Whether the article check finds this name in the document and nowhere else, and a dataset can hold it."""
+    if not name or len(name) > MAX_ARTICLE_NAME_LENGTH:
+        return False
+    folded = folded_name(name)
+    return folded in own_names and answering[folded] == 1
 
 
 def ranked_above(source_id: str, result_ids: Sequence[str]) -> List[str]:

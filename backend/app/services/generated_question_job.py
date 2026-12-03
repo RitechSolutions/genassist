@@ -12,6 +12,7 @@ from typing import Any, Awaitable, Callable, Dict, List, Optional, Sequence, Set
 from uuid import UUID
 
 from langchain_core.messages import HumanMessage, SystemMessage
+from pydantic import ValidationError
 
 from app.modules.data.providers.models import StoredDocument
 from app.schemas.test_suite import TestCaseCreate
@@ -22,6 +23,7 @@ from app.services.generated_questions import (
     SEARCH_LIMIT,
     ArticleOutcome,
     Ask,
+    GeneratedMessage,
     QuestionWriter,
     Search,
 )
@@ -87,6 +89,22 @@ def _batches(items: Sequence[Any], size: int):
 
 def _same_message(text: Any) -> str:
     return " ".join(str(text or "").lower().split())
+
+
+def new_case(suite_id: UUID, generated: GeneratedMessage) -> Optional[TestCaseCreate]:
+    """The message as a dataset turn; None when the dataset refuses it, e.g. an article name over its length limit."""
+    try:
+        return TestCaseCreate(
+            suite_id=suite_id,
+            input_data={"message": generated.message},
+            expected_articles=generated.expected_articles,
+            tags=[GENERATED_TAG],
+            source_conversation_id=uuid.uuid4(),
+            turn_index=0,
+        )
+    except ValidationError as error:
+        logger.warning("Dropped a written message the dataset refuses: %s", error.errors(include_input=False))
+        return None
 
 
 class GeneratedQuestionJob:
@@ -182,17 +200,11 @@ class GeneratedQuestionJob:
         counts.messages_dropped += outcome.dropped
         for generated in outcome.kept:
             is_duplicate = _same_message(generated.message) in known
-            if is_duplicate:
+            case = None if is_duplicate else new_case(suite_id, generated)
+            if case is None:
                 counts.messages_dropped += 1
                 continue
-            await self._suites.add_case(TestCaseCreate(
-                suite_id=suite_id,
-                input_data={"message": generated.message},
-                expected_articles=generated.expected_articles,
-                tags=[GENERATED_TAG],
-                source_conversation_id=uuid.uuid4(),
-                turn_index=0,
-            ))
+            await self._suites.add_case(case)
             known.add(_same_message(generated.message))
             added += 1
         return added
