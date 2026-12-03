@@ -19,7 +19,7 @@ beforeEach(() => vi.clearAllMocks());
 
 describe("startQuestionRun", () => {
   it("starts the run when nothing holds the dataset", async () => {
-    const queued = run({ status: "queued", run_id: "r1", knowledge_base_id: "kb-mine" });
+    const queued = run({ status: "queued", run_id: "r1", knowledge_base_id: "kb-mine", started: true });
     readStatus.mockResolvedValue(IDLE_RUN);
     sendStart.mockResolvedValue(queued);
 
@@ -28,7 +28,7 @@ describe("startQuestionRun", () => {
   });
 
   it("starts the run after an earlier one has ended", async () => {
-    const queued = run({ status: "queued", run_id: "r2", knowledge_base_id: "kb-mine" });
+    const queued = run({ status: "queued", run_id: "r2", knowledge_base_id: "kb-mine", started: true });
     readStatus.mockResolvedValue(run({ status: "succeeded", run_id: "r1", knowledge_base_id: "kb-mine" }));
     sendStart.mockResolvedValue(queued);
 
@@ -43,8 +43,8 @@ describe("startQuestionRun", () => {
     expect(sendStart).not.toHaveBeenCalled();
   });
 
-  it("says a run was already in progress when the server answers with another knowledge base's run", async () => {
-    const theirs = run({ status: "queued", run_id: "r9", knowledge_base_id: "kb-theirs" });
+  it("says a run was already in progress when the server did not start this one, even from the same knowledge base", async () => {
+    const theirs = run({ status: "queued", run_id: "r9", knowledge_base_id: "kb-mine", started: false });
     readStatus.mockResolvedValue(IDLE_RUN);
     sendStart.mockResolvedValue(theirs);
 
@@ -52,7 +52,7 @@ describe("startQuestionRun", () => {
   });
 
   it("still asks for a start when the status cannot be read", async () => {
-    const queued = run({ status: "queued", run_id: "r1", knowledge_base_id: "kb-mine" });
+    const queued = run({ status: "queued", run_id: "r1", knowledge_base_id: "kb-mine", started: true });
     readStatus.mockResolvedValue(null);
     sendStart.mockResolvedValue(queued);
 

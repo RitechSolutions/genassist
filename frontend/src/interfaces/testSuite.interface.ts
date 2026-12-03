@@ -114,6 +114,8 @@ export interface QuestionRunStatus {
   started_at?: string | null;
   finished_at?: string | null;
   error?: string | null;
+  /** On a start only: false when another run already held the dataset. */
+  started?: boolean | null;
 }
 
 /** One dataset, and what it already holds of a given conversation. */

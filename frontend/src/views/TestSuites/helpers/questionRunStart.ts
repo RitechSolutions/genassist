@@ -21,6 +21,6 @@ export const startQuestionRun = async (
 
   const answer = await writeQuestionsFromKnowledgeBase(suiteId, payload);
   if (!answer) throw new Error("The run did not start.");
-  const isAnotherRun = answer.knowledge_base_id !== payload.knowledge_base_id;
+  const isAnotherRun = answer.started !== true;
   return { run: answer, wasAlreadyRunning: isAnotherRun };
 };
