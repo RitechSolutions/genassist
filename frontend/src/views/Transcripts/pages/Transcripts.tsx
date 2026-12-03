@@ -314,9 +314,12 @@ const Transcripts = () => {
   // A search query is costly, so live updates rerun it at most every 30 s and one at a time.
   const searchRefetchGateRef = useRef(createSearchRefetchGate());
 
-  // The page fetches each newly committed search itself; live reruns wait from that point.
+  // The page fetches each newly committed search itself; live reruns wait from that point,
+  // and a rerun still waiting for the previous search is dropped.
   useEffect(() => {
-    if (committedSearch.trim() !== "") searchRefetchGateRef.current.markStarted();
+    const gate = searchRefetchGateRef.current;
+    if (committedSearch.trim() !== "") gate.markStarted();
+    return () => gate.cancelPending();
   }, [committedSearch]);
 
   useEffect(() => {
@@ -340,9 +343,7 @@ const Transcripts = () => {
     const refetchSilently = () => refetchRef.current({ silent: true });
     const isSearchActive = committedSearchRef.current.trim() !== "";
     if (isSearchActive) {
-      // Not marked when skipped, so a later message from this conversation tries again.
-      const started = searchRefetchGateRef.current.tryStart(refetchSilently);
-      if (!started) return;
+      searchRefetchGateRef.current.tryStart(refetchSilently);
     } else {
       void refetchSilently();
     }
