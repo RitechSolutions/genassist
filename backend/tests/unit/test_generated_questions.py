@@ -17,6 +17,7 @@ from app.services.generated_questions import (
     source_goes_first,
     verdict_of,
 )
+from app.services.search_checks import article_names, folded_name
 
 LOCK = StoredDocument(
     id="KB:kb-1#article_1", title="Lock the bike",
@@ -103,6 +104,44 @@ class TestExpectedName:
         assert expected_names([LOCK, twin, untitled]) == {
             LOCK.id: "article_1", twin.id: "manual.pdf", untitled.id: "notes.txt",
         }
+
+    def test_a_file_whose_id_is_another_files_title_is_named_by_its_full_id(self):
+        top = StoredDocument(id="KB:kb-1#faq.pdf", title="faq.pdf", content="Top")
+        nested = StoredDocument(id="KB:kb-1#docs/faq.pdf", title="faq.pdf", content="Nested")
+        assert expected_names([top, nested]) == {top.id: "KB:kb-1#faq.pdf", nested.id: "docs/faq.pdf"}
+
+    def test_a_text_entry_without_a_name_is_named_by_its_full_id(self):
+        text = StoredDocument(id="KB:kb-1#content", title="", content="Text")
+        assert expected_names([text]) == {text.id: "KB:kb-1#content"}
+
+    def test_titles_the_article_check_reads_as_one_are_shared(self):
+        street = StoredDocument(id="KB:kb-1#article_7", title="Straße map", content="One")
+        upper = StoredDocument(id="KB:kb-1#article_8", title="STRASSE map", content="Two")
+        assert expected_names([street, upper]) == {street.id: "article_7", upper.id: "article_8"}
+
+    def test_a_name_another_document_answers_to_is_never_used(self):
+        text = StoredDocument(id="KB:kb-1#content", title=None, content="Text")
+        titled = StoredDocument(id="KB:kb-1#file_0:notes.txt", title="Content", content="File")
+        assert expected_names([text, titled]) == {text.id: "KB:kb-1#content", titled.id: "Content"}
+
+    def test_a_title_too_long_for_a_dataset_gives_way_to_the_id(self):
+        long_title = StoredDocument(id="KB:kb-1#article_9", title="How to " + "x" * 500, content="Long")
+        assert expected_names([long_title]) == {long_title.id: "article_9"}
+
+    def test_the_article_check_finds_each_name_in_its_own_document_only(self):
+        documents = [
+            LOCK,
+            StoredDocument(id="KB:kb-1#manual.pdf", title="Lock the bike", content="A"),
+            StoredDocument(id="KB:kb-1#faq.pdf", title="faq.pdf", content="B"),
+            StoredDocument(id="KB:kb-1#docs/faq.pdf", title="faq.pdf", content="C"),
+            StoredDocument(id="KB:kb-1#content", title=None, content="D"),
+        ]
+        for document_id, name in expected_names(documents).items():
+            found = [
+                document.id for document in documents
+                if folded_name(name) in article_names({"id": document.id, "title": document.title})
+            ]
+            assert found == [document_id], name
 
 
 class TestRanking:
