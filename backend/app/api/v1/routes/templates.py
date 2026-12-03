@@ -24,13 +24,16 @@ from app.services.template import TemplateService
 async def require_template_marketplace(
     flags: FeatureFlagService = Injected(FeatureFlagService),
 ) -> None:
-    """Every template route answers only while the tenant has the marketplace turned on."""
+    """Template routes answer only while the tenant has the marketplace turned on.
+
+    Withdraw and Delete skip it so a tenant can still take back what it shared.
+    The review routes skip it because master reviews submissions from every tenant.
+    """
     if not await flags.is_enabled(TEMPLATE_MARKETPLACE_FLAG):
         raise AppException(status_code=403, error_key=ErrorKey.TEMPLATE_MARKETPLACE_DISABLED)
 
 
-# Sign-in is checked first, so a caller without a session never learns whether the flag is on.
-router = APIRouter(dependencies=[Depends(auth), Depends(require_template_marketplace)])
+router = APIRouter()
 
 
 async def require_master_scope() -> None:
@@ -44,7 +47,11 @@ async def require_master_scope() -> None:
 @router.get(
     "",
     response_model=List[TemplateListItem],
-    dependencies=[Depends(auth), Depends(permissions(P.Template.READ))],
+    dependencies=[
+        Depends(auth),
+        Depends(require_template_marketplace),
+        Depends(permissions(P.Template.READ)),
+    ],
 )
 async def list_templates(
     request: Request,
@@ -74,7 +81,11 @@ async def list_review_queue(
 @router.get(
     "/{template_id}",
     response_model=TemplateRead,
-    dependencies=[Depends(auth), Depends(permissions(P.Template.READ))],
+    dependencies=[
+        Depends(auth),
+        Depends(require_template_marketplace),
+        Depends(permissions(P.Template.READ)),
+    ],
 )
 async def get_template(
     template_id: UUID,
@@ -87,7 +98,11 @@ async def get_template(
 @router.post(
     "/{template_id}/install",
     response_model=TemplateInstallResponse,
-    dependencies=[Depends(auth), Depends(permissions(P.Template.INSTALL))],
+    dependencies=[
+        Depends(auth),
+        Depends(require_template_marketplace),
+        Depends(permissions(P.Template.INSTALL)),
+    ],
 )
 async def install_template(
     template_id: UUID,
@@ -102,7 +117,11 @@ async def install_template(
 @router.post(
     "/{template_id}/publish",
     response_model=TemplateRead,
-    dependencies=[Depends(auth), Depends(permissions(P.Template.PUBLISH))],
+    dependencies=[
+        Depends(auth),
+        Depends(require_template_marketplace),
+        Depends(permissions(P.Template.PUBLISH)),
+    ],
 )
 async def publish_template(
     template_id: UUID,
@@ -184,7 +203,11 @@ async def unpublish_template(
     "/from-agent",
     response_model=TemplateRead,
     status_code=status.HTTP_201_CREATED,
-    dependencies=[Depends(auth), Depends(permissions(P.Template.CREATE))],
+    dependencies=[
+        Depends(auth),
+        Depends(require_template_marketplace),
+        Depends(permissions(P.Template.CREATE)),
+    ],
 )
 async def create_template_from_agent(
     request: Request,

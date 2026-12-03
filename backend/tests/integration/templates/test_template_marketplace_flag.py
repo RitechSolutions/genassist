@@ -1,4 +1,4 @@
-"""Template routes answer only while the tenant has the marketplace flag turned on."""
+"""Template routes need the marketplace flag on; Withdraw, Delete and review answer without it."""
 from uuid import uuid4
 
 import pytest
@@ -53,12 +53,63 @@ def test_template_calls_answer_403_while_the_flag_is_off(admin_client, set_flag,
         ("POST", f"{TEMPLATES}/{missing}/install", {}),
         ("POST", f"{TEMPLATES}/{missing}/publish", None),
         ("POST", f"{TEMPLATES}/from-agent", {"agent_id": str(uuid4()), "title": "Support"}),
-        ("DELETE", f"{TEMPLATES}/{missing}", None),
     ]
     for method, path, body in calls:
         response = admin_client.request(method, path, json=body)
         assert response.status_code == 403, (method, path, response.text)
         assert response.json()["error_key"] == "TEMPLATE_MARKETPLACE_DISABLED"
+
+
+def test_withdraw_delete_and_review_answer_while_the_flag_is_off(admin_client, set_flag):
+    set_flag(val="false", is_active=1)
+    missing = uuid4()
+    calls = [
+        ("POST", f"{TEMPLATES}/{missing}/unpublish", 404),
+        ("DELETE", f"{TEMPLATES}/{missing}", 404),
+        ("GET", f"{TEMPLATES}/review", 200),
+        ("POST", f"{TEMPLATES}/review/{missing}/approve", 404),
+        ("POST", f"{TEMPLATES}/review/{missing}/reject", 404),
+        ("DELETE", f"{TEMPLATES}/review/{missing}", 404),
+    ]
+    for method, path, expected in calls:
+        response = admin_client.request(method, path)
+        assert response.status_code == expected, (method, path, response.text)
+
+
+@pytest.fixture
+def own_agent(admin_client):
+    agent = admin_client.post(
+        "/api/genagent/agents/configs",
+        json={
+            "name": "Flag agent",
+            "description": "Agent saved as a template",
+            "welcome_message": "Hello",
+            "possible_queries": ["What can you do?"],
+        },
+    ).json()
+    yield agent
+    admin_client.delete(f"/api/genagent/agents/configs/{agent['id']}")
+
+
+def test_a_shared_template_can_be_reviewed_and_withdrawn_while_the_flag_is_off(admin_client, set_flag, own_agent):
+    set_flag(val="true", is_active=1)
+    saved = admin_client.post(f"{TEMPLATES}/from-agent", json={"agent_id": own_agent["id"], "title": "Flag off"})
+    assert saved.status_code == 201, saved.text
+    template_id = saved.json()["id"]
+    shared_id = admin_client.post(f"{TEMPLATES}/{template_id}/publish").json()["id"]
+
+    set_flag(val="false", is_active=1)
+    assert shared_id in [item["id"] for item in admin_client.get(f"{TEMPLATES}/review").json()]
+    approved = admin_client.post(f"{TEMPLATES}/review/{shared_id}/approve")
+    assert approved.status_code == 204, approved.text
+    withdrawn = admin_client.post(f"{TEMPLATES}/{template_id}/unpublish")
+    assert withdrawn.status_code == 204, withdrawn.text
+    deleted = admin_client.delete(f"{TEMPLATES}/{template_id}")
+    assert deleted.status_code == 204, deleted.text
+
+    set_flag(val="true", is_active=1)
+    assert admin_client.get(f"{TEMPLATES}/{shared_id}").status_code == 404
+    assert admin_client.get(f"{TEMPLATES}/{template_id}").status_code == 404
 
 
 def test_template_calls_answer_while_the_flag_is_on(admin_client, set_flag):
