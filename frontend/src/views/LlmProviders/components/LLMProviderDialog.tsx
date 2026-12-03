@@ -23,7 +23,11 @@ import type { ConnectionStatus } from "@/interfaces/connectionStatus.interface";
 import { SchemaFormRenderer } from "@/components/SchemaFormRenderer";
 import { FormField } from "@/components/ui/form-field";
 import { CRUDDialog } from "@/components/ui/crud-dialog";
-import { connectionDefaults } from "@/views/LlmProviders/helpers/llmProviderFormDefaults";
+import {
+  fillConnectionData,
+  pendingFillFor,
+  type PendingFill,
+} from "@/views/LlmProviders/helpers/llmProviderFormDefaults";
 
 /**
  * Error whose message should be surfaced verbatim by the dialog (required-field
@@ -72,6 +76,9 @@ export function LLMProviderDialog({
   const [connectionData, setConnectionData] = useState<
     Record<string, string | number | string[]>
   >(providerToEdit?.connection_data ?? {});
+  // Form defaults to fill in once the type's schema has loaded.
+  // Set by the open effect below; null on mount so the first open requests it.
+  const [pendingFill, setPendingFill] = useState<PendingFill | null>(null);
 
   const [isTesting, setIsTesting] = useState(false);
   const [testStatus, setTestStatus] = useState<ConnectionStatus | null>(null);
@@ -104,42 +111,35 @@ export function LLMProviderDialog({
             ? structuredClone(providerToEdit.connection_data)
             : null
         );
+        setPendingFill(
+          pendingFillFor(providerToEdit.llm_model_provider, providerToEdit)
+        );
       } else {
         resetForm();
       }
+    } else {
+      // Cleared on close so the next open never sees this open's request.
+      setPendingFill(null);
     }
   }, [isOpen, providerToEdit]);
 
+  // Runs on the render after a fill is requested, so connectionData is already
+  // the data that request was made for. Waits until the type's schema loads.
   useEffect(() => {
-    if (!isOpen) return;
-    setConnectionData((prev) => {
-      // On the render that opens the dialog, this runs right after the effect
-      // above queued the provider's own connection_data, but `llmType` here is
-      // still the previous open's: take the type from the provider instead.
-      const justLoaded =
-        !!providerToEdit && prev === providerToEdit.connection_data;
-      const type = justLoaded ? providerToEdit.llm_model_provider : llmType;
-      const fields = type ? supportedModels[type]?.fields : undefined;
-      if (!fields) return prev;
-
-      // The saved model only applies while the provider keeps its own type.
-      const savedModel =
-        providerToEdit?.llm_model_provider === type
-          ? providerToEdit.llm_model
-          : undefined;
-      const defaultValues = connectionDefaults(fields, prev, savedModel);
-
-      if (Object.keys(defaultValues).length > 0) {
-        if (defaultValues.model) {
-          setLlmModel(defaultValues.model.toString());
-        }
-        return { ...prev, ...defaultValues };
-      }
-      return prev;
-    });
-    // isOpen and providerToEdit: refill on every open, after the effect above
-    // has reset the connection data to the provider's saved values.
-  }, [isOpen, llmType, supportedModels, providerToEdit]);
+    if (!pendingFill) return;
+    const fields = supportedModels[pendingFill.type]?.fields;
+    if (!fields) return;
+    setPendingFill(null);
+    const filled = fillConnectionData(
+      connectionData,
+      fields,
+      pendingFill.savedModel
+    );
+    if (filled.connectionData !== connectionData) {
+      setConnectionData(filled.connectionData);
+    }
+    if (filled.model) setLlmModel(filled.model);
+  }, [pendingFill, supportedModels, connectionData]);
 
   const resetForm = () => {
     setProviderId(undefined);
@@ -147,6 +147,7 @@ export function LLMProviderDialog({
     setConnectionData({});
     setTestStatus(null);
     setTestedConnectionData(null);
+    setPendingFill(null);
   };
 
   const handleConnectionDataChange = (
@@ -334,6 +335,7 @@ export function LLMProviderDialog({
                   onValueChange={(value) => {
                     setLlmType(value);
                     setConnectionData({});
+                    setPendingFill(pendingFillFor(value, providerToEdit));
                     setTestStatus(null);
                     setTestedConnectionData(null);
                   }}

@@ -1,6 +1,40 @@
 import type { FieldSchema } from "@/interfaces/dynamicFormSchemas.interface";
+import type { LLMProvider } from "@/interfaces/llmProvider.interface";
 
 export type ConnectionValue = string | number | string[];
+export type ConnectionData = Record<string, ConnectionValue>;
+
+/** A request to fill a type's form defaults once its schema is loaded. */
+export interface PendingFill {
+  type: string;
+  /** The provider's saved llm_model, while it keeps its own type. */
+  savedModel?: string;
+}
+
+/**
+ * The fill to run when the dialog shows `type`. The provider's saved model only
+ * counts for its own type: switching to another type gets that type's defaults.
+ */
+export function pendingFillFor(
+  type: string,
+  provider?: Pick<LLMProvider, "llm_model_provider" | "llm_model"> | null
+): PendingFill {
+  return provider?.llm_model_provider === type && provider.llm_model
+    ? { type, savedModel: provider.llm_model }
+    : { type };
+}
+
+/**
+ * Whether the saved model can go in the `model` field. A select only takes one
+ * of its options: vLLM fine-tuned saves a display name in llm_model while its
+ * options are api_url:::path values, so the name would save a model with no
+ * base URL. A model a provider already uses is among the options (the model
+ * catalog overlay adds it back), so OpenAI, Anthropic and the rest still match.
+ */
+function fitsField(field: FieldSchema, model: string): boolean {
+  if (field.type !== "select") return true;
+  return (field.options ?? []).some((option) => option.value === model);
+}
 
 /**
  * The defaults to add to a provider's connection data: one per field that has
@@ -16,12 +50,32 @@ export function connectionDefaults(
   fields: FieldSchema[],
   current: Record<string, unknown>,
   savedModel?: string | null
-): Record<string, ConnectionValue> {
+): ConnectionData {
   return fields.reduce((acc, field) => {
     if (current[field.name] !== undefined) return acc;
     const value =
-      field.name === "model" && savedModel ? savedModel : field.default;
+      field.name === "model" && savedModel && fitsField(field, savedModel)
+        ? savedModel
+        : field.default;
     if (value !== undefined) acc[field.name] = value as ConnectionValue;
     return acc;
-  }, {} as Record<string, ConnectionValue>);
+  }, {} as ConnectionData);
+}
+
+/**
+ * Runs a pending fill on the dialog's connection data. Returns the data to show
+ * (the same object when nothing was missing) and, when the `model` field was
+ * filled, the model the dialog saves as llm_model.
+ */
+export function fillConnectionData(
+  current: ConnectionData,
+  fields: FieldSchema[],
+  savedModel?: string
+): { connectionData: ConnectionData; model?: string } {
+  const defaults = connectionDefaults(fields, current, savedModel);
+  if (Object.keys(defaults).length === 0) return { connectionData: current };
+  return {
+    connectionData: { ...current, ...defaults },
+    model: defaults.model !== undefined ? String(defaults.model) : undefined,
+  };
 }
