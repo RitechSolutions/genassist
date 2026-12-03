@@ -18,6 +18,8 @@ export interface TestCase {
   suite_id: string;
   input_data: Record<string, unknown>;
   expected_output?: Record<string, unknown>;
+  /** Articles the knowledge search should find on this turn, each by title or id. */
+  expected_articles?: string[] | null;
   tags?: string[];
   weight?: number;
   /** Cases sharing a source conversation replay as one memory thread. */
@@ -58,6 +60,8 @@ export interface DatasetFileResult {
   turns: number;
   /** Skipped because the dataset already holds them. */
   duplicates: number;
+  /** Already in the dataset; the file sets their expected articles. */
+  articles_updated: number;
   /** Skipped because an earlier file in this import, or this one, already has them. */
   repeated: number;
   /** Positions in `files` of the files holding the first copies. */
@@ -73,6 +77,7 @@ export interface ImportCasesFromFilesResult {
   conversations: number;
   turns: number;
   duplicates: number;
+  articles_updated: number;
   repeated: number;
   failed_files: number;
   /** Set when the import cannot go ahead at all, e.g. it adds too many turns. */
@@ -228,6 +233,8 @@ export interface CreateTestCasePayload {
   input_data: Record<string, unknown>;
   /** Explicit null clears the stored value; undefined leaves it untouched. */
   expected_output?: Record<string, unknown> | null;
+  /** Explicit null clears the stored articles; undefined leaves them untouched. */
+  expected_articles?: string[] | null;
   tags?: string[];
   weight?: number;
   /** Cases sharing this replay as one memory thread. */

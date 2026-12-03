@@ -4,6 +4,7 @@ import { NodeSchema } from "./schemas";
 import { CSVAnalysisResult } from "@/services/mlModels";
 import { MLModelTypeValue } from "@/constants/mlModelTypes";
 import type { PreprocessingConfig } from "../nodeDialogs/training/preprocessingConfig";
+import type { GuardrailCheckSettings } from "@/interfaces/guardrails.interface";
 
 // Define compatibility types
 export type NodeCompatibility =
@@ -35,6 +36,9 @@ export interface BaseNodeData {
   // upstream node's output straight to the downstream node(s), as if this node
   // were not present. Persisted inside the node's `data` (workflows.nodes JSONB).
   deactivated?: boolean;
+  // Set on the canvas only, never persisted: the assistant's latest change is
+  // highlighted until the person keeps or undoes it (see utils/assistantDraft).
+  aiChange?: "added" | "changed";
   updateNodeData?: <T extends BaseNodeData>(
     nodeId: string,
     data: Partial<T>,
@@ -46,6 +50,7 @@ export interface ToolBaseNodeData extends BaseNodeData {
   inputSchema: NodeSchema;
   outputSchema?: NodeSchema;
   returnDirect?: boolean;
+  skipToolResultCheck?: boolean;
   forwardTemplate?: string;
 }
 
@@ -815,6 +820,12 @@ export interface MCPNodeData extends ToolBaseNodeData {
   whitelistedTools: string[]; // Array of tool names to expose
 }
 
+// Workflow Builder Tools node data: exposes the builder tool set to an agent.
+export interface WorkflowBuilderToolsNodeData extends BaseNodeData {
+  /** Tool names to expose; empty means all of them. */
+  enabledTools: string[];
+}
+
 export interface NodeHelpSection {
   title: string;
   body?: string;
@@ -848,6 +859,15 @@ export interface GuardrailProvenanceNodeData extends BaseNodeData {
   embedding_type?: "openai" | "huggingface" | "bedrock";
   embedding_model_name?: string;
   llm_judge_system_prompt_suffix?: string;
+}
+
+// Guardrail Node Data
+export interface GuardrailNodeData
+  extends BaseNodeData,
+    Partial<GuardrailCheckSettings> {
+  text?: string;
+  providerId?: string;
+  blocked_message?: string;
 }
 
 // Guardrail NLI Node Data
@@ -924,9 +944,11 @@ export type NodeData =
   | TrainModelNodeData
   | ThreadRAGNodeData
   | MCPNodeData
+  | WorkflowBuilderToolsNodeData
   | WorkflowExecutorNodeData
   | HumanInTheLoopNodeData
   | SetStateNodeData
+  | GuardrailNodeData
   | GuardrailProvenanceNodeData
   | GuardrailNliNodeData
   | FileReaderNodeData
@@ -954,6 +976,7 @@ export interface NodeTypeDefinition<T extends NodeData> {
     | "formatting"
     | "tools"
     | "training" | "utils"
+    | "guardrails"
   icon: string;
   defaultData: T;
   /**

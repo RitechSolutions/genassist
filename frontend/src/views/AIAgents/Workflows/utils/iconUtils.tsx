@@ -13,6 +13,7 @@ import {
   FileText,
   Brain,
   Wrench,
+  BrainCircuit,
   MailOpen,
   Calendar,
   Split,
@@ -34,6 +35,7 @@ import {
   UserCheck,
   ShieldQuestion as ShieldQuestionMark,
   ShieldAlert,
+  ShieldCheck,
   TextSearch,
   ScanText,
   Image,
@@ -74,6 +76,7 @@ export const ICON_MAPPING: Record<string, IconConfig> = {
   FileText: { type: "lucide", source: FileText },
   Brain: { type: "lucide", source: Brain },
   Wrench: { type: "lucide", source: Wrench },
+  BrainCircuit: { type: "lucide", source: BrainCircuit },
   MailOpen: { type: "lucide", source: MailOpen },
   Calendar: { type: "lucide", source: Calendar },
   CalendarClock: { type: "lucide", source: CalendarClock },
@@ -111,6 +114,7 @@ export const ICON_MAPPING: Record<string, IconConfig> = {
   // ShieldQuestionMark maps to lucide's ShieldQuestion (renamed in later versions)
   ShieldQuestionMark: { type: "lucide", source: ShieldQuestionMark },
   ShieldAlert: { type: "lucide", source: ShieldAlert },
+  ShieldCheck: { type: "lucide", source: ShieldCheck },
   TextSearch: { type: "lucide", source: TextSearch },
   ScanText: { type: "lucide", source: ScanText },
   Image: { type: "lucide", source: Image },
@@ -136,6 +140,7 @@ export const ICON_MAPPING: Record<string, IconConfig> = {
   "file-text": { type: "lucide", source: FileText },
   brain: { type: "lucide", source: Brain },
   wrench: { type: "lucide", source: Wrench },
+  "folder-git-2": { type: "lucide", source: BrainCircuit },
 };
 
 // Default fallback icon

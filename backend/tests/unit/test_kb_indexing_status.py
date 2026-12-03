@@ -552,6 +552,30 @@ async def test_a_stored_file_keeps_the_name_it_was_uploaded_with():
 
 
 @pytest.mark.asyncio
+async def test_each_file_is_searchable_under_its_own_name():
+    service = _store()
+
+    await _load(_file_kb([GUIDE_FILE, PRICES_FILE]), service)
+
+    names = [call.args[2]["name"] for call in service.add_document.await_args_list]
+    assert names == ["Acme guide.pdf", "globex-prices.docx"]
+
+
+@pytest.mark.asyncio
+async def test_a_text_entry_is_searchable_under_the_knowledge_base_name():
+    service = _store()
+    text_kb = SimpleNamespace(
+        id=KB_ID, type="text", name="Acme guides", description="", content="Acme help text", legra_finalize=False
+    )
+
+    await _load(text_kb, service)
+
+    (call,) = service.add_document.await_args_list
+    assert call.args[0] == f"KB:{KB_ID}#content"
+    assert call.args[2]["name"] == "Acme guides"
+
+
+@pytest.mark.asyncio
 async def test_a_single_unreadable_file_ends_as_failed_without_paths_in_the_reason():
     missing_file = MagicMock(side_effect=OSError(f"[Errno 2] No such file or directory: '{PRICES_FILE}'"))
 
