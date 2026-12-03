@@ -78,6 +78,7 @@ class ErrorKey(Enum):
     READ_ONLY_SQL_BLOCKED = "READ_ONLY_SQL_BLOCKED"
     WEBHOOK_NOT_FOUND = "WEBHOOK_NOT_FOUND"
     LLM_PROVIDER_NOT_FOUND = "LLM_PROVIDER_NOT_FOUND"
+    LLM_PROVIDER_INACTIVE = "LLM_PROVIDER_INACTIVE"
     LLM_ANALYST_NOT_FOUND = "LLM_ANALYST_NOT_FOUND"
     LLM_ANALYST_INACTIVE = "LLM_ANALYST_INACTIVE"
     FALLBACK_CHAIN_NOT_FOUND = "FALLBACK_CHAIN_NOT_FOUND"
@@ -295,6 +296,7 @@ ERROR_MESSAGES = {
         ErrorKey.DATASOURCE_NOT_FOUND: "Datasource not found.",
         ErrorKey.READ_ONLY_SQL_BLOCKED: "This SQL was rejected because it is not read-only.",
         ErrorKey.LLM_PROVIDER_NOT_FOUND: "LLM Provider not found.",
+        ErrorKey.LLM_PROVIDER_INACTIVE: "This model is inactive. Pick another model.",
         ErrorKey.LLM_ANALYST_NOT_FOUND: "LLM Analyst not found.",
         ErrorKey.LLM_ANALYST_INACTIVE: "LLM Analyst is inactive.",
         ErrorKey.FALLBACK_CHAIN_NOT_FOUND: "Fallback chain not found.",

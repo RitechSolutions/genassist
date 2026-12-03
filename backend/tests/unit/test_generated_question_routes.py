@@ -16,13 +16,14 @@ TENANT = "tenant-a"
 class Services:
     """Suite, knowledge base and provider lookups that answer, or raise for an unknown id."""
 
-    def __init__(self, missing=()):
+    def __init__(self, missing=(), active=1):
         self.missing = set(missing)
+        self.active = active
 
     async def _lookup(self, kind, value):
         if kind in self.missing:
             raise AppException(status_code=404, error_key=ErrorKey.NOT_FOUND)
-        return SimpleNamespace(id=value)
+        return SimpleNamespace(id=value, is_active=self.active)
 
     async def get_suite(self, suite_id):
         return await self._lookup("suite", suite_id)
@@ -73,6 +74,17 @@ async def test_an_unknown_dataset_knowledge_base_or_model_starts_nothing(started
     with pytest.raises(AppException):
         await routes.write_cases_from_knowledge_base(uuid4(), request(), Services([missing]), Services([missing]), Services([missing]))
     assert started == []
+
+
+@pytest.mark.asyncio
+async def test_a_switched_off_model_is_refused_and_starts_nothing(started):
+    suite_id = uuid4()
+    with pytest.raises(AppException) as refused:
+        await routes.write_cases_from_knowledge_base(suite_id, request(), Services(), Services(), Services(active=0))
+    assert (refused.value.error_key, refused.value.status_code) == (ErrorKey.LLM_PROVIDER_INACTIVE, 409)
+    assert started == []
+    status = await routes.get_cases_from_knowledge_base_status(suite_id, Services())
+    assert status["status"] == "idle"
 
 
 def test_a_sample_size_must_be_at_least_one():
