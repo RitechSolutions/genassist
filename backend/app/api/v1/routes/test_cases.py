@@ -189,7 +189,8 @@ async def write_cases_from_knowledge_base(
         except Exception:
             await store.finish(tenant, str(suite_id), run_id, STATUS_FAILED, NOT_STARTED_ERROR)
             raise
-    return await store.status(tenant, str(suite_id))
+    run = await store.status(tenant, str(suite_id))
+    return {**run, "started": run_id is not None}
 
 
 @router.get(

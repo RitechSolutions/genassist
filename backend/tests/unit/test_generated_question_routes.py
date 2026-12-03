@@ -61,6 +61,7 @@ async def test_a_start_sends_one_task_and_a_second_start_returns_the_run_in_prog
     first = await routes.write_cases_from_knowledge_base(suite_id, data, Services(), Services(), Services())
     second = await routes.write_cases_from_knowledge_base(suite_id, data, Services(), Services(), Services())
     assert first["status"] == "queued" and second["run_id"] == first["run_id"]
+    assert (first["started"], second["started"]) == (True, False)
     assert started == [(first["run_id"], TENANT, str(suite_id), str(data.knowledge_base_id), str(data.llm_provider_id), 5)]
     status = await routes.get_cases_from_knowledge_base_status(suite_id, Services())
     assert status["run_id"] == first["run_id"]
@@ -92,4 +93,4 @@ async def test_a_run_that_cannot_be_sent_to_the_worker_frees_the_dataset(started
     assert (status["status"], status["error"]) == ("failed", "The run did not start. Try again.")
     monkeypatch.setattr(routes.write_dataset_questions_task, "delay", lambda *args: started.append(args))
     retried = await routes.write_cases_from_knowledge_base(suite_id, request(), Services(), Services(), Services())
-    assert retried["status"] == "queued" and len(started) == 1
+    assert retried["status"] == "queued" and retried["started"] is True and len(started) == 1
