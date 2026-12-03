@@ -92,10 +92,12 @@ async def run_agent_once(
     prompt_caching_enabled: bool = False,
     on_token: Optional["TokenSink"] = None,
     min_max_tokens: Optional[int] = None,
+    first_tool: Optional[str] = None,
 ) -> AgentRunResult:
     """Pick the LLM if needed, create the agent for ``agent_type``, run it once,
     add its token usage to ``state``, and return a normalized result.
-    ``min_max_tokens`` raises the provider's output limit for this agent (see LLMProvider)"""
+    ``min_max_tokens`` raises the provider's output limit for this agent (see LLMProvider).
+    ``first_tool`` is called before each answer; only ReActAgentLC supports it"""
     if llm_model is None:
         from app.dependencies.injector import injector
 
@@ -126,6 +128,7 @@ async def run_agent_once(
             tools=tools,
             max_iterations=max_iterations,
             on_token=on_token,
+            first_tool=first_tool,
         )
     elif agent_type == "SimpleToolExecutor":
         agent = SimpleToolAgent(
