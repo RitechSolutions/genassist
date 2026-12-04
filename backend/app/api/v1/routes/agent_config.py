@@ -10,7 +10,9 @@ from app.auth.utils import current_user_is_admin
 from app.schemas.agent import AgentCreate, AgentListItem, AgentRead, AgentUpdate
 from app.schemas.common import PaginatedResponse
 from app.schemas.filter import BaseFilterModel
+from app.schemas.guardrails import GuardrailCheckRequest, GuardrailCheckResponse
 from app.services.agent_config import AgentConfigService
+from app.services.guardrails import GuardrailService
 
 
 router = APIRouter()
@@ -24,6 +26,7 @@ router = APIRouter()
     ],
 )
 async def get_configs_list(
+    request: Request,
     filter_obj: BaseFilterModel = Depends(),
     is_system: bool | None = Query(None, description="Filter by system (true) or user (false) agents"),
     config_service: AgentConfigService = Injected(AgentConfigService),
@@ -35,7 +38,10 @@ async def get_configs_list(
     needed for list display (id, name, workflow_id, possible_queries, is_active).
     Use GET /configs/{agent_id} to get full details when clicking on an item.
     """
-    return await config_service.get_list_paginated(filter_obj, is_system=is_system)
+    user = getattr(request.state, "user", None)
+    return await config_service.get_list_paginated(
+        filter_obj, is_system=is_system, user_id=user.id if user else None
+    )
 
 
 # TODO: add permission validation
@@ -125,6 +131,24 @@ async def update_config(
         raise HTTPException(status_code=403, detail="Only admins can modify system agents")
 
     return await agent_config_service.update(agent_id, agent_update)
+
+
+@router.post(
+    "/configs/{agent_id}/guardrails/check",
+    response_model=GuardrailCheckResponse,
+    dependencies=[
+        Depends(auth),
+    ],
+)
+async def check_guardrails(
+    agent_id: UUID,
+    request: GuardrailCheckRequest = Body(...),
+    agent_config_service: AgentConfigService = Injected(AgentConfigService),
+    guardrail_service: GuardrailService = Injected(GuardrailService),
+):
+    """Try a message against a Guardrails policy without saving it"""
+    await agent_config_service.get_by_id(agent_id)
+    return await guardrail_service.try_policy(agent_id, request)
 
 
 @router.delete(

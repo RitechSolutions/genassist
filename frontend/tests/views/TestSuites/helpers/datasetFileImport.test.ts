@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import {
   MAX_IMPORT_FILES,
   addFiles,
+  changesDataset,
   describeDroppedFiles,
   describeReadableFile,
   fileKey,
@@ -22,6 +23,7 @@ const fileResult = (overrides: Partial<DatasetFileResult> = {}): DatasetFileResu
   conversations: 0,
   turns: 0,
   duplicates: 0,
+  articles_updated: 0,
   repeated: 0,
   repeated_from: [],
   errors: [],
@@ -35,6 +37,7 @@ const preview = (
   conversations: 0,
   turns: 0,
   duplicates: 0,
+  articles_updated: 0,
   repeated: 0,
   failed_files: 0,
   error: null,
@@ -98,6 +101,15 @@ describe("describeReadableFile", () => {
   it("says what the file adds", () => {
     expect(alone(fileResult({ conversations: 2, turns: 5 }))).toBe(
       "Adds 2 conversations (5 turns).",
+    );
+  });
+
+  it("says whose expected articles the file sets", () => {
+    expect(alone(fileResult({ articles_updated: 1 }))).toBe(
+      "Sets the expected articles of 1 conversation already in this dataset.",
+    );
+    expect(alone(fileResult({ conversations: 1, turns: 2, articles_updated: 2, duplicates: 1 }))).toBe(
+      "Adds 1 conversation (2 turns). Sets the expected articles of 2 conversations already in this dataset. 1 conversation is already in this dataset and is skipped.",
     );
   });
 
@@ -166,6 +178,14 @@ describe("describeReadableFile", () => {
   });
 });
 
+describe("changesDataset", () => {
+  it("counts a file that only sets expected articles as a change", () => {
+    expect(changesDataset(fileResult({ articles_updated: 1 }))).toBe(true);
+    expect(changesDataset(fileResult({ conversations: 1, turns: 1 }))).toBe(true);
+    expect(changesDataset(fileResult({ duplicates: 2 }))).toBe(false);
+  });
+});
+
 describe("summarizePreview", () => {
   it("allows the import when something is added", () => {
     expect(summarizePreview(preview({ conversations: 3, turns: 7 }))).toEqual({
@@ -179,6 +199,13 @@ describe("summarizePreview", () => {
       summarizePreview(preview({ conversations: 1, turns: 1, failed_files: 2 })),
     ).toEqual({
       text: "Adds 1 conversation (1 turn). 2 files are left out.",
+      canImport: true,
+    });
+  });
+
+  it("allows an import that only sets expected articles", () => {
+    expect(summarizePreview(preview({ articles_updated: 2, duplicates: 1 }))).toEqual({
+      text: "Sets the expected articles of 2 conversations already in this dataset.",
       canImport: true,
     });
   });
@@ -231,6 +258,20 @@ describe("summarizeFileImportOutcome", () => {
       ok: true,
       message:
         "Imported 2 conversations (2 turns). Skipped 2 conversations already in the dataset and 1 repeated conversation.",
+    });
+  });
+
+  it("names the conversations whose expected articles were set", () => {
+    expect(summarizeFileImportOutcome(preview({ articles_updated: 1 }))).toEqual({
+      ok: true,
+      message: "Set the expected articles of 1 conversation.",
+    });
+    expect(
+      summarizeFileImportOutcome(preview({ conversations: 1, turns: 1, articles_updated: 2, duplicates: 1 })),
+    ).toEqual({
+      ok: true,
+      message:
+        "Imported 1 conversation (1 turn). Set the expected articles of 2 conversations. Skipped 1 conversation already in the dataset.",
     });
   });
 

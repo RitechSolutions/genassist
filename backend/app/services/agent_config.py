@@ -55,7 +55,7 @@ class AgentConfigService:
         return await self.repository.get_all_full()
 
     async def get_list_paginated(
-        self, filter_obj: BaseFilterModel, is_system: bool | None = None
+        self, filter_obj: BaseFilterModel, is_system: bool | None = None, user_id: UUID | None = None
     ) -> PaginatedResponse[AgentListItem]:
         """Get paginated list of agents with minimal data for list view"""
         rows, total = await self.repository.get_list_paginated(filter_obj, is_system=is_system)
@@ -68,6 +68,7 @@ class AgentConfigService:
                 possible_queries=row.possible_queries,
                 is_active=row.is_active,
                 is_system=row.is_system,
+                is_mine=user_id is not None and row.created_by == user_id,
             )
             for row in rows
         ]
@@ -177,6 +178,7 @@ class AgentConfigService:
         )
 
         old_workflow = await self.workflow_service.get_by_id(created_agent.workflow_id)
+        # update() writes every field, so a field left out here is erased.
         await self.workflow_service.update(
             created_agent.workflow_id,
             WorkflowUpdate(
@@ -184,7 +186,9 @@ class AgentConfigService:
                 description=old_workflow.description,
                 nodes=old_workflow.nodes,
                 edges=old_workflow.edges,
+                testInput=old_workflow.testInput,
                 executionState=old_workflow.executionState,
+                settings=old_workflow.settings,
                 user_id=user_id,
                 version=old_workflow.version,
                 agent_id=created_agent.id,
