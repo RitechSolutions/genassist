@@ -15,6 +15,7 @@ from .finalize_conversation_node import FinalizeConversationNode
 from .gmail_tool_node import GmailToolNode
 from .html_to_image_node import HtmlToImageNode
 from .guardrail_nli_node import GuardrailNliNode
+from .guardrail_node import GuardrailNode
 from .guardrail_provenance_node import GuardrailProvenanceNode
 from .create_workflow_schedule_node import CreateWorkflowScheduleNode
 from .human_in_the_loop_node import HumanInTheLoopNode
@@ -23,6 +24,7 @@ from .knowledge_tool_node import KnowledgeToolNode
 from .llm_model_node import LLMModelNode
 from .loop_node import LoopNode
 from .mcp_node import MCPNode
+from .workflow_builder_tools_node import WorkflowBuilderToolsNode
 from .ml import (
     MLModelInferenceNode,
     TrainDataSourceNode,
@@ -88,9 +90,11 @@ __all__ = [
     "TrainModelNode",
     "ThreadRAGNode",
     "MCPNode",
+    "WorkflowBuilderToolsNode",
     "WorkflowExecutorNode",
     "HumanInTheLoopNode",
     "SetStateNode",
+    "GuardrailNode",
     "GuardrailProvenanceNode",
     "GuardrailNliNode",
     "FileReaderNode",

@@ -1,4 +1,4 @@
-"""Template Marketplace access: the feature flag guards every template route."""
+"""Template Marketplace access: the feature flag guards the template routes."""
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock
 from uuid import uuid4
@@ -41,12 +41,37 @@ async def test_the_flag_is_on_only_when_its_row_is_active_and_true(row, enabled)
     assert await _flags(row).is_enabled(TEMPLATE_MARKETPLACE_FLAG) is enabled
 
 
-def test_every_template_route_checks_sign_in_and_then_the_flag():
-    routes = [route for route in template_routes.router.routes if isinstance(route, APIRoute)]
-    assert len(routes) >= 10
-    for route in routes:
-        first_two = [depends.dependency for depends in route.dependencies[:2]]
-        assert first_two == [auth, template_routes.require_template_marketplace], route.path
+FLAGGED_ROUTES = {
+    ("GET", ""),
+    ("GET", "/{template_id}"),
+    ("POST", "/{template_id}/install"),
+    ("POST", "/{template_id}/publish"),
+    ("POST", "/from-agent"),
+}
+# Withdraw, Delete and the review routes answer while the flag is off.
+FLAG_FREE_ROUTES = {
+    ("POST", "/{template_id}/unpublish"),
+    ("DELETE", "/{template_id}"),
+    ("GET", "/review"),
+    ("POST", "/review/{template_id}/approve"),
+    ("POST", "/review/{template_id}/reject"),
+    ("DELETE", "/review/{template_id}"),
+}
+
+
+def test_template_routes_check_sign_in_and_then_the_flag_except_withdraw_delete_and_review():
+    routes = {
+        (method, route.path): [depends.dependency for depends in route.dependencies]
+        for route in template_routes.router.routes
+        if isinstance(route, APIRoute)
+        for method in route.methods
+    }
+    assert routes.keys() == FLAGGED_ROUTES | FLAG_FREE_ROUTES
+    for key, calls in routes.items():
+        if key in FLAGGED_ROUTES:
+            assert calls[:2] == [auth, template_routes.require_template_marketplace], key
+        else:
+            assert calls[0] is auth and template_routes.require_template_marketplace not in calls, key
 
 
 @pytest.mark.asyncio
