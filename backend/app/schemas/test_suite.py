@@ -191,6 +191,10 @@ class WriteQuestionsStatus(BaseModel):
     started_at: Optional[str] = None
     finished_at: Optional[str] = None
     error: Optional[str] = None
+    started: Optional[bool] = Field(
+        default=None,
+        description="On a start only: whether this request started the run; false when another run held the dataset.",
+    )
 
 
 # Upper bound on how many datasets one conversation can be added to at once.
