@@ -264,7 +264,17 @@ public class ChatService {
     private var agentConfigKey: String {
         return "genassist_agent_config\(keySuffix)"
     }
-    
+
+    /// UserDefaults flag (not sensitive) set on an install's first run, once the Keychain is ready.
+    private var secureStoreReadyKey: String {
+        return "genassist_secure_store_ready\(keySuffix)"
+    }
+
+    /// Sensitive values (the conversation ID and the agent configuration) live here, not in UserDefaults.
+    private let secureStore: any SecureValueStore
+    /// The last value written to the Keychain per key, to skip rewriting it on every message.
+    private var secureValuesWritten: [String: Data] = [:]
+
     private var keySuffix: String {
         var components: [String] = []
         if let tenant = tenant {
@@ -286,7 +296,14 @@ public class ChatService {
     private var updateConversationPath: String?
     private let useWs: Bool
     
-    public init(baseURL: String, apiKey: String, metadata: ChatMetadata, startConversationPath: String? = nil, updateConversationPath: String? = nil, useWs: Bool = true, tenant: String? = nil, customerId: String? = nil) {
+    public convenience init(baseURL: String, apiKey: String, metadata: ChatMetadata, startConversationPath: String? = nil, updateConversationPath: String? = nil, useWs: Bool = true, tenant: String? = nil, customerId: String? = nil) {
+        self.init(baseURL: baseURL, apiKey: apiKey, metadata: metadata, startConversationPath: startConversationPath, updateConversationPath: updateConversationPath, useWs: useWs, tenant: tenant, customerId: customerId, secureStore: KeychainStore())
+    }
+    
+    /// `secureStore` is the Keychain in apps; tests pass an in-memory store, since a test
+    /// process has no Keychain entitlement.
+    init(baseURL: String, apiKey: String, metadata: ChatMetadata, startConversationPath: String? = nil, updateConversationPath: String? = nil, useWs: Bool = true, tenant: String? = nil, customerId: String? = nil, secureStore: any SecureValueStore) {
+        self.secureStore = secureStore
         self.baseURL = baseURL.hasSuffix("/") ? String(baseURL.dropLast()) : baseURL
         self.apiKey = apiKey
         self.metadata = metadata
@@ -330,8 +347,53 @@ public class ChatService {
     
 
     
+    /// Readies the Keychain for this tenant and customer.
+    ///
+    /// Keychain items outlive the app: they are still there after it is deleted and
+    /// installed again, while UserDefaults are not. So on an install's first run, any item
+    /// already in the Keychain belongs to an earlier install and is removed.
+    private func prepareSecureStore() {
+        let defaults = UserDefaults.standard
+        guard !defaults.bool(forKey: secureStoreReadyKey) else { return }
+        secureStore.remove(forKey: storageKey)
+        secureStore.remove(forKey: agentConfigKey)
+        defaults.set(true, forKey: secureStoreReadyKey)
+    }
+
+    /// Reads a sensitive value from the Keychain. If an older SDK version left it in
+    /// UserDefaults, it is moved to the Keychain first and removed from UserDefaults.
+    /// When the move fails, the old value is still returned so the chat keeps working,
+    /// and the move is tried again on the next start.
+    private func loadSecureValue(forKey key: String) -> Data? {
+        let defaults = UserDefaults.standard
+        if let legacy = defaults.object(forKey: key) {
+            guard let data = (legacy as? Data) ?? (legacy as? String).map({ Data($0.utf8) }) else {
+                defaults.removeObject(forKey: key)
+                return loadSecureValue(forKey: key)
+            }
+            if secureStore.set(data, forKey: key) {
+                defaults.removeObject(forKey: key)
+                secureValuesWritten[key] = data
+            }
+            return data
+        }
+        let data = secureStore.data(forKey: key)
+        secureValuesWritten[key] = data
+        return data
+    }
+
+    /// Writes a sensitive value to the Keychain, unless that exact value is already there.
+    private func saveSecureValue(_ data: Data, forKey key: String) {
+        guard secureValuesWritten[key] != data else { return }
+        if secureStore.set(data, forKey: key) {
+            secureValuesWritten[key] = data
+        }
+    }
+
     private func loadSavedConversation() {
-        if let savedConversationId = UserDefaults.standard.string(forKey: storageKey) {
+        prepareSecureStore()
+        if let savedConversationIdData = loadSecureValue(forKey: storageKey),
+           let savedConversationId = String(data: savedConversationIdData, encoding: .utf8) {
             self.conversationId = savedConversationId
             print("Loaded saved conversation:", savedConversationId)
 
@@ -407,7 +469,7 @@ public class ChatService {
         }
         
         // Load the saved agent configuration (includes the possible queries)
-        if let savedConfig = UserDefaults.standard.data(forKey: agentConfigKey) {
+        if let savedConfig = loadSecureValue(forKey: agentConfigKey) {
             do {
             let decodedConfig = try JSONDecoder().decode(AgentConfiguration.self, from: savedConfig)
             
@@ -423,7 +485,7 @@ public class ChatService {
     
     private func saveConversation() {
         if let conversationId = conversationId {
-            UserDefaults.standard.set(conversationId, forKey: storageKey)
+            saveSecureValue(Data(conversationId.utf8), forKey: storageKey)
             print("Saved conversation:", conversationId)
         }
 
@@ -438,11 +500,16 @@ public class ChatService {
         } catch {
             print("Failed to encode messages: \(error)")
         }
-        do {
-            let agentConfigData = try JSONEncoder().encode(agentConfig)
-            UserDefaults.standard.set(agentConfigData, forKey: agentConfigKey)
-        } catch {
-            print("Failed to encode messages: \(error)")
+        saveAgentConfig()
+    }
+    
+    /// Saves the agent configuration to the Keychain. It holds the agent and conversation IDs.
+    private func saveAgentConfig() {
+        guard let agentConfig else { return }
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = .sortedKeys // same bytes for the same config, so unchanged values are not rewritten
+        if let agentConfigData = try? encoder.encode(agentConfig) {
+            saveSecureValue(agentConfigData, forKey: agentConfigKey)
         }
     }
     
@@ -455,6 +522,9 @@ public class ChatService {
         conversationId = nil
         messages = []
         lastStartConversationTime = nil
+        secureStore.remove(forKey: storageKey)
+        secureStore.remove(forKey: agentConfigKey)
+        secureValuesWritten = [:]
         UserDefaults.standard.removeObject(forKey: storageKey)
         UserDefaults.standard.removeObject(forKey: messagesKey) 
         UserDefaults.standard.removeObject(forKey: agentConfigKey)
@@ -521,12 +591,7 @@ public class ChatService {
             nil
         }
         self.agentConfig = AgentConfiguration(agentId: response.agentId, conversationId: response.conversationId, agentWelcomeMessage: response.agentWelcomeMessage, agentWelcomeTitle: response.agentWelcomeTitle, agentWelcomeImage: welcomeImage, agentPossibleQueries: response.agentPossibleQueries, agentThinkingPhrases: response.agentThinkingPhrases)
-        do{
-            let agentConfigData = try JSONEncoder().encode(agentConfig)
-            UserDefaults.standard.set(agentConfigData, forKey: agentConfigKey)
-        }catch{
-            print(error)
-        }
+        saveAgentConfig()
 
         
 //        // Create welcome message object
