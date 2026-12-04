@@ -5,7 +5,7 @@ Pure: reads the run's step entries, no DB, engine or LLM.
 
 from __future__ import annotations
 
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any, Dict, List, Optional, Set, Tuple
 
 from app.services.evaluation_text import normalize_text
 
@@ -85,19 +85,25 @@ def _best_match(wanted: List[str], searches: List[Dict[str, Any]]) -> Optional[T
     return min(matches, key=lambda match: match[0], default=None)
 
 
-def _is_article(article: Dict[str, Any], wanted: str) -> bool:
-    """By title or id; the id also without its knowledge-base part, which differs between environments."""
+def article_names(article: Dict[str, Any]) -> Set[str]:
+    """The folded names an article answers to: its title, its id, and its id without the knowledge-base part."""
     article_id = str(article.get("id") or "")
-    own_id = _folded(article_id.partition("#")[2])
-    names = {_folded(article.get("title")), _folded(article_id)}
+    own_id = folded_name(article_id.partition("#")[2])
+    names = {folded_name(article.get("title")), folded_name(article_id)}
     if own_id not in SHARED_OWN_IDS:
         names.add(own_id)
     names.discard("")
-    return _folded(wanted) in names
+    return names
 
 
-def _folded(value: Any) -> str:
+def folded_name(value: Any) -> str:
+    """A name as article names are compared: trimmed, single-spaced and case-folded."""
     return " ".join(normalize_text(value).split()).casefold()
+
+
+def _is_article(article: Dict[str, Any], wanted: str) -> bool:
+    """By title or id; the id also without its knowledge-base part, which differs between environments."""
+    return folded_name(wanted) in article_names(article)
 
 
 def _display_name(article: Dict[str, Any]) -> str:
