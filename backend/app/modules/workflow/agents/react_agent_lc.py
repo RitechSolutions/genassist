@@ -11,6 +11,7 @@ from langgraph.types import Command
 from app.modules.workflow.agents.base_tool import BaseTool
 from app.modules.workflow.agents.base_tool_agent import BaseToolAgent
 from app.modules.workflow.agents.memory import history_text
+from app.modules.workflow.agents.first_tool_call import FirstToolCallMiddleware
 from app.core.utils.llm_usage_utils import extract_usage_from_aimessage
 from app.modules.workflow.agents.agent_utils import (
     create_error_response,
@@ -265,6 +266,7 @@ class ReActAgentLC(BaseToolAgent):
         verbose: bool = False,
         max_iterations: int = 5,
         on_token: Optional["TokenSink"] = None,
+        first_tool: Optional[str] = None,
     ):
         """Initialize a LangGraph ReAct agent
 
@@ -277,6 +279,7 @@ class ReActAgentLC(BaseToolAgent):
             verbose: Whether to enable verbose logging of reasoning cycles
             max_iterations: Maximum number of reasoning/action cycles
             on_token: Called with (model call id, text) as this agent's own model calls write
+            first_tool: Name of a tool the agent calls before answering each message
         """
         super().__init__(
             llm_model,
@@ -286,6 +289,7 @@ class ReActAgentLC(BaseToolAgent):
             max_iterations=max_iterations,
         )
         self.on_token = on_token
+        self.first_tool = first_tool
 
         # Convert BaseTool instances to LangChain StructuredTool instances
         self.lc_tools = self._convert_tools_to_langchain(self.tools)
@@ -410,20 +414,26 @@ class ReActAgentLC(BaseToolAgent):
         """
         return 2 * (self.max_iterations + 1) + 1
 
+    def _middleware(self) -> List[AgentMiddleware]:
+        """The agent's middleware; the first-tool step sits innermost so the budget counts its call."""
+        middleware: List[AgentMiddleware] = [
+            RetryOnToolErrorMiddleware(),
+            HistorySystemContentMiddleware(),
+            TruncatedToolCallMiddleware(),
+            # maxIterations tool rounds, then one call for the reply (see the class).
+            ModelCallBudgetMiddleware(self.max_iterations + 1),
+        ]
+        if self.first_tool:
+            middleware.append(FirstToolCallMiddleware(self.first_tool))
+        return middleware
+
     def _create_langgraph_agent(self):
         """Create the LangGraph React agent executor"""
-        # Create the agent with system prompt
         agent_executor = create_agent(
             model=self.llm_model,
             tools=self.lc_tools,
             system_prompt=self.system_prompt,
-            middleware=[
-                RetryOnToolErrorMiddleware(),
-                HistorySystemContentMiddleware(),
-                TruncatedToolCallMiddleware(),
-                # maxIterations tool rounds, then one call for the reply (see the class).
-                ModelCallBudgetMiddleware(self.max_iterations + 1),
-            ],
+            middleware=self._middleware(),
         )
 
         return agent_executor
