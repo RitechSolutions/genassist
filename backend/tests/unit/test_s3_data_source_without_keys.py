@@ -113,7 +113,7 @@ def test_test_connection_without_keys_explains_the_refusal(server_role_not_allow
 async def test_sync_now_listing_with_empty_keys_uses_the_server_role():
     listed = {"Contents": [{"Key": "docs/a.txt", "Size": 4, "LastModified": datetime.now(timezone.utc)}]}
     with patch("app.core.utils.s3_utils.boto3.client") as boto3_client:
-        boto3_client.return_value.list_objects_v2.return_value = listed
+        boto3_client.return_value.get_paginator.return_value.paginate.return_value = [listed]
         result = await kb_batch_tasks.s3_list_source(api_key="", api_secret="", region=REGION, bucket_name=BUCKET, prefix="docs")
 
     assert [file["key"] for file in result["files"]] == ["docs/a.txt"]
