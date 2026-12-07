@@ -7,7 +7,7 @@ from sqlalchemy.inspection import inspect
 from sqlalchemy.orm import Session, attributes
 from starlette_context import context
 
-from app.auth.utils import get_current_user_id
+from app.auth.utils import get_acting_user_id, get_current_user_id
 from app.core.utils.date_time_utils import utc_now
 from app.core.utils.sensitive_data_utils import redact_sensitive_substrings
 from app.db.base import Base
@@ -148,6 +148,9 @@ def _outside_request() -> bool:
     return not context.exists()
 
 
+# Audit rows record get_acting_user_id(): the person behind the change, or
+# None for a background job, even when the job runs as a user (run_as_user).
+
 # Event listener for logging changes
 @event.listens_for(Session, "before_flush")
 def before_flush(session, flush_context, instances):
@@ -214,7 +217,7 @@ def before_flush(session, flush_context, instances):
             action_name="Update",
             json_changes=json.dumps(changes, cls=AlchemyEncoder),
             modified_at=utc_now(),
-            modified_by=get_current_user_id(),
+            modified_by=get_acting_user_id(),
         )
         session.add(audit_log)
 
@@ -237,7 +240,7 @@ def before_flush(session, flush_context, instances):
             action_name="Delete",  # Special column to mark deletion
             json_changes=json.dumps(payload),
             modified_at=utc_now(),
-            modified_by=get_current_user_id(),
+            modified_by=get_acting_user_id(),
         )
         session.add(audit_log)
 
@@ -263,6 +266,6 @@ def after_flush(session, flush_context):
             action_name="Insert",
             json_changes=json.dumps(payload),
             modified_at=utc_now(),
-            modified_by=get_current_user_id(),
+            modified_by=get_acting_user_id(),
         )
         session.add(audit_log)

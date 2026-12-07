@@ -166,6 +166,27 @@ async def _fail_abandoned_run(run_repository, session, run_id: UUID, tenant_id: 
     _notify_run_failed(tenant_id, run_id)
 
 
+async def _scheduled_run_user(session, config) -> UUID | None:
+    """The user a scheduled run is credited to: whoever last set up the
+    pipeline config (its last editor, else its creator), if that user is still
+    active. None otherwise, so the run is not credited to a deactivated or
+    removed user."""
+    from sqlalchemy import select
+    from app.db.models.user import UserModel
+
+    user_id = config.updated_by or config.created_by
+    if user_id is None:
+        return None
+    result = await session.execute(
+        select(UserModel.id).where(
+            UserModel.id == user_id,
+            UserModel.is_active == 1,
+            UserModel.is_deleted == 0,
+        )
+    )
+    return user_id if result.scalar_one_or_none() is not None else None
+
+
 async def execute_pipeline_run_async(run_id: UUID):
     """
     Async function to execute a pipeline run.
@@ -199,7 +220,9 @@ async def execute_pipeline_run_async(run_id: UUID):
                     raise
                 # Rows this run writes (the trained model, its artifacts, the
                 # run's status) record the user the run belongs to: whoever
-                # pressed Run now, or the pipeline's owner for a scheduled run.
+                # pressed Run, or for a scheduled run whoever last set up the
+                # pipeline (see _scheduled_run_user). Audit rows still show the
+                # changes as made by no person.
                 run_user.enter_context(run_as_user(run.created_by))
 
                 if not should_execute_run("Pipeline run", run_id, run.status):
@@ -485,9 +508,11 @@ async def check_and_execute_scheduled_pipelines_async():
                                 workflow_id=config.workflow_id,
                             )
 
-                            # A scheduled run belongs to the pipeline's owner, so
-                            # the run (and what it trains) records them.
-                            with run_as_user(config.created_by):
+                            # A scheduled run is credited to whoever last set up
+                            # the pipeline, if still active, so the run (and what
+                            # it trains) records them.
+                            run_user_id = await _scheduled_run_user(session, config)
+                            with run_as_user(run_user_id):
                                 run = await run_repository.create(run_data)
                                 # Commit the run before dispatch so the executing worker
                                 # (a separate session) can find it (repos only flush now).

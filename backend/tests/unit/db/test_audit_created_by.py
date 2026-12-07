@@ -10,7 +10,7 @@ from sqlalchemy.orm import Session
 import app.db.events  # noqa: F401  registers the listeners
 import app.db.models  # noqa: F401  registers mappers for MessageIssueModel's relationship
 import app.db.models.test_suite  # noqa: F401
-from app.auth.utils import socket_user_id
+from app.auth.utils import run_as_user, socket_user_id
 from app.db.models.audit_log import AuditLogModel
 from app.db.models.message_issue import MessageIssueModel
 
@@ -130,6 +130,24 @@ def test_a_change_without_a_user_keeps_the_last_editor_and_is_still_audited(sess
     ).scalars().all()
     assert len(updates) == 2
     assert updates[-1].modified_by is None
+
+
+def test_a_background_job_credits_its_user_but_audits_no_person(session, as_user):
+    # Rows a job writes record the user it runs for; audit rows don't claim
+    # that user made the change.
+    owner = uuid4()
+    as_user(None)
+    with run_as_user(owner):
+        issue = _issue()
+        session.add(issue)
+        session.flush()
+        issue.status = "resolved"
+        session.flush()
+
+    assert (issue.created_by, issue.updated_by) == (owner, owner)
+    audits = session.execute(select(AuditLogModel)).scalars().all()
+    assert {a.action_name for a in audits} == {"Insert", "Update"}
+    assert all(a.modified_by is None for a in audits)
 
 
 @pytest.fixture

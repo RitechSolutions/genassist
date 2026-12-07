@@ -7,19 +7,22 @@ from uuid import uuid4
 
 import pytest
 
-from app.auth.utils import get_current_user_id, run_as_user, socket_user_id
+from app.auth.utils import (
+    get_acting_user_id,
+    get_current_user_id,
+    run_as_user,
+    socket_user_id,
+)
 
 
 class TestRunAsUser:
     def test_sets_the_user_and_restores_the_previous_one(self):
         outer, inner = uuid4(), uuid4()
-        token = socket_user_id.set(outer)
-        try:
+        with run_as_user(outer):
             with run_as_user(inner):
                 assert get_current_user_id() == inner
             assert get_current_user_id() == outer
-        finally:
-            socket_user_id.reset(token)
+        assert get_current_user_id() is None
 
     def test_restores_the_previous_user_on_error(self):
         with pytest.raises(RuntimeError):
@@ -30,6 +33,22 @@ class TestRunAsUser:
     def test_none_means_no_user(self):
         with run_as_user(None):
             assert get_current_user_id() is None
+
+    def test_never_replaces_a_real_user(self):
+        # Inside a request or socket call the acting user always wins.
+        caller, owner = uuid4(), uuid4()
+        token = socket_user_id.set(caller)
+        try:
+            with run_as_user(owner):
+                assert get_current_user_id() == caller
+                assert get_acting_user_id() == caller
+        finally:
+            socket_user_id.reset(token)
+
+    def test_a_background_user_is_not_an_acting_user(self):
+        # Audit rows use the acting user, so a job's changes stay unattributed.
+        with run_as_user(uuid4()):
+            assert get_acting_user_id() is None
 
 
 def _session_factory(session):
@@ -149,41 +168,69 @@ class TestPipelineRunUser:
         assert get_current_user_id() is None
 
 
+def _user_lookup(found: bool):
+    result = MagicMock()
+    result.scalar_one_or_none.return_value = uuid4() if found else None
+    return result
+
+
+async def _run_scheduler(config, user_found: bool):
+    """Run the scheduler for one due config; return the user each run was created as."""
+    from app.tasks import ml_model_pipeline_tasks as module
+
+    configs_result = MagicMock()
+    configs_result.scalars.return_value.all.return_value = [config]
+    last_run_result = MagicMock()
+    last_run_result.scalar_one_or_none.return_value = None
+    session = AsyncMock()
+    lookups = [_user_lookup(user_found)] if (config.updated_by or config.created_by) else []
+    session.execute = AsyncMock(side_effect=[configs_result, last_run_result, *lookups])
+    manager = MagicMock()
+    manager.get_tenant_session_factory.return_value = _session_factory(session)
+
+    created_as = []
+
+    async def create(_run_data):
+        created_as.append(get_current_user_id())
+        return SimpleNamespace(id=uuid4())
+
+    run_repository = MagicMock()
+    run_repository.create = create
+
+    with patch.object(module, "get_tenant_context", return_value="tenant-a"), \
+            patch.object(module, "multi_tenant_manager", manager), \
+            patch.object(module, "MLModelPipelineRunRepository", return_value=run_repository), \
+            patch("app.repositories.ml_model_pipeline.MLModelPipelineConfigRepository"), \
+            patch.object(module.execute_pipeline_run_task, "delay") as delay:
+        await module.check_and_execute_scheduled_pipelines_async()
+
+    delay.assert_called_once()
+    assert get_current_user_id() is None
+    return created_as
+
+
+def _config(created_by, updated_by=None):
+    return SimpleNamespace(
+        id=uuid4(), model_id=uuid4(), workflow_id=uuid4(),
+        cron_schedule="* * * * *", created_by=created_by, updated_by=updated_by,
+    )
+
+
 class TestScheduledRunUser:
     @pytest.mark.asyncio
     async def test_a_scheduled_run_is_created_as_the_pipelines_owner(self):
-        from app.tasks import ml_model_pipeline_tasks as module
-
         owner = uuid4()
-        config = SimpleNamespace(
-            id=uuid4(), model_id=uuid4(), workflow_id=uuid4(),
-            cron_schedule="* * * * *", created_by=owner,
-        )
-        configs_result = MagicMock()
-        configs_result.scalars.return_value.all.return_value = [config]
-        last_run_result = MagicMock()
-        last_run_result.scalar_one_or_none.return_value = None
-        session = AsyncMock()
-        session.execute = AsyncMock(side_effect=[configs_result, last_run_result])
-        manager = MagicMock()
-        manager.get_tenant_session_factory.return_value = _session_factory(session)
+        assert await _run_scheduler(_config(owner), user_found=True) == [owner]
 
-        created_as = []
+    @pytest.mark.asyncio
+    async def test_the_last_editor_of_the_schedule_is_credited(self):
+        owner, editor = uuid4(), uuid4()
+        assert await _run_scheduler(_config(owner, editor), user_found=True) == [editor]
 
-        async def create(_run_data):
-            created_as.append(get_current_user_id())
-            return SimpleNamespace(id=uuid4())
+    @pytest.mark.asyncio
+    async def test_an_inactive_or_removed_user_is_not_credited(self):
+        assert await _run_scheduler(_config(uuid4()), user_found=False) == [None]
 
-        run_repository = MagicMock()
-        run_repository.create = create
-
-        with patch.object(module, "get_tenant_context", return_value="tenant-a"), \
-                patch.object(module, "multi_tenant_manager", manager), \
-                patch.object(module, "MLModelPipelineRunRepository", return_value=run_repository), \
-                patch("app.repositories.ml_model_pipeline.MLModelPipelineConfigRepository"), \
-                patch.object(module.execute_pipeline_run_task, "delay") as delay:
-            await module.check_and_execute_scheduled_pipelines_async()
-
-        assert created_as == [owner]
-        delay.assert_called_once()
-        assert get_current_user_id() is None
+    @pytest.mark.asyncio
+    async def test_a_config_without_a_user_runs_as_nobody(self):
+        assert await _run_scheduler(_config(None), user_found=False) == [None]

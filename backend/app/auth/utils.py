@@ -20,6 +20,9 @@ oauth2 = OAuth2PasswordBearer(tokenUrl="/api/auth/token",
                                      auto_error=False)
 
 socket_user_id: ContextVar[Optional[UUID]] = ContextVar("socket_user_id", default=None)
+# The user a background job works for (see run_as_user). Kept apart from
+# socket_user_id so it never stands in for a real request or socket user.
+background_user_id: ContextVar[Optional[UUID]] = ContextVar("background_user_id", default=None)
 
 
 pwd_context = CryptContext(schemes=["bcrypt"], deprecated="auto")
@@ -46,26 +49,34 @@ def generate_api_key(length: int = 40) -> str:
 def hash_api_key(raw_key: str) -> str:
     return hashlib.sha256(raw_key.encode()).hexdigest()
 
-def get_current_user_id() -> UUID:
+def get_acting_user_id() -> Optional[UUID]:
+    """The user making this request or socket call; None in background jobs."""
     return socket_user_id.get() or (context.get("user_id") if context.exists() else None)
+
+def get_current_user_id() -> Optional[UUID]:
+    """The user rows are credited to: the acting user, or else the user a
+    background job runs for (run_as_user)."""
+    return get_acting_user_id() or background_user_id.get()
 
 @contextmanager
 def run_as_user(user_id: Optional[UUID]):
-    """Make get_current_user_id() return `user_id` inside the block.
+    """Credit rows written inside the block to `user_id` when nobody is acting.
 
     Background jobs have no request user, so rows they create or change would
     get no created_by / updated_by. Wrap the job's work in this with the user
-    it runs for (for example the owner of what it works on). The previous user
-    comes back when the block ends, also on error. Inside an HTTP request,
-    None falls back to the request's user (see get_current_user_id). Code
-    that reads the request context directly, such as group scoping, does not
-    see this user.
+    it runs for (for example the owner of what it works on). The previous
+    value comes back when the block ends, also on error.
+
+    It never replaces a real user: inside a request or socket call,
+    get_current_user_id() still returns that user. Audit log rows record only
+    the acting user (get_acting_user_id), so a job's changes stay marked as
+    not made by a person.
     """
-    token = socket_user_id.set(user_id)
+    token = background_user_id.set(user_id)
     try:
         yield
     finally:
-        socket_user_id.reset(token)
+        background_user_id.reset(token)
 
 
 def get_current_operator_id() -> UUID:

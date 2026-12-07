@@ -9,8 +9,10 @@ from sqlalchemy.orm import Mapped, mapped_column
 
 
 class AuditMixin:
-    # Both are filled by the before_flush listener in db/models/audit_log.py
-    # from the user the request or background job runs as.
+    # Both are filled from get_current_user_id() (the request user, or the
+    # user a background job runs as) by the before_flush listener in
+    # db/models/audit_log.py. updated_by is also set by the before_update hook
+    # in db/utils/event_hooks_config.py and by some repositories directly.
     created_by = Column(UUID(as_uuid=True), nullable=True, default=None)
     updated_by = Column(UUID(as_uuid=True), nullable=True, default=None)
 
