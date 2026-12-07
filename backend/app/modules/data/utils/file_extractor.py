@@ -11,6 +11,7 @@ from typing import Optional
 from fastapi import UploadFile
 from app.core.exceptions.error_messages import ErrorKey
 from app.core.exceptions.exception_classes import AppException
+from app.modules.data.load_result import FileTooLargeToReadError
 import re
 
 
@@ -40,6 +41,13 @@ class ExtractorOptions:
     # how much to sample for dialect sniffing
     csv_sniff_limit_bytes: int = 4096
 
+    # largest unpacked size of a PowerPoint file that is read; bigger ones could fill the server's memory
+    pptx_max_unpacked_bytes: int = 500 * 1024 * 1024
+    # XML is parsed into memory at about 15 times its size, so its parts get a much smaller cap
+    pptx_max_xml_unpacked_bytes: int = 20 * 1024 * 1024
+    # real decks have a few hundred parts; the count is checked before any part is opened
+    pptx_max_parts: int = 10_000
+
     # html
     # when not using Markdown, keep "text (URL)" for anchors
     html_preserve_links: bool = True
@@ -63,10 +71,11 @@ class FileTextExtractor:
         - Plain text: .txt, .md, .log (UTF-8 with latin-1 fallback)
         - Delimited: .csv, .tsv, .tab (dialect sniff; normalized to tab-separated text)
         - Excel: .xlsx (openpyxl), .xls (xlrd<2.0)
+        - PowerPoint: .pptx (python-pptx: slide text, tables and speaker notes)
         - HTML: .html, .htm (BeautifulSoup/readability → plain text; optional Markdown if enabled)
         - YAML: .yaml, .yml (PyYAML safe_load → formatted text; fallback to plaintext)
         - JSON: .json (json.loads → formatted text; fallback to plaintext)
-        - Other/unknown: optional generic fallback (plaintext attempt)
+        - Other/unknown: optional generic fallback (plaintext attempt; binary files give no text)
 
         Behavior
         --------
@@ -81,13 +90,24 @@ class FileTextExtractor:
     """
 
     # (moved .csv out to delimited handler)
-    TEXT_SUFFIXES = {".txt", ".md", ".log"}
+    TEXT_SUFFIXES = {".txt", ".md", ".log", ".jsonl"}
     DELIMITED_SUFFIXES = {".csv", ".tsv", ".tab"}
     # (extend later for .xlsb via pyxlsb if needed)
     EXCEL_SUFFIXES = {".xlsx", ".xls"}
+    PPTX_SUFFIXES = {".pptx"}
     HTML_SUFFIXES = {".html", ".htm"}
     YAML_SUFFIXES = {".yaml", ".yml"}
     JSON_SUFFIXES = {".json"}
+    WORD_AND_PDF_SUFFIXES = {".pdf", ".docx", ".doc"}
+    KNOWN_SUFFIXES = (
+        WORD_AND_PDF_SUFFIXES | TEXT_SUFFIXES | DELIMITED_SUFFIXES | EXCEL_SUFFIXES
+        | PPTX_SUFFIXES | HTML_SUFFIXES | YAML_SUFFIXES | JSON_SUFFIXES
+    )
+    # Share of control bytes above which a file of an unknown type counts as binary
+    BINARY_CONTROL_BYTE_SHARE = 0.1
+    # How much of each PowerPoint part is looked at, and what may come before its first "<" if it is XML
+    XML_SNIFF_BYTES = 4096
+    BYTES_BEFORE_XML = b" \t\r\n\x00\xef\xbb\xbf\xfe\xff"
 
 
     def __init__(self, options: Optional[ExtractorOptions] = None):
@@ -120,6 +140,8 @@ class FileTextExtractor:
             if not self._looks_like_pdf(content[:8]):
                 logger.warning(
                         f"[extractor] Not a real PDF for {filename} (head={content[:8]!r}); decoding as text.")
+                if self._looks_binary(content[:8192]):
+                    return ""
                 return content.decode("utf-8", errors="replace")
 
         tmp_path: Optional[str] = None
@@ -154,6 +176,8 @@ class FileTextExtractor:
             return self._extract_doc(path)
         if sfx in self.EXCEL_SUFFIXES:
             return self._extract_excel(path)
+        if sfx in self.PPTX_SUFFIXES:
+            return self._extract_pptx(path)
         if sfx in self.DELIMITED_SUFFIXES:
             return self._extract_delimited(path)
         if sfx in self.HTML_SUFFIXES:
@@ -383,6 +407,141 @@ class FileTextExtractor:
         return ""
 
 
+    def _extract_pptx(self, path: Path) -> str:
+        """PowerPoint → the text of each slide (text boxes, tables, grouped shapes) and its speaker notes."""
+        presentation = self._open_presentation(path)
+        if presentation is None:
+            return ""
+        logger.info("[extractor] used=python-pptx")
+        return "\n\n".join(text for text in self._slide_texts(presentation, path) if text)
+
+
+    def _open_presentation(self, path: Path):
+        """The opened deck, or None when it cannot be opened; raises FileTooLargeToReadError above the size caps."""
+        try:
+            is_too_large = self._unpacks_too_large(path)
+            if not is_too_large:
+                from pptx import Presentation
+
+                return Presentation(str(path))
+        except Exception as e:
+            logger.warning(f"[extractor] Unable to open PowerPoint file {path}: {e}")
+            return None
+        logger.warning(f"[extractor] PowerPoint file {path} unpacks beyond the size caps; not read")
+        raise FileTooLargeToReadError()
+
+
+    def _unpacks_too_large(self, path: Path) -> bool:
+        """True when the parts listed in the file exceed a cap; reading is bounded by those listed sizes."""
+        import zipfile
+
+        with zipfile.ZipFile(path) as archive:
+            parts = archive.infolist()
+            has_too_many_parts = len(parts) > self.options.pptx_max_parts
+            is_over_total_cap = sum(part.file_size for part in parts) > self.options.pptx_max_unpacked_bytes
+            if has_too_many_parts or is_over_total_cap:
+                return True
+            return self._xml_over_cap(archive, parts)
+
+
+    def _xml_over_cap(self, archive, parts) -> bool:
+        """True once the parts that start like XML pass the XML cap; stops looking at that point."""
+        xml_bytes = 0
+        for part in parts:
+            has_content = part.file_size > 0
+            if has_content and self._starts_like_xml(archive, part):
+                xml_bytes += part.file_size
+                if xml_bytes > self.options.pptx_max_xml_unpacked_bytes:
+                    return True
+        return False
+
+
+    @classmethod
+    def _starts_like_xml(cls, archive, part) -> bool:
+        """True when a part could be parsed as XML, judged by its first bytes, never by its name or declared type."""
+        with archive.open(part) as handle:
+            sample = handle.read(cls.XML_SNIFF_BYTES)
+        content_start = sample.lstrip(cls.BYTES_BEFORE_XML)
+        return not content_start or content_start.startswith(b"<")
+
+
+    def _slide_texts(self, presentation, path: Path) -> list[str]:
+        """The text of each slide; a slide the library cannot read is skipped, so the rest of the deck is kept."""
+        texts = []
+        try:
+            for number, slide in enumerate(presentation.slides, start=1):
+                texts.append(self._slide_text(number, slide))
+        except Exception as e:
+            logger.warning(f"[extractor] Stopped reading PowerPoint file {path} early: {e}")
+        return texts
+
+
+    def _slide_text(self, number: int, slide) -> str:
+        notes = self._notes_text(number, slide)
+        lines = self._slide_shape_texts(number, slide)
+        if notes:
+            lines.append(f"Notes: {notes}")
+        if not lines:
+            return ""
+        return "\n".join([f"## Slide {number}", *lines])
+
+
+    def _slide_shape_texts(self, number: int, slide) -> list[str]:
+        """The text of the slide's shapes, keeping what was read before a shape the library cannot build."""
+        texts = []
+        try:
+            for shape in slide.shapes:
+                texts.extend(self._shape_texts(shape))
+        except Exception as e:
+            logger.info(f"[extractor] stopped reading the shapes of PowerPoint slide {number}: {e}")
+        return texts
+
+
+    def _notes_text(self, number: int, slide) -> str:
+        try:
+            notes_frame = slide.notes_slide.notes_text_frame if slide.has_notes_slide else None
+            return self._pptx_text(notes_frame.text) if notes_frame is not None else ""
+        except Exception as e:
+            logger.info(f"[extractor] skipped the notes of PowerPoint slide {number}: {e}")
+            return ""
+
+
+    def _shape_texts(self, shape) -> list[str]:
+        """The text of one shape; a shape the library cannot read is skipped, so the rest of the deck is kept."""
+        try:
+            return self._readable_shape_texts(shape)
+        except Exception as e:
+            logger.info(f"[extractor] skipped a PowerPoint shape that could not be read: {e}")
+            return []
+
+
+    def _readable_shape_texts(self, shape) -> list[str]:
+        from pptx.shapes.group import GroupShape
+
+        if isinstance(shape, GroupShape):
+            return [text for inner in shape.shapes for text in self._shape_texts(inner)]
+        if shape.has_text_frame:
+            text = self._pptx_text(shape.text_frame.text)
+            return [text] if text else []
+        if getattr(shape, "has_table", False):
+            return [self._table_text(shape.table)]
+        return []
+
+
+    def _table_text(self, table) -> str:
+        rows = [
+            self.options.output_cell_sep.join(self._pptx_text(cell.text) for cell in row.cells)
+            for row in table.rows
+        ]
+        return self.options.output_row_sep.join(rows)
+
+
+    @staticmethod
+    def _pptx_text(text: str) -> str:
+        # PowerPoint stores a line break inside a paragraph as a vertical tab
+        return text.replace("\v", "\n").strip()
+
+
     def _extract_html(self, path: Path) -> str:
         """
         HTML/HTM → clean text (or Markdown if enabled and available).
@@ -538,6 +697,15 @@ class FileTextExtractor:
 
         logger.info("[extractor] used=generic_fallback(plaintext)")
         try:
+            with path.open("rb") as handle:
+                sample = handle.read(8192)
+        except OSError as e:
+            logger.info(f"[extractor] generic fallback failed: {e}")
+            return ""
+        if self._looks_binary(sample):
+            logger.info(f"[extractor] {path.suffix or 'file without extension'} looks binary; no text read")
+            return ""
+        try:
             # Try reading as UTF-8
             return path.read_text(encoding="utf-8", errors="replace")
         except Exception:
@@ -554,6 +722,15 @@ class FileTextExtractor:
     @staticmethod
     def _looks_like_pdf(head8: bytes) -> bool:
         return head8.startswith(b"%PDF-")
+
+
+    @classmethod
+    def _looks_binary(cls, sample: bytes) -> bool:
+        """True for content that is not text: a zero byte, or many control bytes other than whitespace."""
+        if b"\x00" in sample:
+            return True
+        control_bytes = sum(1 for byte in sample if byte < 32 and byte not in b"\t\n\r\f\b")
+        return bool(sample) and control_bytes / len(sample) > cls.BINARY_CONTROL_BYTE_SHARE
 
 
     @staticmethod
@@ -587,6 +764,16 @@ class FileTextExtractor:
         if isinstance(v, (datetime, date)):
             return v.isoformat()
         return str(v)
+
+
+def reads_extension(extension: str) -> bool:
+    """Whether files with this extension (e.g. ".pptx") have a reader of their own."""
+    return extension.lower() in FileTextExtractor.KNOWN_SUFFIXES
+
+
+def reads_file_type(filename: str) -> bool:
+    """Whether files with this name's extension have a reader of their own."""
+    return reads_extension(Path(filename).suffix)
 
 
 class FileExtractor:

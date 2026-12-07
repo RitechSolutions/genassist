@@ -17,9 +17,10 @@ from typing import Any, Dict, List, Optional
 from app.core.config.settings import file_storage_settings
 from app.db.models import StorageProvider
 from app.modules.data.utils import FileTextExtractor
+from app.modules.data.utils.file_extractor import reads_extension
 from app.schemas.agent_knowledge import KBBase, KBRead
 
-from .load_result import has_text
+from .load_result import FileTooLargeToReadError, has_text
 from .providers import KnowledgeSearchError, SearchResult
 from .providers.models import StoredDocument
 from .service import AgentRAGService, search_failure_reason
@@ -36,6 +37,7 @@ LOAD_FAILED_ERROR = "the documents could not be loaded"
 FILE_NOT_STORED_ERROR = "the file has no stored path or link"
 FILE_UNREADABLE_ERROR = "the file could not be read"
 NO_TEXT_ERROR = "no readable text"
+UNSUPPORTED_FILE_TYPE_ERROR = "file type not supported"
 
 
 EMBEDDING_STORAGE_FIELDS = ("type", "model_name", "model_id", "max_length", "normalize_embeddings")
@@ -502,17 +504,34 @@ class AgentRAGServiceManager:
         if not location:
             logger.warning(f"File item {position} missing file_path or url: {file_item}")
             return _not_indexed(document_id, FILE_NOT_STORED_ERROR, name)
+        suffix = self._reading_suffix(location, is_web_link, name)
         try:
-            content = await self._file_text(location, is_web_link, extractor)
+            content = await self._file_text(location, is_web_link, extractor, suffix)
+        except FileTooLargeToReadError as e:
+            logger.warning(f"File {location} not read: {e}")
+            return _not_indexed(document_id, str(e), name)
         except Exception as e:
             logger.error(f"Error extracting file {location}: {e}")
             return _not_indexed(document_id, FILE_UNREADABLE_ERROR, name)
+        is_unsupported_type = not has_text(content) and not reads_extension(suffix)
+        if is_unsupported_type:
+            return _not_indexed(document_id, UNSUPPORTED_FILE_TYPE_ERROR, name)
         return {"id": document_id, "name": name, "content": content}
 
-    async def _file_text(self, location: str, is_web_link: bool, extractor: FileTextExtractor) -> str:
+    def _reading_suffix(self, location: str, is_web_link: bool, name: Optional[str]) -> str:
+        """The extension the reader goes by: the stored path's; for a link, the uploaded name's when it has a reader."""
+        if not is_web_link:
+            return os.path.splitext(location)[1]
+        name_suffix = os.path.splitext(name or "")[1]
+        if reads_extension(name_suffix):
+            return name_suffix
+        # A stored file's link has no extension, so the uploaded name's is the last resort
+        return self._url_to_suffix(location) or name_suffix
+
+    async def _file_text(self, location: str, is_web_link: bool, extractor: FileTextExtractor, suffix: str) -> str:
         """The text of a stored file; a linked file is downloaded first."""
         if is_web_link:
-            return await self._download_url_to_temp_file(location, extractor, delete_file=True)
+            return await self._download_url_to_temp_file(location, extractor, delete_file=True, suffix=suffix)
         return extractor.extract(path=location)
 
     async def _store_document(
@@ -574,26 +593,27 @@ class AgentRAGServiceManager:
 
     def _url_to_suffix(self, url: str) -> str:
         """Return a file suffix from URL path (e.g. .html, .pdf) for temp file extraction."""
-        path = urllib.parse.urlparse(url).path
-        if "." in path:
-            return path[path.rindex(".") :]
-        return ""
+        last_segment = urllib.parse.urlparse(url).path.rsplit("/", 1)[-1]
+        return os.path.splitext(last_segment)[1]
 
     async def _download_url_to_temp_file(
         self,
         url: str,
         extractor: FileTextExtractor,
-        delete_file: bool = False
+        delete_file: bool = False,
+        suffix: Optional[str] = None,
     ) -> str:
         """Download a URL to a temporary file, extract its content, and optionally delete it."""
 
         tmp_path: str | None = None
+        if suffix is None:
+            suffix = self._url_to_suffix(url)
         try:
             # Always create a non-deleting temp file so downstream extractors
             # can safely reopen it on all platforms.
             with tempfile.NamedTemporaryFile(
                 delete=False,
-                suffix=self._url_to_suffix(url),
+                suffix=suffix,
             ) as tmp:
                 urllib.request.urlretrieve(url, tmp.name)
                 tmp_path = tmp.name

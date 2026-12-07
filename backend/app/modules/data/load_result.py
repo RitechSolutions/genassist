@@ -15,6 +15,16 @@ class DocumentNotLoadedError(Exception):
     """No store of the knowledge base took the document."""
 
 
+FILE_TOO_LARGE_TO_READ = "file too large to read"
+
+
+class FileTooLargeToReadError(DocumentNotLoadedError):
+    """The file unpacks beyond what can safely be read into memory, so its text was not read."""
+
+    def __init__(self, message: str = FILE_TOO_LARGE_TO_READ):
+        super().__init__(message)
+
+
 class KnowledgeBaseUnavailableError(Exception):
     """The stores of the knowledge base could not be reached."""
 
