@@ -1,4 +1,4 @@
-"""Migration 00135: the versions table, the Active pointer and the v1 backfill.
+"""Migration 00137: the versions table, the Active pointer and the v1 backfill.
 
 Runs the migration's own upgrade(), downgrade() and backfill against a throwaway
 Postgres database holding only the tables the migration reads. Skips when no
@@ -19,10 +19,10 @@ from sqlalchemy.engine import make_url
 from app.core.config.settings import settings
 
 _BACKEND = Path(__file__).resolve().parents[2]
-_MIGRATION_PATH = _BACKEND / "alembic" / "versions" / "00135_add_ml_model_versions.py"
+_MIGRATION_PATH = _BACKEND / "alembic" / "versions" / "00137_add_ml_model_versions.py"
 _DRY_RUN_PATH = _BACKEND / "scripts" / "ml_model_versions_dry_run.py"
 
-# Only what 00135 reads, in the shape the earlier migrations leave it.
+# Only what 00137 reads, in the shape the earlier migrations leave it.
 _SCHEMA = """
 CREATE TYPE model_type_enum AS ENUM ('LINEAR_REGRESSION', 'RANDOM_FOREST', 'XGBOOST');
 CREATE TABLE files (id uuid PRIMARY KEY, is_deleted integer NOT NULL DEFAULT 0);
@@ -60,7 +60,7 @@ def _load(path: Path, name: str):
 @pytest.fixture(scope="module")
 def engine():
     server = make_url(settings.DATABASE_URL_SYNC)
-    name = f"test_00135_{uuid.uuid4().hex[:12]}"
+    name = f"test_00137_{uuid.uuid4().hex[:12]}"
     admin = sa.create_engine(server.set(database="postgres"), isolation_level="AUTOCOMMIT")
     try:
         with admin.connect() as conn:
@@ -80,7 +80,7 @@ def engine():
 
 @pytest.fixture
 def db(engine):
-    """A fresh schema per test, at the revision before 00135."""
+    """A fresh schema per test, at the revision before 00137."""
     with engine.begin() as conn:
         conn.execute(sa.text("DROP SCHEMA public CASCADE; CREATE SCHEMA public"))
         conn.execute(sa.text(_SCHEMA))
@@ -89,7 +89,7 @@ def db(engine):
 
 @pytest.fixture
 def migration(monkeypatch):
-    module = _load(_MIGRATION_PATH, "migration_00135")
+    module = _load(_MIGRATION_PATH, "migration_00137")
 
     def run(engine, step: str):
         with engine.begin() as conn:
@@ -320,7 +320,7 @@ class TestDryRun:
 
 
 class TestActiveVersionKey:
-    def test_added_not_valid_then_validated_by_00136(self, db, migration, monkeypatch):
+    def test_added_not_valid_then_validated_by_00138(self, db, migration, monkeypatch):
         _seed(db)
         migration.run(db, "upgrade")
         validated = (
@@ -329,7 +329,7 @@ class TestActiveVersionKey:
         with db.connect() as conn:
             assert conn.execute(sa.text(validated)).scalar_one() is False
 
-        follow_up = _load(_MIGRATION_PATH.with_name("00136_validate_ml_model_active_version_key.py"), "migration_00136")
+        follow_up = _load(_MIGRATION_PATH.with_name("00138_validate_ml_model_active_version_key.py"), "migration_00138")
         with db.begin() as conn:
             monkeypatch.setattr(follow_up, "op", Operations(MigrationContext.configure(conn)))
             follow_up.upgrade()

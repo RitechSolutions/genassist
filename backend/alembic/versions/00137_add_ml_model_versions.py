@@ -13,7 +13,7 @@ nothing. scripts/ml_model_versions_dry_run.py reports the same counts without
 writing anything.
 
 Revision ID: 7d2b9e4c1a58
-Revises: f1376a542c32
+Revises: 2434847a42e8
 Create Date: 2026-11-27 19:00:00.000000
 """
 
@@ -26,7 +26,7 @@ from alembic import op
 
 # revision identifiers, used by Alembic.
 revision: str = "7d2b9e4c1a58"
-down_revision: Union[str, None] = "f1376a542c32"
+down_revision: Union[str, None] = "2434847a42e8"
 branch_labels: Union[str, Sequence[str], None] = None
 depends_on: Union[str, Sequence[str], None] = None
 
@@ -162,7 +162,7 @@ def upgrade() -> None:
     op.create_index("ix_ml_model_versions_pipeline_run_id", "ml_model_versions", ["pipeline_run_id"])
     op.add_column("ml_models", sa.Column("active_version_id", sa.UUID(), nullable=True))
     # NOT VALID, so ml_models isn't scanned while writes to it are blocked. New rows
-    # and the backfill below are still checked; 00136 validates the rest.
+    # and the backfill below are still checked; 00138 validates the rest.
     op.execute(
         "ALTER TABLE ml_models ADD CONSTRAINT ml_models_active_version_id_fkey"
         " FOREIGN KEY (active_version_id) REFERENCES ml_model_versions (id)"

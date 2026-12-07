@@ -1,6 +1,6 @@
 """validate the ML model Active version foreign key
 
-00135 added ml_models_active_version_id_fkey NOT VALID, so it never scanned
+00137 added ml_models_active_version_id_fkey NOT VALID, so it never scanned
 ml_models while holding its locks. VALIDATE CONSTRAINT scans the table under
 SHARE UPDATE EXCLUSIVE (and ROW SHARE on ml_model_versions), which does not
 block reads or writes, in its own migration transaction.
@@ -26,5 +26,5 @@ def upgrade() -> None:
 
 
 def downgrade() -> None:
-    # Nothing to undo: a validated key is the same key. 00135's downgrade drops it.
+    # Nothing to undo: a validated key is the same key. 00137's downgrade drops it.
     pass

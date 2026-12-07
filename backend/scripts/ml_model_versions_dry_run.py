@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Report what the ML model versions migration (00135) will do, without writing anything.
+"""Report what the ML model versions migration (00137) will do, without writing anything.
 
 For the master database and each active tenant database, it counts the live models,
 the ones that already have a version, the ones that will get an Active v1, and the
@@ -22,11 +22,11 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 import sqlalchemy as sa  # noqa: E402
 
-_MIGRATION = Path(__file__).resolve().parents[1] / "alembic" / "versions" / "00135_add_ml_model_versions.py"
+_MIGRATION = Path(__file__).resolve().parents[1] / "alembic" / "versions" / "00137_add_ml_model_versions.py"
 
 
 def _load_migration():
-    spec = importlib.util.spec_from_file_location("migration_00135", _MIGRATION)
+    spec = importlib.util.spec_from_file_location("migration_00137", _MIGRATION)
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
     return module
