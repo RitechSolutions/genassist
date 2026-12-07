@@ -537,3 +537,35 @@ class TestDelete:
             await service.delete(model.id)
             await session.commit()
         assert not os.path.exists(folder)
+
+    @pytest.mark.asyncio
+    async def test_a_delete_that_rolls_back_keeps_the_version_copies(self, sessions, no_file_reads):
+        (no_file_reads["local"] / "synthetic.pkl").write_bytes(b"run")
+        async with sessions() as session:
+            service, _ = _services(session)
+            model = await service.create(_create(pkl_file_id=None, pkl_file=os.path.join(ML_MODELS_DIR, "synthetic.pkl")))
+            await session.commit()
+            folder = os.path.dirname(model.pkl_file)
+            await service.delete(model.id)
+            await session.rollback()
+        assert os.path.isdir(folder)
+
+
+class TestCopyFailure:
+    @pytest.mark.asyncio
+    async def test_a_failed_copy_still_saves_the_model_with_its_file_in_place(self, sessions, no_file_reads, monkeypatch):
+        (no_file_reads["local"] / "synthetic.pkl").write_bytes(b"run")
+        path = os.path.join(ML_MODELS_DIR, "synthetic.pkl")
+
+        def disk_full(*_):
+            raise OSError(28, "No space left on device")
+
+        monkeypatch.setattr(versions_module.shutil, "copyfile", disk_full)
+        async with sessions() as session:
+            service, versions = _services(session)
+            model = await service.create(_create(pkl_file_id=None, pkl_file=path))
+            await session.commit()
+            [version] = await versions.list_versions(model.id)
+
+        assert model.pkl_file == path
+        assert version.pkl_file == path

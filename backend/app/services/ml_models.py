@@ -29,7 +29,7 @@ from app.services.ml_model_versions import (
     MLModelVersionsService,
     VersionOrigin,
     VERSIONED_FIELDS,
-    remove_version_files,
+    remove_files_after_commit,
     versioned_values,
 )
 
@@ -600,19 +600,18 @@ class MLModelsService:
     async def _delete_version_files(self, ml_model: MLModel, versions: list) -> None:
         """Remove the files only the deleted model's earlier versions used: their local
         copies and any upload or local file no other live model or version points at."""
-        remove_version_files(ml_model.id)
         own_file_id = str(ml_model.pkl_file_id) if ml_model.pkl_file_id else None
         file_ids = {str(v.pkl_file_id) for v in versions if v.pkl_file_id} - {own_file_id}
         paths = {v.pkl_file for v in versions if v.pkl_file and not v.pkl_file_id} - {ml_model.pkl_file}
+        unused_paths = []
         for path in sorted(paths):
             if not is_in_ml_models_dir(path) or not os.path.isfile(path):
                 continue
             if await self.repository.is_file_referenced(None, [path]):
                 continue
-            try:
-                os.remove(path)
-            except OSError as e:
-                logger.error(f"Error deleting an earlier version's pkl file {path}: {e}")
+            unused_paths.append(path)
+        # Local files go only once the delete commits; a rollback keeps them.
+        remove_files_after_commit(self.repository.db, ml_model.id, tuple(unused_paths))
         if not file_ids:
             return
         from app.dependencies.injector import injector

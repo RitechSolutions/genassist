@@ -16,6 +16,8 @@ from typing import Any, List, Optional
 from uuid import UUID
 
 from injector import inject
+from sqlalchemy import event
+from sqlalchemy.orm import Session
 
 from app.core.exceptions.error_messages import ErrorKey
 from app.core.exceptions.exception_classes import AppException
@@ -81,14 +83,22 @@ def versioned_values(model: Any) -> dict:
 def _copy_local_file(model_id: UUID, pkl_file: str) -> Optional[str]:
     """Copy a local model file into the version files folder, so a later run that
     writes the same name can't replace this version's file. None when the file
-    can't be read in place (outside the ML models folder, or missing)."""
+    can't be read in place (outside the ML models folder, or missing) or can't be
+    copied (for example a full disk); the version then uses the file in place."""
     source = resolve_model_path(pkl_file)
     if not source or not os.path.isfile(source):
         return None
     folder = os.path.join(VERSION_FILES_DIR, str(model_id))
-    os.makedirs(folder, exist_ok=True)
     destination = os.path.join(folder, f"{uuid.uuid4().hex}.pkl")
-    shutil.copyfile(source, destination)
+    try:
+        os.makedirs(folder, exist_ok=True)
+        shutil.copyfile(source, destination)
+    except OSError as e:
+        # Like the checksum, the copy is a safeguard: the save goes on with the
+        # file where it is rather than failing.
+        logger.warning("Could not copy model file %s for a new version: %s", pkl_file, e)
+        _remove_quietly(destination)
+        return None
     return destination
 
 
@@ -107,6 +117,43 @@ def remove_version_files(model_id: UUID) -> None:
     folder = os.path.join(VERSION_FILES_DIR, str(model_id))
     if os.path.isdir(folder):
         shutil.rmtree(folder, ignore_errors=True)
+
+
+_PENDING_FILE_REMOVALS = "ml_model_version_file_removals"
+
+
+def remove_files_after_commit(session: Any, model_id: Optional[UUID] = None, paths: tuple = ()) -> None:
+    """Queue file removals until `session` commits: the version copies of
+    `model_id` and the local `paths`. A rollback drops the queue, so a delete
+    that doesn't commit leaves every version's file in place."""
+    info = getattr(session, "sync_session", session).info
+    pending = info.setdefault(_PENDING_FILE_REMOVALS, [])
+    if model_id is not None:
+        pending.append(("versions", model_id))
+    pending.extend(("file", path) for path in paths)
+
+
+@event.listens_for(Session, "after_commit")
+def _remove_committed_files(session: Session) -> None:
+    if session.in_nested_transaction():
+        return
+    for kind, target in session.info.pop(_PENDING_FILE_REMOVALS, ()):
+        if kind == "versions":
+            remove_version_files(target)
+            continue
+        try:
+            os.remove(target)
+        except FileNotFoundError:
+            pass
+        except OSError as e:
+            logger.error("Error deleting an earlier version's pkl file %s: %s", target, e)
+
+
+@event.listens_for(Session, "after_rollback")
+def _drop_rolled_back_removals(session: Session) -> None:
+    if session.in_nested_transaction():
+        return
+    session.info.pop(_PENDING_FILE_REMOVALS, None)
 
 
 def _remove_quietly(path: Optional[str]) -> None:
