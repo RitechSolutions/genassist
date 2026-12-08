@@ -34,7 +34,7 @@ from app.core.utils.enums.conversation_type_enum import ConversationType
 from app.core.utils.enums.gdpr_delete_mode_enum import GdprDeleteMode
 from app.core.utils.enums.message_feedback_enum import Feedback
 from app.core.utils.enums.transcript_message_type import TranscriptMessageType
-from app.core.utils.sensitive_data_utils import redact_sensitive_substrings
+from app.core.utils.sensitive_data_utils import redact_sensitive_substrings, redact_string_values
 from app.core.utils.file_manager_url_utils import (
     collect_gdpr_file_manager_ids_from_custom_attributes,
     collect_gdpr_file_manager_ids_from_messages,
@@ -50,6 +50,7 @@ from app.db.models.conversation import ConversationAnalysisModel, ConversationMo
 from app.db.models.message_model import TranscriptMessageModel
 from app.db.seed.seed_data_config import seed_test_data
 from app.db.utils.sql_alchemy_utils import null_unloaded_attributes
+from app.repositories.agent_response_log import AgentResponseLogRepository
 from app.repositories.conversations import ConversationRepository
 from app.repositories.conversations_read import ConversationReadRepository
 from app.repositories.audit_logs import AuditLogRepository
@@ -95,6 +96,7 @@ class ConversationService:
             conversation_read_receipt_repo: ConversationReadReceiptRepository,
             thread_rag: ThreadScopedRAG,
             file_manager_service: FileManagerService = Injected(FileManagerService),
+            agent_response_log_repo: AgentResponseLogRepository = Injected(AgentResponseLogRepository),
             gpt_kpi_analyzer_service: GptKpiAnalyzer = Depends(),
             conversation_analysis_service: ConversationAnalysisService = Depends(),
             llm_analyst_service: LlmAnalystService = Injected(LlmAnalystService), ):
@@ -110,6 +112,7 @@ class ConversationService:
         self.conversation_read_receipt_repo = conversation_read_receipt_repo
         self.thread_rag = thread_rag
         self.file_manager_service = file_manager_service
+        self.agent_response_log_repo = agent_response_log_repo
 
     async def _gdpr_purge_supporting_stores(
         self,
@@ -793,6 +796,7 @@ class ConversationService:
         )
         for note in notes:
             note.body = redact_sensitive_substrings(note.body)
+        await self._gdpr_redact_agent_response_logs(conversation_id)
 
         conversation.custom_attributes = scrubbed_attrs
         conversation.pii_redacted_at = datetime.now(timezone.utc)
@@ -811,6 +815,16 @@ class ConversationService:
             actor_user_id,
         )
         return {"conversation_id": str(conversation_id), "mode": mode.value}
+
+    async def _gdpr_redact_agent_response_logs(self, conversation_id: UUID) -> None:
+        raw_responses = await self.agent_response_log_repo.get_raw_responses_by_conversation(conversation_id)
+        for log_id, raw_response in raw_responses.items():
+            try:
+                redacted = json.dumps(redact_string_values(json.loads(raw_response)))
+            except json.JSONDecodeError:
+                redacted = redact_sensitive_substrings(raw_response)
+            await self.agent_response_log_repo.update_raw_response(log_id, redacted)
+        await self.audit_log_repo.delete_by_record_ids(list(raw_responses))
 
     @staticmethod
     def _scrub_pii_from_custom_attributes(custom_attributes: Optional[dict]) -> Optional[dict]:

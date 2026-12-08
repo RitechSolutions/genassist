@@ -3,6 +3,8 @@ from collections.abc import Mapping
 from functools import lru_cache
 from typing import Any
 
+from app.core.utils.uuid_utils import coerce_uuid
+
 _SENSITIVE_FIELD_RE = re.compile(
     r"(?:"
     r"password|passphrase|secret|token|api[_-]?key|access[_-]?key|private[_-]?key"
@@ -533,3 +535,12 @@ def mask_step_credentials(agent_response: Any) -> Any:
     }
     return {**agent_response, "row_agent_response": {**run, "state": {**state, "nodeExecutionStatus": masked_steps}}}
 
+
+def redact_string_values(value: Any) -> Any:
+    if isinstance(value, dict):
+        return {key: redact_string_values(item) for key, item in value.items()}
+    if isinstance(value, list):
+        return [redact_string_values(item) for item in value]
+    if isinstance(value, str) and coerce_uuid(value) is None:
+        return redact_sensitive_substrings(value)
+    return value

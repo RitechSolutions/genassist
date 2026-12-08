@@ -4,7 +4,7 @@ import json
 
 from injector import inject
 from sqlalchemy.ext.asyncio import AsyncSession
-from sqlalchemy import select
+from sqlalchemy import select, update
 
 from app.db.models.agent_response_log import AgentResponseLogModel
 from app.repositories.db_repository import DbRepository
@@ -110,3 +110,19 @@ class AgentResponseLogRepository(DbRepository[AgentResponseLogModel]):
                 continue
 
         return matched
+
+    async def get_raw_responses_by_conversation(self, conversation_id: UUID) -> Dict[UUID, str]:
+        stmt = select(AgentResponseLogModel.id, AgentResponseLogModel.raw_response).where(
+            AgentResponseLogModel.conversation_id == conversation_id
+        )
+        result = await self.db.execute(stmt)
+        return {row[0]: row[1] for row in result.all()}
+
+    async def update_raw_response(self, log_id: UUID, raw_response: str) -> None:
+        stmt = (
+            update(AgentResponseLogModel)
+            .where(AgentResponseLogModel.id == log_id)
+            .values(raw_response=raw_response)
+        )
+        await self.db.execute(stmt)
+        await self.db.flush()
