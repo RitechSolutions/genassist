@@ -19,6 +19,7 @@ from app.auth.dependencies_agent_security import (
 from app.auth.dependencies_conversations import (
     auth_for_conversation_update,
     permissions_for_conversation,
+    require_visible_conversation,
     socket_auth_conversation,
 )
 from app.auth.utils import get_current_auth_mode, get_current_user_id
@@ -404,6 +405,7 @@ async def get_topic_options(
     dependencies=[
         Depends(auth),
         Depends(permissions_for_conversation(P.Conversation.READ)),
+        Depends(require_visible_conversation),
     ],
 )
 async def get(
@@ -1277,6 +1279,7 @@ async def add_conversation_feedback(
     dependencies=[
         Depends(auth),
         Depends(permissions(P.Conversation.READ)),
+        Depends(require_visible_conversation),
     ],
 )
 async def get_agent_response_logs_by_conversation(
@@ -1310,6 +1313,7 @@ async def get_agent_response_logs_by_conversation(
     dependencies=[
         Depends(auth),
         Depends(permissions(P.Conversation.READ)),
+        Depends(require_visible_conversation),
     ],
 )
 async def get_guardrail_events_by_conversation(
@@ -1329,12 +1333,13 @@ async def get_guardrail_events_by_conversation(
 async def get_agent_response_log_by_message(
     message_id: UUID,
     agent_response_log_service: AgentResponseLogService = Injected(AgentResponseLogService),
+    conversations_service: ConversationService = Injected(ConversationService),
 ):
     """
     Return the stored agent response log associated with a given transcript (message) id.
     """
     log_entry = await agent_response_log_service.get_log_for_message(message_id)
-    if not log_entry:
+    if not log_entry or not await conversations_service.is_conversation_visible(log_entry.conversation_id):
         raise AppException(ErrorKey.MESSAGE_NOT_FOUND, status_code=404)
 
     # Return a JSON-serializable view (raw_response is stored as text/json string)

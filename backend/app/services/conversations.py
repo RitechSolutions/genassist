@@ -13,6 +13,7 @@ from fastapi_injector import Injected
 from injector import inject
 
 from app.auth.utils import (
+    get_current_auth_mode,
     get_current_operator_id,
     get_current_user_id,
     is_current_user_supervisor_or_admin,
@@ -294,6 +295,13 @@ class ConversationService:
         if not conversation:
             raise AppException(ErrorKey.CONVERSATION_NOT_FOUND, status_code=404)
         return conversation
+
+
+    async def is_conversation_visible(self, conversation_id: UUID) -> bool:
+        return await self.conversation_repo.conversation_exists(
+            conversation_id,
+            bypass_group_scope=get_current_auth_mode() == "api_key",
+        )
 
 
     async def get_conversations_by_customer_id(self, customer_id: UUID, raise_not_found: bool = True):
