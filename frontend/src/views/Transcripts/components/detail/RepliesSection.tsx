@@ -61,14 +61,12 @@ function ReplyTile({
   icon,
   title,
   time,
-  text,
   onClick,
   children,
 }: {
   icon: ReactNode;
   title: string;
   time: string;
-  text?: string;
   onClick: () => void;
   children: ReactNode;
 }) {
@@ -81,7 +79,6 @@ function ReplyTile({
             <span className="min-w-0 text-sm font-semibold leading-tight [overflow-wrap:anywhere]">{title}</span>
             <span className="text-xs tabular-nums text-muted-foreground">{time}</span>
           </span>
-          {text && <span className="mt-0.5 line-clamp-1 text-xs text-muted-foreground">{text}</span>}
           {children}
         </span>
       </button>
@@ -156,7 +153,7 @@ export function RepliesSection({ messages, summaries, status, onRetry, onSelect,
         {header}
         <NoticeTile icon={<MessagesSquare className="w-5 h-5 mt-1 shrink-0 text-muted-foreground" />} title="No reply details">
           <span className="text-xs text-muted-foreground">
-            Replies saved before this feature, or from phone calls, have no run record.
+            This conversation has no reply details to show.
           </span>
         </NoticeTile>
       </section>
@@ -209,7 +206,6 @@ export function RepliesSection({ messages, summaries, status, onRetry, onSelect,
                 icon={<MessageSquare className="w-5 h-5 mt-1 shrink-0 text-muted-foreground" />}
                 title={`Reply ${row.number}`}
                 time={time}
-                text={row.entry.text}
                 onClick={select}
               >
                 <span className="mt-2 block text-xs text-muted-foreground">No run record for this reply.</span>
@@ -230,7 +226,6 @@ export function RepliesSection({ messages, summaries, status, onRetry, onSelect,
               }
               title={`Reply ${row.number}`}
               time={time}
-              text={row.entry.text}
               onClick={select}
             >
               <span className="mt-2 flex flex-wrap items-center gap-1.5 text-xs tabular-nums">
