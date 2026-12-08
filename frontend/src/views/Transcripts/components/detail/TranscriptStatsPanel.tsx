@@ -70,6 +70,7 @@ export function TranscriptStatsPanel({ controller, className }: TranscriptStatsP
         wordCount={transcript.metrics.wordCount}
         sentiment={getEffectiveSentiment(transcript)}
         speakingRatio={transcript.metrics.speakingRatio}
+        isCall={isCall}
       />
 
       {leftPanelTab === 'stats' && (

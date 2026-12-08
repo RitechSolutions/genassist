@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useQuery } from '@tanstack/react-query';
 import {
   getAudioUrl,
   submitConversationFeedback,
@@ -17,6 +18,9 @@ import { FeatureFlags } from '@/config/featureFlags';
 
 export type TranscriptLeftPanelTab = 'stats' | 'feedback' | 'costs';
 export type TranscriptRightPanelTab = 'transcript' | 'ai';
+export type RepliesStatus = 'loading' | 'ready' | 'error';
+
+const NO_LOGS: AgentResponseLogSummary[] = [];
 
 function valueForKey(
   attrs: Record<string, unknown> | undefined,
@@ -115,14 +119,7 @@ export function useTranscriptDetail({ transcript, isActive, agentName }: UseTran
   const [debugLogOpen, setDebugLogOpen] = useState(false);
   const [debugMessageId, setDebugMessageId] = useState<string | null>(null);
   const [showCosts, setShowCosts] = useState(false);
-  const [costsByMessageId, setCostsByMessageId] = useState<Record<string, AgentResponseLogSummary>>({});
-  const [totalCost, setTotalCost] = useState<Record<string, number>>({
-    total: 0,
-    priced: 0,
-    input_tokens: 0,
-    output_tokens: 0,
-  });
-  const [costIncomplete, setCostIncomplete] = useState(false);
+  const [selectedReply, setSelectedReply] = useState<{ id: string; key: number } | null>(null);
   const [guardrailByMessageId, setGuardrailByMessageId] = useState<Record<string, GuardrailChip>>({});
 
   useEffect(() => {
@@ -225,35 +222,52 @@ export function useTranscriptDetail({ transcript, isActive, agentName }: UseTran
     }
   }, [isActive, feedbackCount, localTranscript?.feedback]);
 
-  // Fetch agent response logs (token/cost) for the visible conversation
-  useEffect(() => {
-    if (!isActive || !localTranscript?.id) return;
+  const conversationId = localTranscript?.id;
+  const repliesQuery = useQuery({
+    queryKey: ['conversation', conversationId, 'agent-response-logs'],
+    queryFn: () => fetchAgentResponseLogsByConversation(conversationId as string),
+    enabled: isActive && Boolean(conversationId),
+    staleTime: 30_000,
+    retry: false,
+  });
+  const replyLogs = repliesQuery.data ?? NO_LOGS;
+  const repliesStatus: RepliesStatus = repliesQuery.isSuccess
+    ? 'ready'
+    : repliesQuery.isError && !repliesQuery.isFetching
+      ? 'error'
+      : 'loading';
+  const { refetch: refetchReplies } = repliesQuery;
+  const retryReplies = useCallback(() => void refetchReplies(), [refetchReplies]);
 
+  const replySummaryByMessageId = useMemo(
+    () => Object.fromEntries(replyLogs.map((log) => [log.transcript_message_id, log])),
+    [replyLogs]
+  );
+
+  const { totalCost, costIncomplete } = useMemo(() => {
     const totals: Record<string, number> = {
       total: 0,
       priced: 0,
       input_tokens: 0,
       output_tokens: 0,
     };
-
-    fetchAgentResponseLogsByConversation(localTranscript.id).then((logs) => {
-      const map: Record<string, AgentResponseLogSummary> = {};
-      logs.forEach((log) => {
-        map[log.transcript_message_id] = log;
-
-        // Add cost to total cost
-        if (log.cost_usd != null) {
-          totals.total += log.cost_usd;
-          totals.priced += 1;
-        }
-        totals.input_tokens += log.input_tokens ?? 0;
-        totals.output_tokens += log.output_tokens ?? 0;
-      });
-
-      setCostsByMessageId(map);
-      setTotalCost(totals);
-      setCostIncomplete(logs.some((log) => log.cost_usd == null));
+    replyLogs.forEach((log) => {
+      if (log.cost_usd != null) {
+        totals.total += log.cost_usd;
+        totals.priced += 1;
+      }
+      totals.input_tokens += log.input_tokens ?? 0;
+      totals.output_tokens += log.output_tokens ?? 0;
     });
+    return { totalCost: totals, costIncomplete: replyLogs.some((log) => log.cost_usd == null) };
+  }, [replyLogs]);
+
+  useEffect(() => {
+    setSelectedReply(null);
+  }, [conversationId, isActive]);
+
+  useEffect(() => {
+    if (!isActive || !localTranscript?.id) return;
 
     fetchGuardrailEventsByConversation(localTranscript.id).then((events) =>
       setGuardrailByMessageId(guardrailChipsByMessage(events))
@@ -420,6 +434,11 @@ export function useTranscriptDetail({ transcript, isActive, agentName }: UseTran
     if (!open) setDebugMessageId(null);
   }, []);
 
+  const selectReply = useCallback((messageId: string) => {
+    setActiveTab('transcript');
+    setSelectedReply((prev) => ({ id: messageId, key: (prev?.key ?? 0) + 1 }));
+  }, []);
+
   return {
     transcript: localTranscript,
     setTranscript: setLocalTranscript,
@@ -443,7 +462,9 @@ export function useTranscriptDetail({ transcript, isActive, agentName }: UseTran
     chatContainerRef,
     showCosts,
     setShowCosts,
-    costsByMessageId,
+    replySummaryByMessageId,
+    repliesStatus,
+    retryReplies,
     totalCost,
     costIncomplete,
     guardrailByMessageId,
@@ -462,6 +483,8 @@ export function useTranscriptDetail({ transcript, isActive, agentName }: UseTran
     debugMessageId,
     openDebugMessage,
     closeDebugLog,
+    selectedReply,
+    selectReply,
   };
 }
 
