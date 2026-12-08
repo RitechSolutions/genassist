@@ -1,5 +1,6 @@
 """Unit tests for agent response log persistence"""
 
+import json
 from unittest.mock import AsyncMock, MagicMock
 from uuid import uuid4
 
@@ -227,3 +228,96 @@ class TestLogResponseForMessage:
 
         assert summary == {"response_time_ms": 2500}
         assert repo.calls[0]["raw_response"]["status"] == "success"
+
+
+MESSAGE_ID = uuid4()
+STORED = {
+    "transcript_message_id": MESSAGE_ID,
+    "input_tokens": 10,
+    "output_tokens": 5,
+    "total_tokens": 15,
+    "cost_usd": 0.001,
+    "status": None,
+    "response_time_ms": None,
+    "step_count": None,
+    "slowest_step": None,
+    "failed_steps": None,
+    "tool_calls": None,
+    "knowledge_articles": None,
+    "unsummarised_raw_response": None,
+}
+
+
+class FakeSummaryRepo:
+    def __init__(self, *rows):
+        self.rows = rows
+
+    async def get_reply_summary_rows(self, conversation_id):
+        return list(self.rows)
+
+
+async def _summaries(*rows):
+    service = AgentResponseLogService(repo=FakeSummaryRepo(*rows))
+    return [summary.model_dump() for summary in await service.get_reply_summaries(uuid4())]
+
+
+class TestGetReplySummaries:
+    @pytest.mark.asyncio
+    async def test_a_summarised_row_comes_back_as_stored(self):
+        row = {
+            **STORED,
+            "status": "failed",
+            "response_time_ms": 2500,
+            "step_count": 3,
+            "slowest_step": {"name": "Order agent", "ms": 2100},
+            "failed_steps": ["Order agent"],
+            "tool_calls": [{"name": "update_address", "status": "failed"}],
+            "knowledge_articles": 2,
+        }
+
+        [summary] = await _summaries(row)
+
+        assert summary == {
+            "transcript_message_id": MESSAGE_ID,
+            "input_tokens": 10,
+            "output_tokens": 5,
+            "total_tokens": 15,
+            "cost_usd": 0.001,
+            "status": "failed",
+            "response_time_ms": 2500,
+            "step_count": 3,
+            "slowest_step": {"name": "Order agent", "ms": 2100},
+            "failed_steps": ["Order agent"],
+            "tool_calls": [{"name": "update_address", "status": "failed"}],
+            "knowledge_articles": 2,
+        }
+
+    @pytest.mark.asyncio
+    async def test_an_older_row_is_summarised_from_its_trace(self):
+        row = {**STORED, "unsummarised_raw_response": json.dumps(_traced_reply())}
+
+        [summary] = await _summaries(row)
+
+        assert summary["status"] == "success"
+        assert summary["step_count"] == 1
+        assert summary["response_time_ms"] == 6212
+        assert summary["total_tokens"] == 15
+
+    @pytest.mark.asyncio
+    async def test_a_stored_value_wins_over_the_trace(self):
+        row = {**STORED, "response_time_ms": 2500, "unsummarised_raw_response": json.dumps(_traced_reply())}
+
+        [summary] = await _summaries(row)
+
+        assert summary["status"] == "success"
+        assert summary["response_time_ms"] == 2500
+
+    @pytest.mark.asyncio
+    async def test_a_broken_trace_keeps_tokens_and_leaves_the_summary_empty(self):
+        row = {**STORED, "unsummarised_raw_response": "{not json"}
+
+        [summary] = await _summaries(row)
+
+        assert summary["cost_usd"] == 0.001
+        assert summary["status"] is None
+        assert summary["failed_steps"] is None
