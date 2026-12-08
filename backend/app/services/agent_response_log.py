@@ -3,6 +3,7 @@ from uuid import UUID
 
 from injector import inject
 
+from app.core.utils.sensitive_data_utils import mask_step_credentials
 from app.repositories.agent_response_log import AgentResponseLogRepository
 from app.schemas.filter import AgentResponseLogFilter
 from app.schemas.dynamic_form_schemas.nodes import NODE_TYPE_LABELS
@@ -38,7 +39,7 @@ class AgentResponseLogService:
         return await self.repo.log_response(
             conversation_id=conversation_id,
             transcript_message_id=transcript_message_id,
-            raw_response=agent_response,
+            raw_response=mask_step_credentials(agent_response),
             input_tokens=input_tokens,
             output_tokens=output_tokens,
             total_tokens=total_tokens,
