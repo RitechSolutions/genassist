@@ -30,6 +30,7 @@ class AgentResponseLogRepository(DbRepository[AgentResponseLogModel]):
         total_tokens: int | None = None,
         cost_usd: float | None = None,
         workflow_execution_id: str | None = None,
+        summary: Dict[str, Any] | None = None,
     ) -> AgentResponseLogModel:
         """
         Create a log entry for a given transcript message with the full agent response.
@@ -43,6 +44,7 @@ class AgentResponseLogRepository(DbRepository[AgentResponseLogModel]):
             total_tokens=total_tokens,
             cost_usd=cost_usd,
             workflow_execution_id=workflow_execution_id,
+            **(summary or {}),
         )
         # A replayed execution hits the partial unique index on workflow_execution_id.
         # The savepoint rolls back alone, so the first row and the outer transaction

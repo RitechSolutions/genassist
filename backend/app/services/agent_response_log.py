@@ -1,3 +1,4 @@
+import logging
 from typing import Any, Dict, List, Optional
 from uuid import UUID
 
@@ -6,6 +7,17 @@ from injector import inject
 from app.repositories.agent_response_log import AgentResponseLogRepository
 from app.schemas.filter import AgentResponseLogFilter
 from app.schemas.dynamic_form_schemas.nodes import NODE_TYPE_LABELS
+from app.services.reply_summary import summarize_reply
+
+logger = logging.getLogger(__name__)
+
+
+def _summary_or_empty(agent_response: Any) -> Dict[str, Any]:
+    try:
+        return summarize_reply(agent_response)
+    except Exception:
+        logger.warning("Failed to summarise an agent response", exc_info=True)
+        return {}
 
 
 @inject
@@ -23,6 +35,7 @@ class AgentResponseLogService:
         transcript_message_id: UUID,
         agent_response: Dict[str, Any],
         workflow_execution_id: str | None = None,
+        response_time_ms: int | None = None,
     ):
         """
         Persist the raw agent response for later debugging.
@@ -44,6 +57,7 @@ class AgentResponseLogService:
             total_tokens=total_tokens,
             cost_usd=cost_usd,
             workflow_execution_id=workflow_execution_id,
+            summary={**_summary_or_empty(agent_response), "response_time_ms": response_time_ms},
         )
 
     async def get_log_for_message(

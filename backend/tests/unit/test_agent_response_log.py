@@ -7,6 +7,7 @@ import pytest
 from sqlalchemy.exc import IntegrityError
 
 from app.repositories.agent_response_log import AgentResponseLogRepository
+from app.services.agent_response_log import AgentResponseLogService
 
 
 @pytest.fixture(autouse=True)
@@ -142,3 +143,87 @@ class TestSessionStaysUsable:
         await session.execute("SELECT 1")
         session.execute.assert_awaited_once()
         assert session.rolled_back == 0
+
+
+class TestLogResponseSummary:
+    @pytest.mark.asyncio
+    async def test_a_summary_lands_on_the_written_row(self):
+        session = FakeSession()
+        repo = AgentResponseLogRepository(db=session)
+
+        await repo.log_response(
+            conversation_id=uuid4(),
+            transcript_message_id=uuid4(),
+            raw_response={"message": "hi"},
+            summary={"status": "success", "tool_calls": [{"name": "order_lookup", "status": "succeeded"}]},
+        )
+
+        row = session.added[0]
+        assert row.status == "success"
+        assert row.tool_calls == [{"name": "order_lookup", "status": "succeeded"}]
+
+
+class FakeRepo:
+    def __init__(self):
+        self.calls = []
+
+    async def log_response(self, **fields):
+        self.calls.append(fields)
+        return fields
+
+
+def _traced_reply():
+    return {
+        "status": "success",
+        "failed_nodes": [],
+        "row_agent_response": {
+            "state": {
+                "time_taken": 6212,
+                "execution_start_time": 1000,
+                "nodeExecutionStatus": {
+                    "agent": {"name": "Shop Desk", "type": "agentNode", "status": "success", "time_taken": 6182},
+                },
+            },
+            "tool_events": [],
+        },
+    }
+
+
+async def _log_for_message(repo, response_time_ms):
+    service = AgentResponseLogService(repo=repo)
+    await service.log_response_for_message(
+        conversation_id=uuid4(),
+        transcript_message_id=uuid4(),
+        agent_response=_traced_reply(),
+        response_time_ms=response_time_ms,
+    )
+    return repo.calls[0]["summary"]
+
+
+class TestLogResponseForMessage:
+    @pytest.mark.asyncio
+    async def test_the_measured_wait_replaces_the_workflow_time(self):
+        summary = await _log_for_message(FakeRepo(), 2500)
+
+        assert summary["status"] == "success"
+        assert summary["step_count"] == 1
+        assert summary["response_time_ms"] == 2500
+
+    @pytest.mark.asyncio
+    async def test_no_measured_wait_stores_none(self):
+        summary = await _log_for_message(FakeRepo(), None)
+
+        assert summary["response_time_ms"] is None
+
+    @pytest.mark.asyncio
+    async def test_a_summariser_error_still_writes_the_trace(self, monkeypatch):
+        def broken(agent_response):
+            raise ValueError("unexpected shape")
+
+        monkeypatch.setattr("app.services.agent_response_log.summarize_reply", broken)
+        repo = FakeRepo()
+
+        summary = await _log_for_message(repo, 2500)
+
+        assert summary == {"response_time_ms": 2500}
+        assert repo.calls[0]["raw_response"]["status"] == "success"
