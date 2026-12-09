@@ -168,23 +168,24 @@ async def _fail_abandoned_run(run_repository, session, run_id: UUID, tenant_id: 
 
 async def _scheduled_run_user(session, config) -> UUID | None:
     """The user a scheduled run is credited to: whoever last set up the
-    pipeline config (its last editor, else its creator), if that user is still
-    active. None otherwise, so the run is not credited to a deactivated or
-    removed user."""
+    pipeline config: its last editor if still active, else its creator if still
+    active. None when neither is, so the run is not credited to a deactivated
+    or removed user."""
     from sqlalchemy import select
     from app.db.models.user import UserModel
 
-    user_id = config.updated_by or config.created_by
-    if user_id is None:
+    candidates = [u for u in (config.updated_by, config.created_by) if u is not None]
+    if not candidates:
         return None
     result = await session.execute(
         select(UserModel.id).where(
-            UserModel.id == user_id,
+            UserModel.id.in_(candidates),
             UserModel.is_active == 1,
             UserModel.is_deleted == 0,
         )
     )
-    return user_id if result.scalar_one_or_none() is not None else None
+    active = set(result.scalars().all())
+    return next((u for u in candidates if u in active), None)
 
 
 async def execute_pipeline_run_async(run_id: UUID):

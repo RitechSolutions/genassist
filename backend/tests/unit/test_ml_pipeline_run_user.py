@@ -168,13 +168,13 @@ class TestPipelineRunUser:
         assert get_current_user_id() is None
 
 
-def _user_lookup(found: bool):
+def _user_lookup(active_users):
     result = MagicMock()
-    result.scalar_one_or_none.return_value = uuid4() if found else None
+    result.scalars.return_value.all.return_value = list(active_users)
     return result
 
 
-async def _run_scheduler(config, user_found: bool):
+async def _run_scheduler(config, active_users=()):
     """Run the scheduler for one due config; return the user each run was created as."""
     from app.tasks import ml_model_pipeline_tasks as module
 
@@ -183,7 +183,7 @@ async def _run_scheduler(config, user_found: bool):
     last_run_result = MagicMock()
     last_run_result.scalar_one_or_none.return_value = None
     session = AsyncMock()
-    lookups = [_user_lookup(user_found)] if (config.updated_by or config.created_by) else []
+    lookups = [_user_lookup(active_users)] if (config.updated_by or config.created_by) else []
     session.execute = AsyncMock(side_effect=[configs_result, last_run_result, *lookups])
     manager = MagicMock()
     manager.get_tenant_session_factory.return_value = _session_factory(session)
@@ -220,17 +220,26 @@ class TestScheduledRunUser:
     @pytest.mark.asyncio
     async def test_a_scheduled_run_is_created_as_the_pipelines_owner(self):
         owner = uuid4()
-        assert await _run_scheduler(_config(owner), user_found=True) == [owner]
+        assert await _run_scheduler(_config(owner), active_users=[owner]) == [owner]
 
     @pytest.mark.asyncio
     async def test_the_last_editor_of_the_schedule_is_credited(self):
         owner, editor = uuid4(), uuid4()
-        assert await _run_scheduler(_config(owner, editor), user_found=True) == [editor]
+        assert await _run_scheduler(_config(owner, editor), active_users=[owner, editor]) == [editor]
+
+    @pytest.mark.asyncio
+    async def test_an_inactive_last_editor_falls_back_to_the_active_creator(self):
+        owner, editor = uuid4(), uuid4()
+        assert await _run_scheduler(_config(owner, editor), active_users=[owner]) == [owner]
 
     @pytest.mark.asyncio
     async def test_an_inactive_or_removed_user_is_not_credited(self):
-        assert await _run_scheduler(_config(uuid4()), user_found=False) == [None]
+        assert await _run_scheduler(_config(uuid4())) == [None]
+
+    @pytest.mark.asyncio
+    async def test_inactive_creator_and_last_editor_runs_as_nobody(self):
+        assert await _run_scheduler(_config(uuid4(), uuid4())) == [None]
 
     @pytest.mark.asyncio
     async def test_a_config_without_a_user_runs_as_nobody(self):
-        assert await _run_scheduler(_config(None), user_found=False) == [None]
+        assert await _run_scheduler(_config(None)) == [None]
