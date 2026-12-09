@@ -46,6 +46,7 @@ from app.core.exceptions.exception_classes import AppException
 from app.core.project_path import DATA_VOLUME
 from app.core.utils.uuid_utils import coerce_uuid
 from app.modules.workflow.engine.base_node import BaseNode
+from app.modules.workflow.engine.nodes.ml import baselines
 from app.modules.workflow.engine.nodes.ml import hyperparameter_optimization as hpo_module
 from app.modules.workflow.engine.nodes.ml import ml_utils
 from app.modules.workflow.engine.nodes.ml import model_registry
@@ -58,6 +59,10 @@ logger = logging.getLogger(__name__)
 
 # The seed every random train/validation split used before it could be set.
 DEFAULT_RANDOM_SEED = 42
+# A hidden feature column holding each row's position in the data, from just
+# before the split until the last step that can leave rows out (see where it
+# is popped), so the baseline is scored on exactly the model's rows.
+_ROW_ID_COLUMN = "__genassist_row_id__"
 
 # Single-node tests used to run under a throwaway "test-trainModelNode-<time>" id,
 # so models they registered carry a marker no node can match again (68072).
@@ -710,6 +715,17 @@ class TrainModelNode(BaseNode):
             # validation-row statistics into training, which for a time-based
             # split defeats the entire point (keeping "future" rows out of
             # training rather than just out of the raw feature matrix).
+            # GEN-81 (1.17): each row's position travels with it as a hidden
+            # column, so the baseline is scored on exactly the model's
+            # validation rows and the split's date ranges can be told.
+            X[_ROW_ID_COLUMN] = X.index.to_numpy()
+            full_target = y
+            row_dates = (
+                pd.to_datetime(df[date_column], errors="coerce")
+                if split_method == "time_based" and date_column and date_column in df.columns
+                else None
+            )
+
             baseline_train = None
             baseline_val = None
             if validation_split > 0 and validation_split < 1:
@@ -911,6 +927,11 @@ class TrainModelNode(BaseNode):
                 y_train = y_train / baseline_train
                 logger.info(f"Training on ratio target: {target_column} / {baseline_column}")
 
+            # The last step that leaves rows out is behind: the rows' positions
+            # come out of the features before anything is fit on them.
+            train_row_ids = X_train.pop(_ROW_ID_COLUMN).to_numpy()
+            val_row_ids = X_val.pop(_ROW_ID_COLUMN).to_numpy() if X_val is not None else None
+
             # Every classifier is fit on class codes 0..n-1, not the raw
             # labels: XGBoost rejects anything else ("Invalid classes
             # inferred") and MLPClassifier's early stopping fails on text
@@ -934,8 +955,10 @@ class TrainModelNode(BaseNode):
                         "metrics."
                     )
                     X_val, y_val = X_val[~unseen], y_val[~unseen]
+                    val_row_ids = val_row_ids[~unseen.to_numpy()]
                     if len(y_val) == 0:
                         X_val, y_val = None, None
+                        val_row_ids = None
                 # class_weight keyed by the user's labels must follow the codes.
                 fit_parameters = training_checks.remap_class_weight(model_parameters, target_classes)
 
@@ -1113,6 +1136,34 @@ class TrainModelNode(BaseNode):
                 )
                 logger.info(f"Validation metrics: {metrics}")
 
+            # A naive forecast scored on the same validation rows (GEN-81,
+            # 1.17), in the units of the metrics above: class codes, or the
+            # real-unit target (before any ratio transform).
+            baseline_result = None
+            if metrics and X_val is not None and y_val is not None:
+                try:
+                    baseline_result = baselines.score_baseline(
+                        is_classification=is_classification,
+                        y_train=y_train if is_classification else full_target.reindex(train_row_ids),
+                        y_val=y_val_actual if y_val_actual is not None else y_val,
+                        model_metrics=metrics,
+                        full_target=None if is_classification else full_target,
+                        row_dates=row_dates,
+                        val_row_ids=val_row_ids,
+                    )
+                except Exception as baseline_error:  # never fail a trained model over its baseline
+                    logger.warning(f"Could not score a baseline: {baseline_error}", exc_info=True)
+                if baseline_result:
+                    logger.info(f"Baseline ({baseline_result['method']}): {baseline_result}")
+            date_ranges = {
+                name: span
+                for name, span in (
+                    ("training", baselines.date_range(row_dates, train_row_ids)),
+                    ("validation", baselines.date_range(row_dates, val_row_ids)),
+                )
+                if span
+            }
+
             # Save model to .pkl file (model + metadata payload)
             training_progress.report("saving", "Saving the model", 92)
             model_artifact = await self._save_model(
@@ -1130,6 +1181,9 @@ class TrainModelNode(BaseNode):
                     "hyperparameter_optimization": search_metadata,
                     "scaling_method": resolved_scaling_method,
                     "model_input_columns": model_input_columns,
+                    **({"baseline": baseline_result} if baseline_result else {}),
+                    **({"date_ranges": date_ranges} if date_ranges else {}),
+                    "random_seed": random_seed,
                     **(
                         {"feature_engineering_steps": feature_engineering_steps}
                         if feature_engineering_steps else {}
@@ -1214,7 +1268,7 @@ class TrainModelNode(BaseNode):
                     feature_columns=feature_columns,
                     target_column=target_column,
                     local_pkl_path=model_artifact["model_file_path"],
-                    training_metrics=metrics,
+                    training_metrics={**metrics, "baseline": baseline_result} if baseline_result else metrics,
                     target_model_id=target_model_id,
                     target_transform=target_transform,
                     categorical_feature_contracts=categorical_feature_contracts,
@@ -1261,6 +1315,8 @@ class TrainModelNode(BaseNode):
                 "validation_samples": len(X_val) if X_val is not None else 0,
                 "scaling_method": resolved_scaling_method,
                 "metrics": metrics,
+                **({"baseline": ml_utils.sanitize_for_json(baseline_result)} if baseline_result else {}),
+                **({"date_ranges": date_ranges} if date_ranges else {}),
                 "ml_model_id": ml_model_id,
                 "pkl_file_id": pkl_file_id,
                 "model_parameters": model_parameters,
@@ -2622,37 +2678,12 @@ class TrainModelNode(BaseNode):
         Returns:
             Dictionary with evaluation metrics
         """
-        from sklearn.metrics import (
-            accuracy_score,
-            f1_score,
-            mean_absolute_error,
-            mean_squared_error,
-            precision_score,
-            r2_score,
-            recall_score,
-        )
-
         y_pred = model.predict(X_val)
         if reconstruct_baseline is not None:
             y_pred = y_pred * reconstruct_baseline.values
 
-        if is_classification:
-            metrics = {
-                "accuracy": float(accuracy_score(y_val, y_pred)),
-                "precision": float(precision_score(y_val, y_pred, average='weighted', zero_division=0)),
-                "recall": float(recall_score(y_val, y_pred, average='weighted', zero_division=0)),
-                "f1_score": float(f1_score(y_val, y_pred, average='weighted', zero_division=0)),
-            }
-        else:
-            mse = float(mean_squared_error(y_val, y_pred))
-            metrics = {
-                "mse": mse,
-                "rmse": mse ** 0.5,
-                "mae": float(mean_absolute_error(y_val, y_pred)),
-                "r2_score": float(r2_score(y_val, y_pred)),
-            }
-
-        return metrics
+        # The same scoring as the baseline's, so the two compare exactly.
+        return baselines.score_predictions(y_val, y_pred, is_classification)
 
     async def _save_model(
         self, model: Any, name: str, thread_id: str, metadata: Dict[str, Any]

@@ -208,8 +208,21 @@ def validate_model_inference_params(
         )
 
 
+def _finite_numbers(values: dict) -> dict:
+    clean = {}
+    for key, value in values.items():
+        if isinstance(value, bool) or not isinstance(value, numbers.Real):
+            continue
+        value = float(value)
+        if math.isfinite(value):
+            clean[str(key)] = value
+    return clean
+
+
 def normalize_training_metrics(metrics: Optional[dict]) -> Optional[dict]:
-    """Keep only finite numeric metric values (numpy scalars included).
+    """Keep only finite numeric metric values (numpy scalars included), plus
+    the baseline scored next to them (GEN-81): its numeric metrics and its
+    "method" and "label" text.
 
     ``None`` stays ``None``; anything else that is not a dict becomes ``{}``.
     """
@@ -217,13 +230,15 @@ def normalize_training_metrics(metrics: Optional[dict]) -> Optional[dict]:
         return None
     if not isinstance(metrics, dict):
         return {}
-    clean = {}
-    for key, value in metrics.items():
-        if isinstance(value, bool) or not isinstance(value, numbers.Real):
-            continue
-        value = float(value)
-        if math.isfinite(value):
-            clean[str(key)] = value
+    clean = _finite_numbers(metrics)
+    baseline = metrics.get("baseline")
+    if isinstance(baseline, dict):
+        kept = _finite_numbers(baseline)
+        for key in ("method", "label"):
+            if isinstance(baseline.get(key), str):
+                kept[key] = baseline[key][:100]
+        if kept:
+            clean["baseline"] = kept
     return clean
 
 

@@ -571,7 +571,7 @@ async def analyze_csv(
                                 logger.warning(f"Failed to delete temporary file {leftover}: {str(e)}")
 
                 analysis = await asyncio.to_thread(_analyze_processed)
-                if isinstance(analysis, dict):
+                if isinstance(analysis, dict) and step_reports:
                     analysis["step_reports"] = step_reports
                 return analysis
 

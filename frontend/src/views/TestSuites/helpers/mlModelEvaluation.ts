@@ -1,5 +1,6 @@
 import type { MLModel } from '@/interfaces/ml-model.interface';
 import { getModelPipelineRuns } from '@/services/mlModelPipelines';
+import { BaselineMetrics, extractBaseline } from './baselineGrade';
 
 export interface RegressionMetrics {
   rmse?: number;
@@ -21,6 +22,9 @@ export type ModelMetrics = RegressionMetrics & ClassificationMetrics;
 export interface ModelEvaluationMetrics {
   taskType: MLTaskType | null;
   metrics: ModelMetrics;
+  // The naive forecast scored on the same validation rows (GEN-81), when the
+  // model was trained after it was added.
+  baseline?: BaselineMetrics;
 }
 
 export function extractTrainingMetrics(
@@ -59,11 +63,15 @@ export function extractTrainingMetrics(
 
 function extractPipelineRunMetrics(executionOutput: Record<string, unknown> | undefined): ModelEvaluationMetrics {
   const output = (executionOutput?.output ?? {}) as Record<string, unknown>;
-  return extractTrainingMetrics(output.metrics as Record<string, unknown> | undefined);
+  const extracted = extractTrainingMetrics(output.metrics as Record<string, unknown> | undefined);
+  const baseline = extractBaseline(output.baseline);
+  return baseline ? { ...extracted, baseline } : extracted;
 }
 
 export async function getModelEvaluationMetrics(model: MLModel): Promise<ModelEvaluationMetrics> {
-  const stored = extractTrainingMetrics(model.training_metrics);
+  const extracted = extractTrainingMetrics(model.training_metrics);
+  const storedBaseline = extractBaseline(model.training_metrics?.baseline);
+  const stored = storedBaseline ? { ...extracted, baseline: storedBaseline } : extracted;
   // Any stored value is final: an empty object means the model's current file has
   // no validation metrics, so an older run's metrics must not stand in for it.
   if (model.training_metrics != null) return stored;
