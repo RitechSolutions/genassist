@@ -76,6 +76,11 @@ def test_form_keys_are_optional_only_when_the_server_allows_its_own_access():
     assert not_allowed == {"access_key": True, "secret_key": True}
 
 
+def test_form_keys_stay_on_the_general_tab_whether_required_or_optional():
+    for use_server_role in (True, False):
+        assert [field.advanced for field in s3_key_fields(use_server_role)] == [False, False]
+
+
 def test_form_by_default_requires_the_keys_as_before():
     fields = {field.name: field for field in DATA_SOURCE_SCHEMAS["S3"].fields}
 
