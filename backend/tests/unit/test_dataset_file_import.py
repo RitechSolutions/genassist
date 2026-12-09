@@ -236,6 +236,24 @@ class TestParseDatasetFile:
 
         assert '"tags" must be a list of text values' in parsed.errors[0]
 
+    def test_expected_articles_are_read_without_blanks_or_repeats(self):
+        articles = [" Lock the bike ", "", "article_7", "Lock the bike"]
+
+        parsed = parse_dataset_file(_file(_conversation(_turn(expected_articles=articles), _turn("q2"))))
+
+        first, second = parsed.conversations[0]
+        assert first.expected_articles == ["Lock the bike", "article_7"]
+        assert second.expected_articles is None
+
+    @pytest.mark.parametrize("articles", ["Lock the bike", ["Lock the bike", 7], {"title": "Lock the bike"}])
+    def test_expected_articles_must_be_a_list_of_text(self, articles):
+        parsed = parse_dataset_file(_file(_conversation(_turn(expected_articles=articles))))
+
+        assert parsed.status == "failed"
+        assert parsed.errors == [
+            'Conversation 1, turn 1: "expected_articles" must be a list of article titles or ids.'
+        ]
+
     def test_the_error_list_is_capped(self):
         bad = [_conversation({"input_data": {}}) for _ in range(MAX_FILE_ERRORS + 3)]
 
@@ -332,15 +350,22 @@ def _service() -> TestSuiteService:
     )
 
 
-def _existing_case(message, expected, conversation_id, turn_index=0):
+def _existing_case(message, expected, conversation_id, turn_index=0, articles=None):
     return SimpleNamespace(
         id=uuid4(),
         source_conversation_id=conversation_id,
         turn_index=turn_index,
         input_data={"message": message},
         expected_output={"value": expected} if expected else None,
+        expected_articles=articles,
         created_at=datetime(2026, 1, 1),
     )
+
+
+def _article_changes(service):
+    service.case_repo.set_expected_articles.assert_awaited_once()
+    changes = service.case_repo.set_expected_articles.await_args.args[0]
+    return [(case.input_data["message"], articles) for case, articles in changes]
 
 
 def _arrange(service, existing=None):
@@ -399,6 +424,20 @@ class TestFileImport:
         assert cases[1].tags == ["refund", FILE_IMPORT_TAG]
         assert cases[1].weight == 2.0
         assert (result.conversations, result.turns) == (2, 3)
+
+    @pytest.mark.asyncio
+    async def test_import_stores_each_turns_expected_articles(self):
+        service = _service()
+        suite_id = _arrange(service)
+        upload = DatasetUpload(
+            "a.json",
+            content=_file(_conversation(_turn("q1", expected_articles=["Lock the bike"]), _turn("q2"))),
+        )
+
+        await service.import_cases_from_files(suite_id, [upload])
+
+        cases = _inserted(service)
+        assert [case.expected_articles for case in cases] == [["Lock the bike"], None]
 
     @pytest.mark.asyncio
     async def test_conversations_the_dataset_already_holds_are_skipped(self):
@@ -532,6 +571,113 @@ class TestFileImport:
 
         assert (result.conversations, result.duplicates) == (0, 1)
         service.case_repo.add_many.assert_not_awaited()
+        service.case_repo.set_expected_articles.assert_not_awaited()
+
+
+class TestFileImportSetsExpectedArticles:
+    @staticmethod
+    def _held_conversation(first_articles=None, second_articles=None):
+        held = uuid4()
+        return [
+            _existing_case("q1", "a1", held, turn_index=0, articles=first_articles),
+            _existing_case("q2", "a2", held, turn_index=1, articles=second_articles),
+        ]
+
+    @pytest.mark.asyncio
+    async def test_a_file_sets_the_articles_of_a_conversation_already_here(self):
+        service = _service()
+        suite_id = _arrange(service, existing=self._held_conversation())
+        content = _file(_conversation(_turn("q1", "a1", expected_articles=["Lock the bike"]), _turn("q2", "a2")))
+
+        result = await service.import_cases_from_files(suite_id, [DatasetUpload("a.json", content)])
+
+        assert _article_changes(service) == [("q1", ["Lock the bike"])]
+        service.case_repo.add_many.assert_not_awaited()
+        assert (result.conversations, result.duplicates, result.articles_updated) == (0, 0, 1)
+        assert result.files[0].articles_updated == 1
+
+    @pytest.mark.asyncio
+    async def test_a_turn_without_articles_in_the_file_keeps_its_own(self):
+        service = _service()
+        suite_id = _arrange(service, existing=self._held_conversation(second_articles=["Pay for a ride"]))
+        content = _file(_conversation(_turn("q1", "a1", expected_articles=["Lock the bike"]), _turn("q2", "a2")))
+
+        await service.import_cases_from_files(suite_id, [DatasetUpload("a.json", content)])
+
+        assert _article_changes(service) == [("q1", ["Lock the bike"])]
+
+    @pytest.mark.asyncio
+    async def test_different_articles_in_the_file_replace_the_stored_ones(self):
+        service = _service()
+        suite_id = _arrange(service, existing=self._held_conversation(first_articles=["Old prices"]))
+        content = _file(_conversation(_turn("q1", "a1", expected_articles=["New prices"]), _turn("q2", "a2")))
+
+        await service.import_cases_from_files(suite_id, [DatasetUpload("a.json", content)])
+
+        assert _article_changes(service) == [("q1", ["New prices"])]
+
+    @pytest.mark.asyncio
+    async def test_the_same_articles_again_are_a_duplicate(self):
+        service = _service()
+        suite_id = _arrange(service, existing=self._held_conversation(first_articles=["Lock the bike"]))
+        content = _file(_conversation(_turn("q1", "a1", expected_articles=["Lock the bike"]), _turn("q2", "a2")))
+
+        result = await service.import_cases_from_files(suite_id, [DatasetUpload("a.json", content)])
+
+        assert (result.duplicates, result.articles_updated) == (1, 0)
+        service.case_repo.set_expected_articles.assert_not_awaited()
+
+    @pytest.mark.asyncio
+    async def test_a_second_copy_with_articles_is_repeated_not_applied_again(self):
+        service = _service()
+        suite_id = _arrange(service, existing=self._held_conversation())
+        first = _file(_conversation(_turn("q1", "a1", expected_articles=["Lock the bike"]), _turn("q2", "a2")))
+        second = _file(_conversation(_turn("q1", "a1", expected_articles=["Return the bike"]), _turn("q2", "a2")))
+
+        result = await service.import_cases_from_files(
+            suite_id, [DatasetUpload("a.json", first), DatasetUpload("b.json", second)]
+        )
+
+        assert _article_changes(service) == [("q1", ["Lock the bike"])]
+        assert [entry.articles_updated for entry in result.files] == [1, 0]
+        assert [entry.repeated_from for entry in result.files] == [[], [0]]
+
+    @pytest.mark.asyncio
+    async def test_a_later_copy_cannot_change_what_the_first_copy_left_as_it_is(self):
+        service = _service()
+        suite_id = _arrange(service, existing=self._held_conversation(first_articles=["Lock the bike"]))
+        first = _file(_conversation(_turn("q1", "a1", expected_articles=["Lock the bike"]), _turn("q2", "a2")))
+        second = _file(_conversation(_turn("q1", "a1", expected_articles=["Return the bike"]), _turn("q2", "a2")))
+
+        result = await service.import_cases_from_files(
+            suite_id, [DatasetUpload("a.json", first), DatasetUpload("b.json", second)]
+        )
+
+        service.case_repo.set_expected_articles.assert_not_awaited()
+        assert [entry.duplicates for entry in result.files] == [1, 1]
+        assert result.articles_updated == 0
+
+    @pytest.mark.asyncio
+    async def test_every_stored_copy_of_the_conversation_is_set_and_counted(self):
+        service = _service()
+        suite_id = _arrange(service, existing=self._held_conversation() + self._held_conversation())
+        content = _file(_conversation(_turn("q1", "a1", expected_articles=["Lock the bike"]), _turn("q2", "a2")))
+
+        result = await service.import_cases_from_files(suite_id, [DatasetUpload("a.json", content)])
+
+        assert _article_changes(service) == [("q1", ["Lock the bike"]), ("q1", ["Lock the bike"])]
+        assert result.articles_updated == 2
+
+    @pytest.mark.asyncio
+    async def test_the_preview_counts_them_without_writing(self):
+        service = _service()
+        suite_id = _arrange(service, existing=self._held_conversation())
+        content = _file(_conversation(_turn("q1", "a1", expected_articles=["Lock the bike"]), _turn("q2", "a2")))
+
+        result = await service.preview_cases_from_files(suite_id, [DatasetUpload("a.json", content)])
+
+        assert result.articles_updated == 1
+        service.case_repo.set_expected_articles.assert_not_awaited()
 
     @pytest.mark.asyncio
     async def test_a_missing_dataset_is_not_found(self):

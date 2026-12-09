@@ -152,6 +152,12 @@ class TestCaseRepository(DbRepository[TestCaseModel]):
         self.db.add_all(cases)
         await self.db.flush()
 
+    async def set_expected_articles(self, changes: List[Tuple[TestCaseModel, List[str]]]) -> None:
+        """Replace the expected articles of cases already in a dataset, in one flush."""
+        for case, articles in changes:
+            case.expected_articles = articles
+        await self.db.flush()
+
 
 @inject
 class TestRunRepository(DbRepository[TestRunModel]):

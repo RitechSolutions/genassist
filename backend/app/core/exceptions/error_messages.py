@@ -23,6 +23,7 @@ class ErrorKey(Enum):
     AGENT_NOT_FOUND = "AGENT_NOT_FOUND"
     TEMPLATE_NOT_FOUND = "TEMPLATE_NOT_FOUND"
     TEMPLATE_INVALID = "TEMPLATE_INVALID"
+    TEMPLATE_MARKETPLACE_DISABLED = "TEMPLATE_MARKETPLACE_DISABLED"
     OPERATOR_NOT_FOUND = "OPERATOR_NOT_FOUND"
     INVALID_FILE_FORMAT = "invalid_file_format"
     NO_SELECTED_FILE = "no_selected_file"
@@ -77,6 +78,7 @@ class ErrorKey(Enum):
     READ_ONLY_SQL_BLOCKED = "READ_ONLY_SQL_BLOCKED"
     WEBHOOK_NOT_FOUND = "WEBHOOK_NOT_FOUND"
     LLM_PROVIDER_NOT_FOUND = "LLM_PROVIDER_NOT_FOUND"
+    LLM_PROVIDER_INACTIVE = "LLM_PROVIDER_INACTIVE"
     LLM_ANALYST_NOT_FOUND = "LLM_ANALYST_NOT_FOUND"
     LLM_ANALYST_INACTIVE = "LLM_ANALYST_INACTIVE"
     FALLBACK_CHAIN_NOT_FOUND = "FALLBACK_CHAIN_NOT_FOUND"
@@ -238,6 +240,7 @@ ERROR_MESSAGES = {
         ErrorKey.AGENT_NOT_FOUND: "Agent not found.",
         ErrorKey.TEMPLATE_NOT_FOUND: "Template not found.",
         ErrorKey.TEMPLATE_INVALID: "The template is invalid or cannot be used.",
+        ErrorKey.TEMPLATE_MARKETPLACE_DISABLED: "The Template Marketplace is turned off for this tenant.",
         ErrorKey.INVALID_FILE_FORMAT: "Invalid file format.",
         ErrorKey.NO_SELECTED_FILE: "No selected file",
         ErrorKey.INVALID_RECORDED_AT: "Invalid recorded_at format. Use ISO 8601: YYYY-MM-DDTHH:MM:SSZ",
@@ -293,6 +296,7 @@ ERROR_MESSAGES = {
         ErrorKey.DATASOURCE_NOT_FOUND: "Datasource not found.",
         ErrorKey.READ_ONLY_SQL_BLOCKED: "This SQL was rejected because it is not read-only.",
         ErrorKey.LLM_PROVIDER_NOT_FOUND: "LLM Provider not found.",
+        ErrorKey.LLM_PROVIDER_INACTIVE: "This model is inactive. Pick another model.",
         ErrorKey.LLM_ANALYST_NOT_FOUND: "LLM Analyst not found.",
         ErrorKey.LLM_ANALYST_INACTIVE: "LLM Analyst is inactive.",
         ErrorKey.FALLBACK_CHAIN_NOT_FOUND: "Fallback chain not found.",
