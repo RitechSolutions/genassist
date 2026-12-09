@@ -93,6 +93,8 @@ class MLModelVersion(Base):
     stage: Mapped[str] = mapped_column(String(16), nullable=False, default="candidate")
     pkl_file: Mapped[Optional[str]] = mapped_column(String(500), nullable=True)
     pkl_file_id: Mapped[Optional[str]] = mapped_column(String(500), nullable=True)
+    # The local file pkl_file was copied from, which deleting the model removes.
+    source_pkl_file: Mapped[Optional[str]] = mapped_column(String(500), nullable=True)
     file_sha256: Mapped[Optional[str]] = mapped_column(String(64), nullable=True)
     model_type: Mapped[ModelType] = mapped_column(
         SQLEnum(ModelType, name="model_type_enum", create_constraint=True), nullable=False

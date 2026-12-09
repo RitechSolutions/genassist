@@ -443,6 +443,7 @@ class MLModelPipelineRunService:
                         source="training",
                         trained_by=(run_workflow_id, None),
                         pipeline_run_id=run_id,
+                        promoted_run=True,
                     ),
                 )
                 if promotes_run_file:

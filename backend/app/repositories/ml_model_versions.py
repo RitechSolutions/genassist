@@ -84,6 +84,19 @@ class MLModelVersionsRepository(DbRepository[MLModelVersion]):
         result = await self.db.execute(select(WorkflowModel.version).where(WorkflowModel.id == workflow_id))
         return result.scalar_one_or_none()
 
+    async def first_version_of_run(self, model_id: UUID, run_id: UUID) -> Optional[MLModelVersion]:
+        """The version a pipeline run recorded when it trained the model, if any."""
+        result = await self.db.execute(
+            select(MLModelVersion)
+            .where(
+                MLModelVersion.model_id == model_id,
+                MLModelVersion.pipeline_run_id == run_id,
+                MLModelVersion.is_deleted == 0,
+            )
+            .order_by(MLModelVersion.version_number.asc())
+            .limit(1)
+        )
+        return result.scalars().first()
 
     async def is_run_of_model(self, run_id: UUID, model_id: UUID) -> bool:
         """True when the pipeline run exists and belongs to this model."""

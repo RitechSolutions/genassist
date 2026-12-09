@@ -127,5 +127,5 @@ async def test_promoting_a_run_makes_a_training_version_that_names_the_run():
     await service.promote_run(model_id, run_id, MLModelPipelineRunPromote())
 
     assert model_service.update.await_args.kwargs["version_origin"] == VersionOrigin(
-        source="training", trained_by=(run.workflow_id, None), pipeline_run_id=run_id
+        source="training", trained_by=(run.workflow_id, None), pipeline_run_id=run_id, promoted_run=True
     )

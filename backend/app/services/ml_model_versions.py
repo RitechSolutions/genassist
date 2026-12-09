@@ -52,12 +52,16 @@ class VersionOrigin:
     for a promoted pipeline run).
     pipeline_run_id: the pipeline run whose file it is.
     file_sha256: pass it when the caller already has the file's bytes.
+    promoted_run: an earlier pipeline run being promoted. Its workflow version label
+    and node come from the version the run recorded when it trained (left empty
+    when it recorded none), not from the workflow as it is saved now.
     """
 
     source: str
     trained_by: Optional[tuple[UUID, Optional[str]]] = None
     file_sha256: Optional[str] = None
     pipeline_run_id: Optional[UUID] = None
+    promoted_run: bool = False
 
 
 def _model_type_value(model_type: Any) -> Any:
@@ -186,8 +190,11 @@ class MLModelVersionsService:
             return None
         return await self.record_version(model, origin)
 
-    async def record_version(self, model: MLModel, origin: VersionOrigin) -> MLModelVersion:
+    async def record_version(self, model: MLModel, origin: VersionOrigin) -> Optional[MLModelVersion]:
         """Keep the model row's current file and inputs as a new version and make it Active.
+
+        A model with no file (a pipeline's model before its first run) gets no
+        version, so its active_version_id stays null, as after the migration.
 
         Call after the row is saved with its new values, in the same transaction.
         The previous Active version is retired. The row stays locked until the
@@ -197,27 +204,42 @@ class MLModelVersionsService:
         """
         model = await self.repository.lock_model(model.id)
         values = versioned_values(model)
+        if not values["pkl_file"] and not values["pkl_file_id"]:
+            return None
         active = await self._active(model)
 
-        copied = None
+        copied = source_pkl_file = None
         file_sha256 = origin.file_sha256
         if _same_file(values, active):
             file_sha256 = file_sha256 or active.file_sha256
+            source_pkl_file = active.source_pkl_file
         elif values["pkl_file"] and not values["pkl_file_id"]:
             copied = await asyncio.to_thread(_copy_local_file, model.id, values["pkl_file"])
             if copied:
+                source_pkl_file = resolve_model_path(values["pkl_file"])
                 values["pkl_file"] = copied
         try:
             if file_sha256 is None:
                 file_sha256 = await self.checksum(values["pkl_file"], values["pkl_file_id"])
             trained_by_workflow_id, trained_by_node_id = origin.trained_by or (None, None)
-            workflow_version = await self.repository.workflow_version_label(trained_by_workflow_id)
             pipeline_run_id = origin.pipeline_run_id
             if pipeline_run_id is not None and not await self.repository.is_run_of_model(
                 pipeline_run_id, model.id
             ):
                 logger.warning("Pipeline run %s is not a run of model %s; not recorded", pipeline_run_id, model.id)
                 pipeline_run_id = None
+            if origin.promoted_run:
+                # The workflow may have been saved as a newer version since the run
+                # trained, so its label comes from the version the run recorded then.
+                trained = (
+                    await self.repository.first_version_of_run(model.id, pipeline_run_id)
+                    if pipeline_run_id is not None
+                    else None
+                )
+                workflow_version = trained.trained_by_workflow_version if trained else None
+                trained_by_node_id = trained_by_node_id or (trained.trained_by_node_id if trained else None)
+            else:
+                workflow_version = await self.repository.workflow_version_label(trained_by_workflow_id)
 
             version = MLModelVersion(
                 model_id=model.id,
@@ -230,6 +252,7 @@ class MLModelVersionsService:
                 trained_by_workflow_version=workflow_version,
                 trained_by_node_id=trained_by_node_id,
                 pipeline_run_id=pipeline_run_id,
+                source_pkl_file=source_pkl_file,
                 **values,
             )
             await self.repository.add(version)

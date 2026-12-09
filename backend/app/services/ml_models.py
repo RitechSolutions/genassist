@@ -603,6 +603,11 @@ class MLModelsService:
         own_file_id = str(ml_model.pkl_file_id) if ml_model.pkl_file_id else None
         file_ids = {str(v.pkl_file_id) for v in versions if v.pkl_file_id} - {own_file_id}
         paths = {v.pkl_file for v in versions if v.pkl_file and not v.pkl_file_id} - {ml_model.pkl_file}
+        # The row points at the Active version's copy; the file the user registered
+        # is removed too, as it was before versions kept copies.
+        active = next((v for v in versions if v.id == ml_model.active_version_id), None)
+        if active is not None and active.source_pkl_file:
+            paths.add(active.source_pkl_file)
         unused_paths = []
         for path in sorted(paths):
             if not is_in_ml_models_dir(path) or not os.path.isfile(path):

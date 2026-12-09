@@ -97,6 +97,9 @@ class MLModelsRepository(DbRepository[MLModel]):
             found = [stored_id == pkl_file_id.hex] if pkl_file_id is not None else []
             if pkl_file_paths:
                 found.append(table.pkl_file.in_(list(pkl_file_paths)))
+                if table is MLModelVersion:
+                    # Another model's version may have been copied from the same file.
+                    found.append(table.source_pkl_file.in_(list(pkl_file_paths)))
             return found
 
         if pkl_file_id is None and not pkl_file_paths:

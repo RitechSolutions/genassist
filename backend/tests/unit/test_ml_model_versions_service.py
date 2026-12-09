@@ -167,6 +167,25 @@ class TestCreate:
         no_file_reads["checksum"].assert_not_awaited()
 
 
+    @pytest.mark.asyncio
+    async def test_a_model_with_no_file_gets_no_version_until_it_has_one(self, sessions):
+        """A pipeline's model before its first run has nothing to version."""
+        async with sessions() as session:
+            service, _ = _services(session)
+            model = await service.create(_create(pkl_file_id=None))
+            await service.update(model.id, MLModelUpdate(inference_params={"featureDefaults": {"a": 1}}))
+            await session.commit()
+            assert await _versions(session, model.id) == []
+            assert model.active_version_id is None
+
+            model = await service.update(model.id, MLModelUpdate(pkl_file_id=str(uuid.uuid4())))
+            await session.commit()
+            (v1,) = await _versions(session, model.id)
+
+        assert v1.version_number == 1
+        _assert_row_mirrors(model, v1)
+
+
 class TestUpdate:
     @pytest.mark.asyncio
     async def test_name_and_description_make_no_version(self, sessions):
@@ -384,6 +403,62 @@ class TestPipelineRuns:
         assert v2.pipeline_run_id is None
 
 
+    @pytest.mark.asyncio
+    async def test_promoting_an_earlier_run_keeps_the_workflow_version_that_trained_it(self, sessions):
+        async with sessions() as session:
+            service, _ = _services(session)
+            model = await service.create(_create())
+            run = await _pipeline_run(session, model.id)
+            workflow = await session.get(WorkflowModel, run.workflow_id)
+            run_file = str(uuid.uuid4())
+            await service.update(
+                model.id,
+                MLModelUpdate(pkl_file_id=run_file),
+                version_origin=VersionOrigin(
+                    source="training", trained_by=(workflow.id, "train"), pipeline_run_id=run.id, file_sha256=SHA
+                ),
+            )
+            await service.update(model.id, MLModelUpdate(pkl_file_id=str(uuid.uuid4())))
+            workflow.version = "2"  # saved as a newer version after the run
+            await session.flush()
+            await service.update(
+                model.id,
+                MLModelUpdate(pkl_file_id=run_file),
+                version_origin=VersionOrigin(
+                    source="training", trained_by=(workflow.id, None), pipeline_run_id=run.id, promoted_run=True
+                ),
+            )
+            await session.commit()
+            *_, trained, _, promoted = await _versions(session, model.id)
+
+        assert trained.trained_by_workflow_version == "1"
+        assert (promoted.pipeline_run_id, promoted.trained_by_workflow_version, promoted.trained_by_node_id) == (
+            run.id, "1", "train"
+        )
+        assert model.active_version_id == promoted.id
+
+    @pytest.mark.asyncio
+    async def test_a_promoted_run_with_no_recorded_version_has_no_workflow_version(self, sessions):
+        """A run from before versions recorded nothing; today's label would be a guess."""
+        async with sessions() as session:
+            service, _ = _services(session)
+            model = await service.create(_create())
+            run = await _pipeline_run(session, model.id)
+            await service.update(
+                model.id,
+                MLModelUpdate(pkl_file_id=str(uuid.uuid4())),
+                version_origin=VersionOrigin(
+                    source="training", trained_by=(run.workflow_id, None), pipeline_run_id=run.id, promoted_run=True
+                ),
+            )
+            await session.commit()
+            _, promoted = await _versions(session, model.id)
+
+        assert promoted.pipeline_run_id == run.id
+        assert promoted.trained_by_workflow_id == run.workflow_id
+        assert promoted.trained_by_workflow_version is None
+
+
 class TestSavesThatRace:
     @pytest.mark.asyncio
     async def test_a_save_compares_with_the_active_version_not_its_own_earlier_read(self, sessions):
@@ -549,6 +624,42 @@ class TestDelete:
             await service.delete(model.id)
             await session.rollback()
         assert os.path.isdir(folder)
+
+
+    @pytest.mark.asyncio
+    async def test_deleting_a_local_model_removes_the_file_it_was_registered_from(
+        self, sessions, no_file_reads, monkeypatch
+    ):
+        monkeypatch.setattr(models_module, "is_in_ml_models_dir", lambda path: True)
+        registered = no_file_reads["local"] / "synthetic.pkl"
+        registered.write_bytes(b"run")
+        async with sessions() as session:
+            service, _ = _services(session)
+            model = await service.create(_create(pkl_file_id=None, pkl_file=os.path.join(ML_MODELS_DIR, "synthetic.pkl")))
+            (v1,) = await _versions(session, model.id)
+            assert v1.source_pkl_file == str(registered)
+            await session.commit()
+            model_id = model.id
+            await service.delete(model_id)
+            await session.rollback()
+            assert registered.exists()  # a delete that rolls back keeps it
+            await service.delete(model_id)
+            await session.commit()
+        assert not registered.exists()
+
+    @pytest.mark.asyncio
+    async def test_a_registered_file_another_model_was_saved_from_is_kept(self, sessions, no_file_reads, monkeypatch):
+        monkeypatch.setattr(models_module, "is_in_ml_models_dir", lambda path: True)
+        registered = no_file_reads["local"] / "synthetic.pkl"
+        registered.write_bytes(b"run")
+        path = os.path.join(ML_MODELS_DIR, "synthetic.pkl")
+        async with sessions() as session:
+            service, _ = _services(session)
+            model = await service.create(_create(pkl_file_id=None, pkl_file=path))
+            await service.create(_create(pkl_file_id=None, pkl_file=path))
+            await service.delete(model.id)
+            await session.commit()
+        assert registered.exists()
 
 
 class TestCopyFailure:
