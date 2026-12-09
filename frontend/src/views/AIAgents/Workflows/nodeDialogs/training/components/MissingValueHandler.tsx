@@ -18,13 +18,13 @@ import { CSVAnalysisResult } from "@/services/mlModels";
 // Removing a column or its incomplete rows moved to Data Preprocessing
 // (Remove Column/Row). A saved node that uses one keeps it, and it still runs
 // in Train Model, but it isn't offered for new choices.
-const MOVED_STRATEGIES: ReadonlySet<MissingValueStrategy> = new Set([
+export const MOVED_STRATEGIES: ReadonlySet<MissingValueStrategy> = new Set([
   "drop_column",
   "drop_rows",
 ]);
 
 const MOVED_STRATEGY_NOTICE =
-  "Removing columns or rows moved to Data Preprocessing (Remove Column/Row). This saved setting still runs.";
+  "Moved to Data Preprocessing (Remove Column/Row). This saved setting still runs; see Moved to Data Preprocessing below.";
 
 interface MissingValueHandlerProps {
   config: MissingValueHandlingConfig | undefined;
@@ -235,6 +235,9 @@ export const MissingValueHandler: React.FC<MissingValueHandlerProps> = ({
                     <div className="flex items-center gap-2 flex-shrink-0">
                       <Select
                         value={column.strategy}
+                        // A moved setting is read-only here; it's listed under
+                        // "Moved to Data Preprocessing", where it can be stopped.
+                        disabled={MOVED_STRATEGIES.has(column.strategy)}
                         onValueChange={(value) =>
                           handleStrategyChange(
                             column.columnName,

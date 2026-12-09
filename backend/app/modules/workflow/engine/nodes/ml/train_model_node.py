@@ -56,6 +56,9 @@ from app.modules.workflow.engine.workflow_state import SAVED_WORKFLOW_ID_KEY
 
 logger = logging.getLogger(__name__)
 
+# The seed every random train/validation split used before it could be set.
+DEFAULT_RANDOM_SEED = 42
+
 # Single-node tests used to run under a throwaway "test-trainModelNode-<time>" id,
 # so models they registered carry a marker no node can match again (68072).
 LEGACY_NODE_TEST_MARKER = re.compile(r"\[train-model-node:test-trainModelNode-\d+\]")
@@ -211,6 +214,8 @@ class TrainModelNode(BaseNode):
                 - featureColumns: List of feature column names (required)
                 - modelParameters: Dictionary of model-specific parameters (optional)
                 - validationSplit: Fraction for validation split (default: 0.2)
+                - randomSeed: Seed for the random train/validation split (default: 42,
+                            the value every run used before it could be set)
                 - splitMethod: "random" (default) or "time_based" — for time-based split,
                             the earliest (1 - validationSplit) fraction of rows (sorted by
                             dateColumn) is used for training and the latest fraction for
@@ -320,6 +325,7 @@ class TrainModelNode(BaseNode):
             feature_columns = config.get("featureColumns", [])
             model_parameters = config.get("modelParameters", {})
             validation_split = config.get("validationSplit", 0.2)
+            random_seed = config.get("randomSeed", DEFAULT_RANDOM_SEED)
             split_method = config.get("splitMethod", "random")
             date_column = config.get("dateColumn")
             hyperparameter_optimization = config.get("hyperparameterOptimization") or "none"
@@ -377,6 +383,7 @@ class TrainModelNode(BaseNode):
                     ),
                 )
             validation_split = training_checks.check_validation_split(validation_split)
+            random_seed = training_checks.check_random_seed(random_seed)
             training_checks.check_columns(target_column, feature_columns)
             optimization_config = training_checks.check_optimization_config(
                 hyperparameter_optimization, optimization_config
@@ -721,7 +728,7 @@ class TrainModelNode(BaseNode):
                     split_arrays = (X, y, baseline_series) if baseline_series is not None else (X, y)
                     try:
                         split_result = train_test_split(
-                            *split_arrays, test_size=validation_split, random_state=42,
+                            *split_arrays, test_size=validation_split, random_state=random_seed,
                             stratify=y if is_classification else None,
                         )
                     except ValueError as split_error:
@@ -739,7 +746,7 @@ class TrainModelNode(BaseNode):
                             "non-stratified split for this classification target."
                         )
                         split_result = train_test_split(
-                            *split_arrays, test_size=validation_split, random_state=42, stratify=None
+                            *split_arrays, test_size=validation_split, random_state=random_seed, stratify=None
                         )
                     if baseline_series is not None:
                         X_train, X_val, y_train, y_val, baseline_train, baseline_val = split_result

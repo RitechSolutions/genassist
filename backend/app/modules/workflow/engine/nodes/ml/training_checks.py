@@ -175,6 +175,20 @@ def check_validation_split(value: Any) -> float:
     return split
 
 
+MAX_RANDOM_SEED = 2**32 - 1
+
+
+def check_random_seed(value: Any) -> int:
+    """Random Seed as a whole number from 0 to 2**32 - 1 (what numpy accepts)."""
+    try:
+        number = float(value)
+    except (TypeError, ValueError):
+        number = float("nan")
+    if isinstance(value, bool) or not number.is_integer() or number < 0 or number > MAX_RANDOM_SEED:
+        _fail(f"Random Seed must be a whole number from 0 to {MAX_RANDOM_SEED:,} - got {format_value(value)}.")
+    return int(number)
+
+
 def check_columns(target_column: str, feature_columns: List[str]) -> None:
     if target_column in feature_columns:
         _fail(

@@ -230,6 +230,31 @@ export const analyzeTrainingFile = async (
   }
 };
 
+/** One tunable parameter of a model (hyperparameter_spaces.py in the backend). */
+export type ModelParameterSpec =
+  | { type: "int"; low: number; high: number; nullable?: boolean }
+  | { type: "float"; low: number; high: number; log?: boolean; nullable?: boolean }
+  | { type: "categorical"; choices: (string | number | boolean | null)[] };
+
+export interface SearchPlan {
+  parameters: Record<string, ModelParameterSpec>;
+  // How many models the search would train; null when no search runs.
+  plan: { candidates: number; cv_folds: number; fits: number } | null;
+  maxFits: number;
+}
+
+/** The model's parameter form and the size of the configured search. */
+export const getSearchPlan = async (request: {
+  modelType: string;
+  modelParameters: Record<string, unknown>;
+  hyperparameterOptimization: string;
+  optimizationConfig: Record<string, unknown>;
+}): Promise<SearchPlan> => {
+  const response = await apiRequest<SearchPlan>("POST", `${BASE}/search-plan`, request);
+  if (!response) throw new Error("Failed to load the model's parameters");
+  return response;
+};
+
 export const analyzeCSV = async (
   fileUrl: string,
   pythonCode?: string,

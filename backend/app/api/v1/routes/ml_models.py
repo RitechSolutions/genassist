@@ -792,6 +792,45 @@ async def get_training_data_limits() -> TrainingDataLimits:
     )
 
 
+class SearchPlanRequest(BaseModel):
+    modelType: str
+    modelParameters: dict[str, Any] = {}
+    hyperparameterOptimization: str = "none"
+    optimizationConfig: dict[str, Any] = {}
+
+
+@router.post("/search-plan", dependencies=[
+    Depends(auth),
+    Depends(permissions(P.MlModel.READ))
+])
+async def get_search_plan(plan_request: SearchPlanRequest = Body(...)) -> dict:
+    """The Train Model dialog's parameter form and search size estimate.
+
+    "parameters" is the model's curated parameter space (the same one the
+    search uses); "plan" is how many models the configured search would train
+    ({"candidates", "cv_folds", "fits"}), or None when no search runs or a
+    setting is not a number yet (e.g. a {{template}}); "maxFits" is the limit a
+    search may not exceed.
+    """
+    from app.modules.workflow.engine.nodes.ml import hyperparameter_optimization as hpo_module
+    from app.modules.workflow.engine.nodes.ml.hyperparameter_spaces import get_space
+
+    try:
+        plan = hpo_module.plan_search(
+            plan_request.modelType,
+            plan_request.modelParameters,
+            plan_request.hyperparameterOptimization,
+            plan_request.optimizationConfig,
+        )
+    except (TypeError, ValueError, OverflowError):
+        plan = None
+    return {
+        "parameters": get_space(plan_request.modelType),
+        "plan": plan,
+        "maxFits": settings.ML_HPO_MAX_FITS,
+    }
+
+
 @router.post("/analyze-file", dependencies=[
     Depends(auth),
     Depends(permissions(P.MlModel.READ))

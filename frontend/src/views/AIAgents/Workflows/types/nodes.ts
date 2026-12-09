@@ -582,6 +582,7 @@ export interface OptimizationConfig {
   nTrials?: number; // bayesian_optimization: number of Optuna trials
   timeoutSeconds?: number; // bayesian_optimization: optional wall-clock cap
   gridPoints?: number; // grid_search: discretization points per numeric parameter
+  randomPoints?: number; // random_search: values per numeric parameter to sample from (default: 8)
 }
 
 // Outlier handling: lives on the Train Model node (not the pre-split
@@ -743,6 +744,7 @@ export interface TrainModelNodeData extends BaseNodeData {
   featureColumns: string[]; // Feature column names
   modelParameters: Record<string, any>; // Model-specific parameters (fixed; excluded from search)
   validationSplit: number; // Train/validation split ratio
+  randomSeed?: number; // Seed for the random split (default: 42)
   splitMethod?: SplitMethod; // How to split train/validation data (default: "random")
   dateColumn?: string; // Date/timestamp column to sort by when splitMethod is "time_based"
   hyperparameterOptimization?: HyperparameterOptimizationMethod; // Search method (default: "none")
