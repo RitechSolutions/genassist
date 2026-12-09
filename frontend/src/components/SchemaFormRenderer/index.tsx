@@ -1,6 +1,6 @@
 import { FieldSchema, FieldValue } from '@/interfaces/dynamicFormSchemas.interface';
 import { FormFieldRenderer } from '@/components/FormFieldRenderer';
-import { isFieldVisible } from './schemaFormUtils';
+import { isAdvancedField, isFieldVisible } from './schemaFormUtils';
 
 interface SchemaFormRendererProps {
   schema: { fields: FieldSchema[] };
@@ -17,8 +17,9 @@ export function SchemaFormRenderer({
   showAdvanced,
   advancedOnly = false,
 }: SchemaFormRendererProps) {
-  const regularFields = schema.fields.filter((f) => f.required && isFieldVisible(f, connectionData));
-  const advancedFields = schema.fields.filter((f) => !f.required && isFieldVisible(f, connectionData));
+  const visibleFields = schema.fields.filter((f) => isFieldVisible(f, connectionData));
+  const regularFields = visibleFields.filter((f) => !isAdvancedField(f));
+  const advancedFields = visibleFields.filter(isAdvancedField);
 
   const fieldsToRender = advancedOnly ? advancedFields : [...regularFields, ...(showAdvanced ? advancedFields : [])];
 
