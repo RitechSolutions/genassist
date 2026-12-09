@@ -7,28 +7,40 @@ import {
   MessageCircle,
   MessageSquare,
   Sparkles,
+  TrendingUp,
+  Users,
+  Zap,
 } from "lucide-react";
 
-/**
- * Category color coding. The default and the primary "Support" domain resolve to
- * the app's own brand token (`hsl(var(--primary))`) so they stay on-brand and
- * theme-aware; the remaining domains get complementary hues since the design
- * system defines none for them.
- */
-export const CATEGORY_COLORS: Record<string, string> = {
-  "customer support": "hsl(var(--primary))",
-  support: "hsl(var(--primary))",
-  knowledge: "#6366F1", // indigo
-  hr: "#8B5CF6", // violet
-  "human resources": "#8B5CF6",
-  productivity: "#F59E0B", // amber
-  messaging: "#10B981", // emerald
-  sales: "#F43F5E", // rose
+const BRAND = "hsl(var(--primary))";
+
+export interface TemplateCategory {
+  name: string;
+  color: string;
+  icon: ElementType;
+}
+
+// Categories with their own color and icon. Any other category gets the brand color and the default icon.
+export const CATEGORIES: TemplateCategory[] = [
+  { name: "Customer Support", color: BRAND, icon: Headphones },
+  { name: "Knowledge", color: "#6366F1", icon: BookOpen },
+  { name: "HR", color: "#8B5CF6", icon: Users },
+  { name: "Productivity", color: "#F59E0B", icon: Zap },
+  { name: "Messaging", color: "#10B981", icon: MessageSquare },
+  { name: "Sales", color: "#F43F5E", icon: TrendingUp },
+];
+
+// Other names templates were saved under for the same categories.
+const ALIASES: Record<string, string> = { support: "customer support", "human resources": "hr" };
+
+const findCategory = (category?: string | null): TemplateCategory | undefined => {
+  const key = (category ?? "").trim().toLowerCase();
+  const name = ALIASES[key] ?? key;
+  return CATEGORIES.find((known) => known.name.toLowerCase() === name);
 };
 
 export function categoryColor(category?: string | null): string {
-  if (!category) return "hsl(var(--primary))";
-  return CATEGORY_COLORS[category.trim().toLowerCase()] ?? "hsl(var(--primary))";
+  return findCategory(category)?.color ?? BRAND;
 }
 
 const ICONS: Record<string, ElementType> = {
@@ -42,8 +54,23 @@ const ICONS: Record<string, ElementType> = {
   Sparkles,
 };
 
-export function iconFor(name?: string | null): ElementType {
-  return (name && ICONS[name]) || Sparkles;
+// A template's own icon, else its category's, else the default.
+export function iconFor(name?: string | null, category?: string | null): ElementType {
+  return (name && ICONS[name]) || findCategory(category)?.icon || Sparkles;
+}
+
+// What saving a template offers: the categories above, then any other one a template uses.
+export function categoryChoices(inUse: (string | null | undefined)[]): string[] {
+  const seen = new Set<string>();
+  const others: string[] = [];
+  for (const raw of inUse) {
+    const name = raw?.trim().replace(/\s+/g, " ");
+    if (!name || findCategory(name) || seen.has(name.toLowerCase())) continue;
+    seen.add(name.toLowerCase());
+    others.push(name);
+  }
+  others.sort((a, b) => a.localeCompare(b));
+  return [...CATEGORIES.map((category) => category.name), ...others];
 }
 
 /** Human-readable capability labels for raw workflow node types. */

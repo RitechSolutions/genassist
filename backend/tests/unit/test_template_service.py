@@ -21,7 +21,7 @@ async def test_opening_a_template_cleans_rows_stored_under_older_rules():
         graph={"nodes": [{"id": "n1", "type": "slackMessageNode", "data": slack}], "edges": []},
         is_deleted=False,
         created_by=user_id,
-        status=TemplateStatus.APPROVED,
+        status=TemplateStatus.PRIVATE,
     )
     master = AsyncMock()
     master.get_by_id.return_value = None
@@ -36,7 +36,8 @@ async def test_opening_a_template_cleans_rows_stored_under_older_rules():
     service._master_repo = master_repo
 
     own = await service.get_template(row.id, user_id)
-    master.get_by_id.return_value = row
+    # the same row as an approved shared copy
+    master.get_by_id.return_value = SimpleNamespace(**{**vars(row), "status": TemplateStatus.APPROVED})
     shared = await service.get_template(row.id, uuid4())
 
     for read in (own, shared):
