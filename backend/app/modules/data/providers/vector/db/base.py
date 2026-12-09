@@ -133,6 +133,9 @@ class SearchResult(BaseModel):
 class BaseVectorDB(ABC):
     """Base abstract class for vector database providers"""
 
+    # True when add_vectors replaces a vector whose id is already stored instead of adding a second one
+    replaces_existing_ids: bool = False
+
     def __init__(self, config: VectorDBConfig):
         self.config = config
         self.client = None

@@ -6,7 +6,8 @@ chunking, embedding, and vector database components.
 """
 
 import logging
-from typing import List, Dict, Any, Union, cast
+from dataclasses import dataclass
+from typing import List, Dict, Any, Optional, Union, cast
 from .db import SearchResult as DBSearchResult
 from ..base import BaseDataProvider
 from ..models import KnowledgeSearchError, SearchResult, StoredDocument
@@ -17,6 +18,19 @@ from .db.base import BaseVectorDB
 from .chunking.base import BaseChunker
 
 logger = logging.getLogger(__name__)
+
+# Leftover pieces of a previous version are deleted in batches; pgvector uses one query parameter per id
+LEFTOVER_DELETE_BATCH = 500
+
+
+@dataclass
+class _NewPieces:
+    """A document's new pieces, embedded and ready to store."""
+
+    ids: List[str]
+    vectors: List[List[float]]
+    metadatas: List[Dict[str, Any]]
+    contents: List[str]
 
 
 class VectorProvider(BaseDataProvider):
@@ -74,7 +88,7 @@ class VectorProvider(BaseDataProvider):
         metadata: Union[Dict[str, Any], None] = None
     ) -> bool:
         """
-        Add a document to the vector store
+        Add or replace a document; a stored version stays until the new one is embedded and written.
 
         Args:
             doc_id: Document identifier
@@ -99,48 +113,70 @@ class VectorProvider(BaseDataProvider):
             metadata["kb_id"] = self.knowledge_base_id
             metadata["doc_id"] = doc_id
 
-            # Delete existing document first
-            await self.delete_document(doc_id)
-
-            # Chunk the document
-            chunks = self.chunker.chunk_text(content, metadata)
-            if not chunks:
-                logger.warning(f"No chunks created for document {doc_id}")
+            pieces = await self._embedded_pieces(doc_id, content, metadata)
+            if pieces is None:
                 return False
-
-            # Generate embeddings for chunks
-            chunk_texts = [chunk.content for chunk in chunks]
-            texts_to_embed = [chunk.embedding_text or chunk.content for chunk in chunks]
-            embeddings = await self.embedder.embed_texts(texts_to_embed)
-
-            if len(embeddings) != len(chunks):
-                logger.error(f"Embedding count mismatch for document {doc_id}")
-                return False
-
-            # Prepare data for vector database
-            chunk_ids = [f"{doc_id}_chunk_{chunk.index}" for chunk in chunks]
-            chunk_metadatas = [chunk.metadata for chunk in chunks]
-
-            # Add to vector database
-            success = await self.vector_db.add_vectors(
-                ids=chunk_ids,
-                vectors=embeddings,
-                metadatas=chunk_metadatas,
-                contents=chunk_texts
-            )
-
-            if success:
-                logger.debug(
-                    f"Added document {doc_id} with {len(chunks)} chunks")
-            else:
-                logger.error(
-                    f"Failed to add document {doc_id} to vector database")
-
-            return success
+            return await self._store_pieces(doc_id, pieces)
 
         except Exception as e:
             logger.error(f"Failed to add document {doc_id}: {e}")
             return False
+
+    async def _embedded_pieces(self, doc_id: str, content: str, metadata: Dict[str, Any]) -> Optional[_NewPieces]:
+        """The new version's pieces with their embeddings, or None; nothing stored is touched here."""
+        chunks = self.chunker.chunk_text(content, metadata)
+        if not chunks:
+            logger.warning(f"No chunks created for document {doc_id}")
+            return None
+        texts_to_embed = [chunk.embedding_text or chunk.content for chunk in chunks]
+        embeddings = await self.embedder.embed_texts(texts_to_embed)
+        if len(embeddings) != len(chunks):
+            logger.error(f"Embedding count mismatch for document {doc_id}")
+            return None
+        return _NewPieces(
+            ids=[f"{doc_id}_chunk_{chunk.index}" for chunk in chunks],
+            vectors=embeddings,
+            metadatas=[chunk.metadata for chunk in chunks],
+            contents=[chunk.content for chunk in chunks],
+        )
+
+    async def _store_pieces(self, doc_id: str, pieces: _NewPieces) -> bool:
+        replaces_in_place = getattr(self.vector_db, "replaces_existing_ids", False)
+        if replaces_in_place:
+            return await self._replace_in_place(doc_id, pieces)
+        # A store that would keep a second copy of a rewritten id is cleared first, as before
+        await self.delete_document(doc_id)
+        return await self._write_pieces(doc_id, pieces)
+
+    async def _replace_in_place(self, doc_id: str, pieces: _NewPieces) -> bool:
+        """Writes over the stored pieces, then removes the stored pieces the new version no longer has."""
+        stored_ids = await self.vector_db.get_all_ids({"doc_id": doc_id})
+        if not await self._write_pieces(doc_id, pieces):
+            return False
+        new_ids = set(pieces.ids)
+        leftover_ids = [piece_id for piece_id in stored_ids if piece_id not in new_ids]
+        await self._delete_leftover_pieces(doc_id, leftover_ids)
+        return True
+
+    async def _delete_leftover_pieces(self, doc_id: str, leftover_ids: List[str]) -> None:
+        for start in range(0, len(leftover_ids), LEFTOVER_DELETE_BATCH):
+            batch = leftover_ids[start:start + LEFTOVER_DELETE_BATCH]
+            if not await self.vector_db.delete_vectors(batch):
+                logger.error(
+                    f"{len(leftover_ids) - start} pieces of the previous version of document {doc_id} "
+                    f"could not be removed; the next update removes them"
+                )
+                return
+
+    async def _write_pieces(self, doc_id: str, pieces: _NewPieces) -> bool:
+        success = await self.vector_db.add_vectors(
+            ids=pieces.ids, vectors=pieces.vectors, metadatas=pieces.metadatas, contents=pieces.contents
+        )
+        if success:
+            logger.debug(f"Added document {doc_id} with {len(pieces.ids)} chunks")
+        else:
+            logger.error(f"Failed to add document {doc_id} to vector database")
+        return success
 
     async def delete_document(self, doc_id: str) -> bool:
         """

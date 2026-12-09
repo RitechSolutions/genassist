@@ -18,6 +18,9 @@ logger = logging.getLogger(__name__)
 class PgVectorDB(BaseVectorDB):
     """pgvector vector database provider using PostgreSQL"""
 
+    # add_vectors writes in one transaction with ON CONFLICT (id) DO UPDATE
+    replaces_existing_ids = True
+
     def __init__(self, config: VectorDBConfig):
         super().__init__(config)
         self.engine: Optional[AsyncEngine] = None
