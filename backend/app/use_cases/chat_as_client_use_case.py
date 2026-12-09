@@ -383,6 +383,12 @@ async def process_conversation_update_with_agent(
 
         model.metadata["thread_id"] = str(conversation_id)
 
+        # Only the live voice route may supply live_result; a client's copy would replace the agent's reply.
+        if not live_voice:
+            model.metadata = {
+                key: value for key, value in model.metadata.items() if "live_result" not in key.split(".")
+            }
+
         # Inject audio data into metadata for the workflow engine (base64, in-memory only)
         if audio_bytes:
             model.metadata["audio_data"] = base64.b64encode(audio_bytes).decode("utf-8")
