@@ -8,6 +8,7 @@ from fastapi import APIRouter, Depends, HTTPException
 from fastapi_injector import Injected
 from app.core.permissions.constants import Permissions as P
 from app.auth.dependencies import auth, permissions
+from app.auth.dependencies_agent_security import require_own_agent
 from app.auth.utils import api_key_header
 from app.cache.redis_cache import invalidate_agent_cache
 from app.core.exceptions.error_messages import ErrorKey
@@ -56,6 +57,7 @@ async def switch_agent(
 
 @router.post("/{agent_id}/query/{thread_id}", response_model=Dict[str, Any], dependencies=[
         Depends(auth),
+        Depends(require_own_agent),
     ])
 async def query_agent(
         agent_id: UUID,
