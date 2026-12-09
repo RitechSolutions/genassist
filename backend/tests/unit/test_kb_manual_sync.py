@@ -17,6 +17,7 @@ from app.core.exceptions.error_messages import ErrorKey
 from app.core.exceptions.exception_classes import AppException
 from app.core.utils import background_tasks
 from app.modules.data import manual_sync_runs
+from app.modules.data.load_result import DocumentNotLoadedError
 from app.modules.data.manual_sync_runs import ManualSyncRunStore
 from app.services.agent_knowledge import KnowledgeBaseService
 from app.services.datasources import DataSourceService
@@ -794,7 +795,7 @@ async def test_sync_now_reports_files_the_file_sync_could_not_load(batch_env, mo
         return SimpleNamespace(name=item, filename=item, length=5, last_modified=None, seek=lambda _: None, read=lambda: b"hello")
 
     async def refuse_every_document(*args, **kwargs):
-        raise kb_batch_tasks.DocumentNotLoadedError("not loaded")
+        raise DocumentNotLoadedError("not loaded")
 
     async def remove_document(kb, doc_id):
         return {"vector": True}
@@ -818,5 +819,5 @@ async def test_sync_now_reports_files_the_file_sync_could_not_load(batch_env, mo
 
     status = await store.status(TENANT, KB_ID)
     assert status["status"] == "failed"
-    assert status["error"] == FILES_NOT_LOADED
+    assert status["error"] == "2 of 2 file(s) were not synced. in/a.txt: not loaded; in/b.txt: not loaded."
     assert moved == []
