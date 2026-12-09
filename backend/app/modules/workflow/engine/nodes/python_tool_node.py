@@ -6,8 +6,8 @@ from typing import Dict, Any
 import logging
 
 from app.modules.workflow.engine.base_node import BaseNode
-from app.modules.workflow.engine.node_result import node_failure
-from app.modules.workflow.utils import execute_python_code
+from app.modules.workflow.engine.node_result import SCRIPT_FAILED, node_failure
+from app.modules.workflow.utils import execute_python_code, script_error
 
 logger = logging.getLogger(__name__)
 
@@ -42,8 +42,11 @@ class PythonToolNode(BaseNode):
         try:
             # Execute the Python code with resolved params from code_params
             response = await execute_python_code(code, self.code_params or {})
+            failure = script_error(response)
             if unwrap:
                 response = response.get("result", None)
+            if failure:
+                return node_failure(f"Python tool script failed: {failure}", code=SCRIPT_FAILED, output=response)
             return response
 
         except Exception as e:

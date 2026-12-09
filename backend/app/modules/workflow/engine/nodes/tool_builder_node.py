@@ -8,7 +8,7 @@ import re
 from typing import Any, Dict, List, Set
 
 from app.modules.workflow.engine.base_node import BaseNode
-from app.modules.workflow.engine.node_result import INPUT_REJECTED, input_rejection, node_failure
+from app.modules.workflow.engine.node_result import INPUT_REJECTED, SCRIPT_FAILED, input_rejection, node_failure
 from app.modules.workflow.engine.utils import _is_in_string_context
 from app.modules.workflow.engine.workflow_state import (
     SAVED_WORKFLOW_ID_KEY,
@@ -54,7 +54,8 @@ def _finished_on_other_branches(
 ) -> List[str]:
     """Names of the tool's own steps that finished on a branch not leading into a failed step."""
     in_tool_chain = _connected_node_ids(edges, [start_node_id], forward=True)
-    failed_node_ids = [failure["node_id"] for failure in blocking_failures]
+    # The steps feeding a script that raised had already run in full and may have acted.
+    failed_node_ids = [failure["node_id"] for failure in blocking_failures if failure.get("code") != SCRIPT_FAILED]
     leading_into_failure = _connected_node_ids(edges, failed_node_ids, forward=False)
     names = []
     for node in state.finished_nodes():
@@ -177,11 +178,11 @@ class ToolBuilderNode(BaseNode):
         if isinstance(state.output, dict) and state.output.get("status") == "awaiting_input":
             raise WorkflowPausedException(state.output)
 
-        blocking_failures = state.blocking_failures()
-        if blocking_failures:
+        failures = state.blocking_failures() or state.failed_last_step()
+        if failures:
             finished_steps = _finished_on_other_branches(
-                state, workflow_config["edges"], start_node_id, blocking_failures
+                state, workflow_config["edges"], start_node_id, failures
             )
-            return _subflow_failure(blocking_failures, finished_steps)
+            return _subflow_failure(failures, finished_steps)
 
         return state.get_last_node_output()

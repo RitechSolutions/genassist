@@ -6,10 +6,12 @@ import pytest
 import app.modules.workflow.utils as workflow_utils
 from app.core.exceptions.exception_classes import AppException
 from app.modules.workflow.engine.node_result import is_node_failure
-from app.modules.workflow.engine.nodes import data_mapper_node, external_agent_node
+from app.modules.workflow.engine.nodes import data_mapper_node, external_agent_node, python_tool_node
 from app.modules.workflow.engine.nodes.data_mapper_node import DataMapperNode
 from app.modules.workflow.engine.nodes.external_agent_node import ExternalAgentNode
 from app.modules.workflow.engine.nodes.ml import ml_utils
+from app.modules.workflow.engine.nodes.python_tool_node import PythonToolNode
+from app.modules.workflow.engine.workflow_engine import WorkflowEngine
 from app.modules.workflow.engine.workflow_state import WorkflowState
 
 RUNNER_ERROR = {"error": "Execution timed out after 600 seconds", "traceback": "", "output": "", "errors": ""}
@@ -83,6 +85,125 @@ async def test_data_mapper_none_result_with_a_warning_stays_success(monkeypatch)
 
     assert state.node_execution_status["m1"]["status"] == "success"
     assert returned == NONE_WITH_WARNING
+
+
+OWN_ERROR_RESULT = {"result": {"error": "Order not found"}, "output": "", "errors": ""}
+
+
+async def _run_python_tool(monkeypatch, response, unwrap=False):
+    async def runner(*_args, **_kwargs):
+        return dict(response)
+
+    monkeypatch.setattr(python_tool_node, "execute_python_code", runner)
+    node = {"id": "p1", "type": "pythonCodeNode", "data": {"name": "Lookup", "code": "x = 1", "unwrap": unwrap}}
+    state = WorkflowState(
+        workflow={"nodes": [node], "source_edges": {}, "target_edges": {}},
+        initial_values={},
+        thread_id="thread-1",
+    )
+    returned = await PythonToolNode("p1", node, state).execute()
+    return state, returned
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("unwrap", [False, True])
+@pytest.mark.parametrize(
+    ("response", "error"),
+    [
+        (SCRIPT_ERROR, "Python tool script failed: Error processing parameters: KeyError: 'x'"),
+        (RUNNER_ERROR, "Python tool script failed: Execution timed out after 600 seconds"),
+    ],
+)
+async def test_python_tool_that_raises_is_recorded_and_flows_unchanged(monkeypatch, response, error, unwrap):
+    state, returned = await _run_python_tool(monkeypatch, response, unwrap=unwrap)
+
+    assert state.node_execution_status["p1"]["status"] == "failed"
+    assert state.node_execution_status["p1"]["error"] == error
+    assert state.get_node_output("p1") == (None if unwrap else response)
+    assert is_node_failure(returned) is not None
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("response", [STDERR_ONLY, NONE_WITH_WARNING, OWN_ERROR_RESULT])
+async def test_python_tool_without_a_script_error_stays_success(monkeypatch, response):
+    state, returned = await _run_python_tool(monkeypatch, response)
+
+    assert state.node_execution_status["p1"]["status"] == "success"
+    assert returned == response
+
+
+def _tool_with_steps(*steps):
+    nodes = [
+        {"id": "agent", "type": "agentNode", "data": {"name": "Shop assistant"}},
+        {
+            "id": "tool",
+            "type": "toolBuilderNode",
+            "data": {
+                "name": "Look up order",
+                "description": "Looks up an order",
+                "inputSchema": {"order": {"type": "string", "required": True}},
+                "forwardTemplate": '{"source.order":"{{direct_input.parameters.order}}"}',
+            },
+        },
+        *steps,
+    ]
+    chain = ["tool", *[step["id"] for step in steps]]
+    edges = [{"source": "tool", "target": "agent", "sourceHandle": "output_tool", "targetHandle": "input_tools"}]
+    for source, target in zip(chain, chain[1:]):
+        handle = "starter_processor" if source == "tool" else "output"
+        edges.append({"source": source, "target": target, "sourceHandle": handle, "targetHandle": "input"})
+    engine = WorkflowEngine({"id": "wf-shop", "nodes": nodes, "edges": edges})
+    state = WorkflowState(workflow=engine.get_workflow(), thread_id="shop-thread-1", initial_values={"message": "Hi"})
+    return engine.executable_node("agent", state).get_connected_nodes("tools")[0], state
+
+
+LOOKUP_STEP = {"id": "lookup", "type": "pythonCodeNode", "data": {"name": "Lookup", "code": "x = 1"}}
+
+
+@pytest.mark.asyncio
+async def test_a_tool_whose_python_step_raised_is_a_failed_tool_call(monkeypatch):
+    monkeypatch.setattr(python_tool_node, "execute_python_code", _runner_error)
+    tool, state = _tool_with_steps(LOOKUP_STEP)
+
+    answer = await tool.invoke(order="A1")
+
+    assert str(answer).startswith("ERROR: the 'look_up_order' tool did not complete successfully")
+    assert state.tool_events[-1]["status"] == "failed"
+    assert state.tool_events[-1]["error"] == "Lookup: Python tool script failed: Execution timed out after 600 seconds"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("module", "lookup", "failure"),
+    [
+        (python_tool_node, LOOKUP_STEP, "Python tool script failed"),
+        (python_tool_node, {**LOOKUP_STEP, "data": {**LOOKUP_STEP["data"], "unwrap": True}}, "Python tool script failed"),
+        (data_mapper_node, {**MAPPER, "id": "lookup", "data": {**MAPPER["data"], "name": "Lookup"}}, "Data mapper script failed"),
+    ],
+)
+async def test_a_tool_whose_script_step_raised_names_the_steps_that_already_ran(monkeypatch, module, lookup, failure):
+    monkeypatch.setattr(module, "execute_python_code", _runner_error)
+    create = {"id": "create", "type": "templateNode", "data": {"name": "Create the ticket", "template": "Ticket created"}}
+    tool, _ = _tool_with_steps(create, lookup)
+
+    answer = await tool.invoke(order="A1")
+
+    assert str(answer).startswith(
+        "ERROR: the 'look_up_order' tool only partly ran. These steps finished: Create the ticket. "
+        f"Failed: Lookup: {failure}: Execution timed out after 600 seconds."
+    )
+
+
+@pytest.mark.asyncio
+async def test_a_tool_that_recovers_after_a_failed_step_still_succeeds(monkeypatch):
+    monkeypatch.setattr(python_tool_node, "execute_python_code", _runner_error)
+    reply = {"id": "reply", "type": "templateNode", "data": {"name": "Reply", "template": "Order not found"}}
+    tool, state = _tool_with_steps(LOOKUP_STEP, reply)
+
+    answer = await tool.invoke(order="A1")
+
+    assert answer == "Order not found"
+    assert state.tool_events[-1]["status"] == "succeeded"
 
 
 async def _map_external_response(monkeypatch, response):
