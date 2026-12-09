@@ -1,11 +1,11 @@
 import {
   BadgeCheck,
+  Calculator,
   GitFork,
   Languages,
   LifeBuoy,
   Newspaper,
   Package,
-  Send,
   ShieldCheck,
   type LucideIcon,
 } from "lucide-react";
@@ -41,10 +41,10 @@ export const BUILDER_EXAMPLES: BuilderExample[] = [
       "Talk to website visitors, collect their name, company and what they need, score the lead from 1 to 5 and post a summary to Slack.",
   },
   {
-    label: "Telegram support bot",
-    icon: Send,
+    label: "Price quote",
+    icon: Calculator,
     prompt:
-      "Create a Telegram bot that answers questions about our products and hands over to a person when the customer asks for one.",
+      "Ask the customer which plan they want and how many seats they need, calculate the price with 15% off for yearly billing, and reply with a clear quote.",
   },
   {
     label: "Summarize and translate",
@@ -53,10 +53,10 @@ export const BUILDER_EXAMPLES: BuilderExample[] = [
       "Take any message, summarize it in two sentences and translate the summary into English, Spanish and German.",
   },
   {
-    label: "Approval before sending",
+    label: "Block unsafe messages",
     icon: ShieldCheck,
     prompt:
-      "Draft a reply email to the customer, show it to a person for approval, and send it with Gmail only once they approve.",
+      "Check every incoming message for prompt attacks and abusive language and reply with a polite refusal when one is found; otherwise answer the question from our knowledge base.",
   },
   {
     label: "Order status lookup",
