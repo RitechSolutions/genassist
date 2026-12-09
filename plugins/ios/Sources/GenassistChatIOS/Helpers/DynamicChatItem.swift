@@ -89,15 +89,15 @@ public func parseInteractiveContentBlocks(_ text: String) -> [ChatContentBlock] 
             if let data = jsonString.data(using: .utf8) {
                 // Try to decode as ScheduleItem first
                 if let scheduleItem = try? JSONDecoder().decode(ScheduleItem.self, from: data) {
-                    print("DEBUG: Successfully parsed ScheduleItem with \(scheduleItem.restaurants.count) restaurants")
+                    GenassistLog.debug("Parsed ScheduleItem with \(scheduleItem.restaurants.count) restaurants")
                     results.append(.schedule(scheduleItem))
                 }
                 // If that fails, try to decode as array of DynamicChatItem
                 else if let items = try? JSONDecoder().decode([DynamicChatItem].self, from: data) {
-                    print("DEBUG: Successfully parsed DynamicChatItem array with \(items.count) items")
+                    GenassistLog.debug("Parsed DynamicChatItem array with \(items.count) items")
                     results.append(.items(items))
                 } else {
-                    print("DEBUG: Failed to parse JSON: \(jsonString)")
+                    GenassistLog.debug("Failed to parse JSON block (\(jsonString.count) characters)")
                 }
             }
         } else if match.type == "options" {
