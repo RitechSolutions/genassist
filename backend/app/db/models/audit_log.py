@@ -5,8 +5,9 @@ from sqlalchemy import UUID, Column, DateTime, Index, Integer, String, Text, eve
 from sqlalchemy.ext.declarative import DeclarativeMeta
 from sqlalchemy.inspection import inspect
 from sqlalchemy.orm import Session, attributes
+from starlette_context import context
 
-from app.auth.utils import get_current_user_id
+from app.auth.utils import get_acting_user_id, get_current_user_id
 from app.core.utils.date_time_utils import utc_now
 from app.core.utils.sensitive_data_utils import redact_sensitive_substrings
 from app.db.base import Base
@@ -141,6 +142,15 @@ def field_changes(log: AuditLogModel) -> dict[str, tuple]:
     return {}
 
 
+def _outside_request() -> bool:
+    """True for seeds and background jobs. Only they may set created_by or
+    updated_by themselves; in a request, whatever a client sent is replaced."""
+    return not context.exists()
+
+
+# Audit rows record get_acting_user_id(): the person behind the change, or
+# None for a background job, even when the job runs as a user (run_as_user).
+
 # Event listener for logging changes
 @event.listens_for(Session, "before_flush")
 def before_flush(session, flush_context, instances):
@@ -153,8 +163,16 @@ def before_flush(session, flush_context, instances):
         if inspect(instance, raiseerr=False) is None:
             continue
 
-        tablename = instance.__tablename__
-        setattr(instance, "created_by", get_current_user_id())
+        # The current user always wins, so a request can't name someone else.
+        # Seeds and background jobs with no user keep a value the code set.
+        current_user_id = get_current_user_id()
+        keep_preset = (
+            current_user_id is None
+            and _outside_request()
+            and getattr(instance, "created_by", None) is not None
+        )
+        if not keep_preset:
+            instance.created_by = current_user_id
 
     for instance in session.dirty:
         if isinstance(
@@ -167,7 +185,11 @@ def before_flush(session, flush_context, instances):
         tablename = instance.__tablename__
         state = attributes.instance_state(instance)
         record_id = getattr(instance, "id")  # Get record ID
-        setattr(instance, "updated_by", get_current_user_id())
+        # A background job with no user keeps the last editor; the audit row
+        # below still records the change itself.
+        current_user_id = get_current_user_id()
+        if current_user_id is not None or not _outside_request():
+            instance.updated_by = current_user_id
 
         changes = {}
         column_keys = {c.key for c in inspect(instance).mapper.column_attrs}
@@ -195,7 +217,7 @@ def before_flush(session, flush_context, instances):
             action_name="Update",
             json_changes=json.dumps(changes, cls=AlchemyEncoder),
             modified_at=utc_now(),
-            modified_by=get_current_user_id(),
+            modified_by=get_acting_user_id(),
         )
         session.add(audit_log)
 
@@ -218,7 +240,7 @@ def before_flush(session, flush_context, instances):
             action_name="Delete",  # Special column to mark deletion
             json_changes=json.dumps(payload),
             modified_at=utc_now(),
-            modified_by=get_current_user_id(),
+            modified_by=get_acting_user_id(),
         )
         session.add(audit_log)
 
@@ -244,6 +266,6 @@ def after_flush(session, flush_context):
             action_name="Insert",
             json_changes=json.dumps(payload),
             modified_at=utc_now(),
-            modified_by=get_current_user_id(),
+            modified_by=get_acting_user_id(),
         )
         session.add(audit_log)
