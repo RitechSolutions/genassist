@@ -745,6 +745,7 @@ export interface TrainModelNodeData extends BaseNodeData {
   modelParameters: Record<string, any>; // Model-specific parameters (fixed; excluded from search)
   validationSplit: number; // Train/validation split ratio
   randomSeed?: number; // Seed for the random split (default: 42)
+  splitGapDays?: number; // Time-based split: days before validation left out of training
   splitMethod?: SplitMethod; // How to split train/validation data (default: "random")
   dateColumn?: string; // Date/timestamp column to sort by when splitMethod is "time_based"
   hyperparameterOptimization?: HyperparameterOptimizationMethod; // Search method (default: "none")

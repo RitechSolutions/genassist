@@ -169,6 +169,8 @@ export interface CSVAnalysisResult {
     // ordinal encoding; categories_truncated is set when there are more.
     categories?: string[];
     categories_truncated?: boolean;
+    // Holds dates or times: offered as a time-based split's date column.
+    is_date?: boolean;
     min?: number | null;
     max?: number | null;
   }>;

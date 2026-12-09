@@ -221,12 +221,16 @@ class TrainModelNode(BaseNode):
                 - validationSplit: Fraction for validation split (default: 0.2)
                 - randomSeed: Seed for the random train/validation split (default: 42,
                             the value every run used before it could be set)
-                - splitMethod: "random" (default) or "time_based" — for time-based split,
+                - splitMethod: "random" or "time_based" (the default when dateColumn is
+                            set, else "random") — for time-based split,
                             the earliest (1 - validationSplit) fraction of rows (sorted by
                             dateColumn) is used for training and the latest fraction for
                             validation, with no shuffling.
                 - dateColumn: Name of the date/timestamp column to sort by (required when
                             splitMethod is "time_based")
+                - splitGapDays: Optional gap for a time-based split, in days (fractions
+                            for hours): training rows dated within it before the first
+                            validation row are left out.
                 - hyperparameterOptimization: "none" (default), "random_search", "grid_search",
                             or "bayesian_optimization" — searches a curated per-model-type space
                             (see hyperparameter_spaces.py) instead of a single fixed-params fit.
@@ -331,8 +335,13 @@ class TrainModelNode(BaseNode):
             model_parameters = config.get("modelParameters", {})
             validation_split = config.get("validationSplit", 0.2)
             random_seed = config.get("randomSeed", DEFAULT_RANDOM_SEED)
-            split_method = config.get("splitMethod", "random")
             date_column = config.get("dateColumn")
+            # Data with a date column is split by time unless told otherwise
+            # (GEN-81, 2.21): a random split lets a model learn from rows
+            # after the ones it is scored on, so it scores better than it will
+            # do in real use. Saved workflows always store their split method.
+            split_method = config.get("splitMethod") or ("time_based" if date_column else "random")
+            split_gap_days = config.get("splitGapDays")
             hyperparameter_optimization = config.get("hyperparameterOptimization") or "none"
             optimization_config = config.get("optimizationConfig") or {}
             scaling_method = config.get("scalingMethod", "auto").lower()
@@ -389,6 +398,7 @@ class TrainModelNode(BaseNode):
                 )
             validation_split = training_checks.check_validation_split(validation_split)
             random_seed = training_checks.check_random_seed(random_seed)
+            split_gap_days = training_checks.check_split_gap(split_gap_days)
             training_checks.check_columns(target_column, feature_columns)
             optimization_config = training_checks.check_optimization_config(
                 hyperparameter_optimization, optimization_config
@@ -715,6 +725,7 @@ class TrainModelNode(BaseNode):
             # validation-row statistics into training, which for a time-based
             # split defeats the entire point (keeping "future" rows out of
             # training rather than just out of the raw feature matrix).
+            split_gap_warning: Optional[str] = None
             # GEN-81 (1.17): each row's position travels with it as a hidden
             # column, so the baseline is scored on exactly the model's
             # validation rows and the split's date ranges can be told.
@@ -736,6 +747,30 @@ class TrainModelNode(BaseNode):
                     if baseline_series is not None:
                         baseline_train = baseline_series.iloc[:split_idx]
                         baseline_val = baseline_series.iloc[split_idx:]
+                    # Gap (GEN-81, 2.21): training rows within the gap before
+                    # the first validation date are left out, so the model
+                    # isn't scored on rows right after ones it learned from.
+                    if split_gap_days and row_dates is not None:
+                        keep = self._outside_split_gap(row_dates, X_train.index, X_val.index, split_gap_days)
+                        if keep is not None and not keep.all():
+                            if not keep.any():
+                                raise AppException(
+                                    error_key=ErrorKey.INTERNAL_ERROR,
+                                    error_detail=(
+                                        f"A gap of {training_checks.format_value(split_gap_days)} day(s) before the "
+                                        "validation rows leaves no training rows. Use a smaller gap or a smaller "
+                                        "Validation Split."
+                                    ),
+                                )
+                            gap_rows = int((~keep).sum())
+                            X_train, y_train = X_train[keep], y_train[keep]
+                            if baseline_train is not None:
+                                baseline_train = baseline_train[keep]
+                            split_gap_warning = (
+                                f"Left out {gap_rows} training row(s) dated within "
+                                f"{training_checks.format_value(split_gap_days)} day(s) before the first "
+                                "validation row (the split's gap)."
+                            )
                     logger.info(
                         f"Time-based split on '{date_column}': {len(X_train)} training samples "
                         f"(earliest), {len(X_val)} validation samples (latest)"
@@ -779,7 +814,7 @@ class TrainModelNode(BaseNode):
             # Rows a training step leaves out (outlier removal, unusable
             # ratio-target baselines) - told to the user in the result's
             # "warnings" rather than only logged.
-            dropped_row_warnings: List[str] = []
+            dropped_row_warnings: List[str] = [split_gap_warning] if split_gap_warning else []
 
             # Handle outliers — bounds (IQR quartiles or z-score mean/std) are
             # computed from the training split only. Capping applies them to
@@ -2655,6 +2690,20 @@ class TrainModelNode(BaseNode):
 
         model.fit(X_train, y_train)
         return model
+
+    @staticmethod
+    def _outside_split_gap(
+        row_dates: pd.Series, train_index: pd.Index, val_index: pd.Index, gap_days: float
+    ) -> Optional[np.ndarray]:
+        """Which training rows are dated before the gap that ends at the first
+        validation date; None when the validation rows have no date."""
+        validation_start = pd.to_datetime(row_dates.reindex(val_index), errors="coerce").min()
+        if pd.isna(validation_start):
+            return None
+        cutoff = validation_start - pd.Timedelta(days=gap_days)
+        train_dates = pd.to_datetime(row_dates.reindex(train_index), errors="coerce")
+        # A training row without a date is kept: it was never in the gap.
+        return (train_dates.isna() | (train_dates < cutoff)).to_numpy()
 
     def _evaluate_model(
         self, model, X_val: pd.DataFrame, y_val: pd.Series, is_classification: bool,

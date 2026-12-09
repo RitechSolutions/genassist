@@ -607,6 +607,30 @@ DATETIME_PARTS = ("year", "month", "day", "day_of_week", "quarter", "hour", "is_
 _DAY_MONTH_YEAR = re.compile(r"^\s*(\d{1,2})[/.\-](\d{1,2})[/.\-](\d{4}|\d{2})(?!\d)")
 
 
+_DATE_SAMPLE_SIZE = 200
+_DATE_SHARE = 0.9
+# A date or time has a separator; plain numbers ("2024", "12") and codes don't
+# count as dates even where pandas could read them as one.
+_DATE_SEPARATOR = re.compile(r"\d[-/.:]\d|\d{1,2} [A-Za-z]{3}|[A-Za-z]{3} \d")
+
+
+def looks_like_dates(values: pd.Series) -> bool:
+    """Whether a column holds dates or times: a datetime dtype, or text of
+    which at least 90% of a sample (up to 200 values) reads as dates."""
+    if pd.api.types.is_datetime64_any_dtype(values):
+        return True
+    if pd.api.types.is_numeric_dtype(values) or pd.api.types.is_bool_dtype(values):
+        return False
+    sample = values.dropna().astype(str).str.strip()
+    sample = sample[sample != ""].head(_DATE_SAMPLE_SIZE)
+    if sample.empty or not sample.str.contains(_DATE_SEPARATOR).mean() >= _DATE_SHARE:
+        return False
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")
+        parsed = pd.to_datetime(sample, errors="coerce", format="mixed")
+    return bool(parsed.notna().mean() >= _DATE_SHARE)
+
+
 def numeric_date_order(values: Any) -> Dict[str, Any]:
     """Whether a column's numeric dates (01/02/2024) put the day or the month first.
 
@@ -1999,6 +2023,10 @@ def analyze_dataframe(df: pd.DataFrame) -> Dict[str, Any]:
                     or pd.api.types.is_bool_dtype(df[col])
                 )
                 col_info["type"] = "categorical" if is_categorical else "other"
+                if looks_like_dates(df[col]):
+                    # Offered as the date column of a time-based split, which
+                    # Train Model uses by default when the data has one (GEN-81).
+                    col_info["is_date"] = True
                 col_info["unique_count"] = int(df[col].nunique())
                 col_info["category_count"] = int(df[col].nunique())
                 if is_categorical:

@@ -178,6 +178,19 @@ def check_validation_split(value: Any) -> float:
 MAX_RANDOM_SEED = 2**32 - 1
 
 
+def check_split_gap(value: Any) -> Optional[float]:
+    """The split's gap in days (0 or more, fractions for hours), or None for no gap."""
+    if value is None or value == "":
+        return None
+    try:
+        days = float(value)
+    except (TypeError, ValueError):
+        days = float("nan")
+    if isinstance(value, bool) or not math.isfinite(days) or days < 0:
+        _fail(f"Gap must be a number of days, 0 or more (e.g. 0.25 for 6 hours) - got {format_value(value)}.")
+    return days or None
+
+
 def check_random_seed(value: Any) -> int:
     """Random Seed as a whole number from 0 to 2**32 - 1 (what numpy accepts)."""
     try:

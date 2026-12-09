@@ -117,6 +117,7 @@ export const TrainModelSectionsDialog: React.FC<TrainModelDialogProps> = (props)
       modelParameters: data.modelParameters || {},
       validationSplit: data.validationSplit || 0.2,
       randomSeed: data.randomSeed as number | undefined,
+      splitGapDays: data.splitGapDays as number | undefined,
       analysisResult: data.analysisResult || null,
       splitMethod: data.splitMethod || "random",
       dateColumn: data.dateColumn || "",
@@ -146,6 +147,7 @@ export const TrainModelSectionsDialog: React.FC<TrainModelDialogProps> = (props)
       ),
       validationSplit: v.validationSplit,
       ...(v.randomSeed !== undefined ? { randomSeed: v.randomSeed } : {}),
+      ...(v.splitMethod === "time_based" && v.splitGapDays ? { splitGapDays: v.splitGapDays } : {}),
       splitMethod: v.splitMethod,
       dateColumn: v.splitMethod === "time_based" ? v.dateColumn : undefined,
       hyperparameterOptimization: v.hyperparameterOptimization,
@@ -323,6 +325,14 @@ export const TrainModelSectionsDialog: React.FC<TrainModelDialogProps> = (props)
 
       const result = await analyzeCSV(input.fileUrl, undefined, input.file);
       setField("analysisResult", result);
+      // Data with a date column is split by time by default (GEN-81). Only
+      // for a new node (never given a target or analyzed) whose split wasn't
+      // picked by hand: a saved node keeps the split it has.
+      const dateColumn = result.columns_info.find((col) => col.is_date)?.name;
+      const isNewNode = !data.targetColumn && !data.analysisResult;
+      if (dateColumn && isNewNode && !splitChosen) {
+        setValues((v) => ({ ...v, splitMethod: "time_based", dateColumn: v.dateColumn || dateColumn }));
+      }
 
       toast({
         title: "Analysis Complete",
@@ -396,7 +406,10 @@ export const TrainModelSectionsDialog: React.FC<TrainModelDialogProps> = (props)
   const modelTypeLabel =
     ML_MODEL_TYPES.find((option) => option.value === values.modelType)?.label ?? values.modelType;
 
+  // Set once the split method is picked by hand, so Analyze doesn't change it.
+  const [splitChosen, setSplitChosen] = useState(false);
   const handleSplitMethodChange = (value: string) => {
+    setSplitChosen(true);
     setField("splitMethod", value as TrainModelNodeData["splitMethod"]);
   };
 
@@ -885,6 +898,33 @@ export const TrainModelSectionsDialog: React.FC<TrainModelDialogProps> = (props)
                     : "Fraction of data to use for validation (10% - 50%)"}
                 </p>
               </div>
+
+              {/* Gap (time-based split only) */}
+              {values.splitMethod === "time_based" && (
+                <div className="space-y-2">
+                  <Label htmlFor="splitGapDays">Gap (days)</Label>
+                  <RichInput
+                    id="splitGapDays"
+                    type="number"
+                    min="0"
+                    step="any"
+                    value={values.splitGapDays ?? ""}
+                    placeholder="0"
+                    onChange={(e) =>
+                      setField(
+                        "splitGapDays",
+                        e.target.value === "" ? undefined : Number(e.target.value)
+                      )
+                    }
+                    className="w-[160px]"
+                  />
+                  <p className="text-xs text-muted-foreground">
+                    Training rows dated within this many days before the first
+                    validation row are left out, so the model isn't scored on the
+                    days right after the ones it learned from (0.25 = 6 hours).
+                  </p>
+                </div>
+              )}
 
               {/* Random Seed (random split only) */}
               {values.splitMethod !== "time_based" && (
