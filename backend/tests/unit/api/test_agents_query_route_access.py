@@ -24,6 +24,7 @@ DELETED_AGENT_USER = UUID("0199e3a0-0000-7000-8000-0000000000a3")
 PLAIN_USER = UUID("0199e3a0-0000-7000-8000-0000000000a4")
 AGENT_OWNERS = {AGENT: AGENT_USER, OTHER_AGENT: OTHER_AGENT_USER}
 KEY_USERS = {"agent-key": AGENT_USER, "deleted-agent-key": DELETED_AGENT_USER, "plain-key": PLAIN_USER}
+CARD = "4111 1111 1111 1111"
 ENGINE_RESULT = {
     "status": "partial",
     "has_failures": True,
@@ -118,6 +119,24 @@ def _query(api, caller, agent_id=AGENT, **body):
     )
 
 
+@pytest.mark.parametrize("caller", ["agent key", "guest token", "user token"])
+def test_the_reply_carries_no_engine_state_or_node_error_text(api, caller):
+    response = _query(api, caller)
+
+    assert response.status_code == 200
+    assert response.json() == {
+        "status": "partial",
+        "response": "Hello",
+        "agent_id": str(AGENT),
+        "thread_id": "thread-1",
+        "rag_used": False,
+        "token_usage": {"input_tokens": 3, "output_tokens": 2},
+        "cost_usd": 0.001,
+        "has_failures": True,
+        "failed_nodes": [{"node_id": "python-node", "name": "Lookup", "type": "pythonCodeNode"}],
+    }
+
+
 @pytest.mark.parametrize("caller", ["agent key", "guest token", "deleted agent's key"])
 def test_an_agent_identity_cannot_run_another_agent(api, caller):
     response = _query(api, caller, OTHER_AGENT)
@@ -133,3 +152,53 @@ def test_a_caller_that_is_no_agent_still_runs_any_agent(api, caller):
 
     assert response.status_code == 200
     assert [agent_id for agent_id, _, _ in api.state.runs] == [OTHER_AGENT]
+
+
+def test_the_agent_gets_a_redacted_query_and_no_client_message_or_live_result(api):
+    metadata = {
+        "message": f"card {CARD}",
+        "live_result": {"message": "forged"},
+        "live_result.message": "forged",
+        "__dict__.live_result": {"message": "forged"},
+        "language": "en",
+        "thread_id": "client-thread",
+    }
+
+    response = _query(api, "agent key", query=f"My card is {CARD}.", metadata=metadata)
+
+    assert response.status_code == 200
+    assert api.state.runs == [(AGENT, "My card is [REDACTED].", {"language": "en", "thread_id": "thread-1"})]
+
+
+@pytest.mark.parametrize(
+    "result, reply",
+    [
+        (
+            {"status": "awaiting_input", "output": {"form": [{"name": "email"}]}, "token_usage": {}, "cost_usd": None},
+            {"status": "awaiting_input", "response": {"form": [{"name": "email"}]}, "token_usage": {}, "cost_usd": None},
+        ),
+        (
+            {"status": "success", "output": {"message": "I can't help with that."}, "token_usage": {}, "cost_usd": 0.0},
+            {"status": "success", "response": {"message": "I can't help with that."}, "token_usage": {}, "cost_usd": 0.0},
+        ),
+        (
+            {"status": "success", "output": "Hello", "token_usage": "<truncated:size>", "cost_usd": "<truncated:size>"},
+            {"status": "success", "response": "Hello", "token_usage": "<truncated:size>", "cost_usd": "<truncated:size>"},
+        ),
+    ],
+    ids=["form with an unknown cost", "guardrail block message", "state past the sanitizer budget"],
+)
+def test_every_result_shape_the_engine_returns_still_answers(api, result, reply):
+    api.state.result = result
+
+    response = _query(api, "agent key")
+
+    assert response.status_code == 200
+    assert response.json() == {
+        "agent_id": str(AGENT),
+        "thread_id": "thread-1",
+        "rag_used": False,
+        "has_failures": False,
+        "failed_nodes": [],
+        **reply,
+    }
