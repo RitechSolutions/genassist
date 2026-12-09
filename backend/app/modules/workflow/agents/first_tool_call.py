@@ -19,15 +19,44 @@ THINKING_ON_TYPES = ("enabled", "adaptive")
 MANUAL_THINKING_TYPE = "enabled"
 # Claude models that reject a named tool choice on every request, in any provider's id spelling.
 REJECTS_NAMED_TOOL = re.compile(r"claude-(?:(?:opus|sonnet)-5[-.]5|(?:fable|mythos)-5[-.][12])(?!\d)")
-ACCOUNT_ERROR_STATUSES = (401, 403, 404)
+# How a provider answers a request it rejects as invalid, such as a tool choice it does not support.
+REJECTED_REQUEST_STATUSES = (400, 422)
+# Raised while the tool choice is set up, before any request is sent.
+SETUP_ERRORS = (ValueError, TypeError, NotImplementedError)
+MAX_WRAPPED_ERRORS = 5
 IGNORES_TOOL_CHOICE = ("ChatOllama",)
 CATCH_ALL_INPUT = "kwargs"
 TEXT_INPUT_TYPE = "string"
 
 
-def _fails_every_call(error: Exception) -> bool:
-    """Outages and account errors would fail the next model call too"""
-    return is_retryable(error) or _extract_status_code(error) in ACCOUNT_ERROR_STATUSES
+def _wrapped_error(error: BaseException) -> Optional[BaseException]:
+    """The error this one was raised from, if any"""
+    if error.__cause__ is not None:
+        return error.__cause__
+    return None if error.__suppress_context__ else error.__context__
+
+
+def _status_code(error: BaseException) -> Optional[int]:
+    """The HTTP status of the error, or of the provider error it wraps"""
+    current: Optional[BaseException] = error
+    for _ in range(MAX_WRAPPED_ERRORS):
+        if current is None:
+            return None
+        status = _extract_status_code(current)
+        if status is not None:
+            return status
+        current = _wrapped_error(current)
+    return None
+
+
+def _cannot_be_told(error: Exception) -> bool:
+    """True when the error means the model rejects being told which tool to call; any other error fails the step"""
+    if is_retryable(error):
+        return False
+    status = _status_code(error)
+    if status is not None:
+        return status in REJECTED_REQUEST_STATUSES
+    return isinstance(error, SETUP_ERRORS)
 
 
 def _models_behind(model: Any) -> List[Any]:
@@ -104,6 +133,23 @@ def _calls_tool(response: Any, tool_name: str) -> bool:
     )
 
 
+def _was_cut_off(response: Any) -> bool:
+    """Whether the provider cut the reply off at its output limit, leaving any tool call in it incomplete"""
+    # Imported here because react_agent_lc imports this module.
+    from app.modules.workflow.agents.react_agent_lc import was_truncated
+
+    return any(was_truncated(message) for message in _response_messages(response))
+
+
+def _billing_metadata(reply: Any) -> Dict[str, Any]:
+    """The reply's provider data without how it ended, which does not describe the call that replaces it"""
+    # Imported here because react_agent_lc imports this module.
+    from app.modules.workflow.agents.react_agent_lc import STOP_REASON_KEYS
+
+    metadata = getattr(reply, "response_metadata", None) or {}
+    return {key: value for key, value in metadata.items() if key not in STOP_REASON_KEYS}
+
+
 def _with_usage_of(direct_call: ModelResponse, replaced: Optional[Any]) -> ModelResponse:
     """The direct call, carrying the billed usage of the model reply it replaces"""
     if replaced is None:
@@ -113,7 +159,7 @@ def _with_usage_of(direct_call: ModelResponse, replaced: Optional[Any]) -> Model
     if billed is not None:
         stand_in = direct_call.result[0]
         stand_in.usage_metadata = billed.usage_metadata
-        stand_in.response_metadata = dict(getattr(billed, "response_metadata", None) or {})
+        stand_in.response_metadata = _billing_metadata(billed)
     return direct_call
 
 
@@ -161,9 +207,10 @@ def _direct_call_args(tool: Any, user_text: str) -> Tuple[Optional[Dict[str, Any
 class FirstToolCallMiddleware(AgentMiddleware):
     """Calls the chosen tool before the agent answers each message"""
 
-    def __init__(self, tool_name: str):
+    def __init__(self, tool_name: str, user_message: Optional[str] = None):
         super().__init__()
         self.tool_name = tool_name
+        self.user_message = user_message
         self.forced_this_run = False
 
     async def awrap_model_call(self, request, handler):
@@ -178,7 +225,7 @@ class FirstToolCallMiddleware(AgentMiddleware):
             return await handler(request)
 
         response = await self._told_to_call_tool(request, handler)
-        if response is not None and _calls_tool(response, self.tool_name):
+        if response is not None and self._made_the_call(response):
             return response
 
         direct_call = self._call_with_user_message(request)
@@ -187,13 +234,13 @@ class FirstToolCallMiddleware(AgentMiddleware):
         return response if response is not None else await handler(request)
 
     async def _told_to_call_tool(self, request, handler) -> Optional[Any]:
-        """Reply when told to call the tool, None if it cannot be told or refuses; outage and account errors raise"""
+        """Reply when told to call the tool, None if it cannot be told or refuses; any other error raises"""
         if not model_can_be_told_which_tool(request.model):
             return None
         try:
             response = await handler(request.override(tool_choice=self.tool_name))
         except Exception as error:
-            if _fails_every_call(error):
+            if not _cannot_be_told(error):
                 raise
             reason = truncate_for_log(redact_sensitive_substrings(str(error)))
             logger.warning(
@@ -201,9 +248,23 @@ class FirstToolCallMiddleware(AgentMiddleware):
                 "calling it with the user's message"
             )
             return None
-        if not _calls_tool(response, self.tool_name):
-            logger.warning(f"The model did not call '{self.tool_name}' when told to; calling it with the user's message")
+        if not self._made_the_call(response):
+            logger.warning(
+                f"The model did not call '{self.tool_name}' when told to, or its reply was cut off; "
+                "calling it with the user's message"
+            )
         return response
+
+    def _made_the_call(self, response: Any) -> bool:
+        """True when the reply holds a whole call to the tool, not one cut off at the output limit"""
+        return _calls_tool(response, self.tool_name) and not _was_cut_off(response)
+
+    def _user_text(self, request) -> Optional[str]:
+        """What the user typed when the agent step passed it on; otherwise the prompt the agent step sent"""
+        if self.user_message:
+            return self.user_message
+        prompts = [message for message in request.messages if isinstance(message, HumanMessage)]
+        return prompts[-1].text if prompts else None
 
     def _is_first_move(self, request) -> bool:
         tool_offered = any(_tool_name(tool) == self.tool_name for tool in request.tools)
@@ -213,11 +274,11 @@ class FirstToolCallMiddleware(AgentMiddleware):
 
     def _call_with_user_message(self, request) -> Optional[ModelResponse]:
         tool = next(tool for tool in request.tools if _tool_name(tool) == self.tool_name)
-        user_messages = [message for message in request.messages if isinstance(message, HumanMessage)]
-        if not user_messages:
+        user_text = self._user_text(request)
+        if user_text is None:
             logger.warning(f"'{self.tool_name}' cannot be called with the user's message: there is no user message")
             return None
-        args, reason = _direct_call_args(tool, user_messages[-1].text)
+        args, reason = _direct_call_args(tool, user_text)
         if args is None:
             logger.warning(f"'{self.tool_name}' cannot be called with the user's message: {reason}")
             return None
