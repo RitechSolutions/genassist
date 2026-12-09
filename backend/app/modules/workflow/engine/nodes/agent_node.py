@@ -5,18 +5,21 @@ Agent node implementation using the BaseNode class.
 import asyncio
 import datetime
 import logging
+import re
 import uuid
 from typing import Any, Dict, Optional
 
 from app.core.utils.sensitive_data_utils import redact_sensitive_substrings
 from app.core.utils.string_utils import truncate_for_log
 from app.core.utils.token_utils import calculate_history_tokens
+from app.core.utils.transcript_utils import VOICE_MESSAGE_PLACEHOLDER
 from app.modules.workflow.agents.agent_runtime import run_agent_once
 from app.modules.workflow.agents.base_tool import to_snake_case
+from app.modules.workflow.agents.first_tool_call import can_force_a_tool_call
 from app.modules.workflow.engine import BaseNode
 from app.modules.workflow.engine.node_result import node_failure
 from app.modules.workflow.engine.pii_anonymizer_mixin import PIIAnonymizerMixin
-from app.modules.workflow.engine.utils import has_volatile_template_vars
+from app.modules.workflow.engine.utils import has_volatile_template_vars, replace_config_vars
 from app.modules.workflow.llm.provider import LLMProvider
 from app.services.llm_providers import LlmProviderService
 
@@ -450,6 +453,7 @@ class AgentNode(PIIAnonymizerMixin, BaseNode):
         stable_volatile_parts: Optional[tuple[str, str]] = None,
         prompt_caching_enabled: bool = False,
         first_tool: Optional[str] = None,
+        user_message: Optional[str] = None,
     ) -> Dict[str, Any]:
         """Invoke the agent, resolving delegation tool calls, until it answers or pauses.
         ``first_tool`` is called on the user's message only, not again after a sub-agent returns"""
@@ -492,7 +496,9 @@ class AgentNode(PIIAnonymizerMixin, BaseNode):
                 stable_tool_names=stable_tool_names,
                 prompt_caching_enabled=prompt_caching_enabled,
                 first_tool=first_tool,
+                user_message=user_message,
             )
+            self._warn_if_first_tool_was_off(first_tool, run.llm_model)
             first_tool = None
             llm_model = run.llm_model
             steps.extend(run.steps)
@@ -747,6 +753,65 @@ class AgentNode(PIIAnonymizerMixin, BaseNode):
             )
         return None
 
+    def _user_message_for_first_tool(self, config: Dict[str, Any], prompt: str) -> Optional[str]:
+        """What the user typed, as the prompt holds it; None when the prompt was not built from it"""
+        typed_message = self._typed_message()
+        if not typed_message or not self._prompt_template_holds(typed_message):
+            return None
+        if config.get("piiMasking"):
+            return self._as_masked_in_prompt(typed_message, prompt)
+        return typed_message if typed_message in prompt else None
+
+    def _typed_message(self) -> str:
+        """The text of the user's chat message; empty for a voice message, which has none"""
+        message = self.get_state().get_session().get("message")
+        if not isinstance(message, str) or message.strip() == VOICE_MESSAGE_PLACEHOLDER:
+            return ""
+        return message.strip()
+
+    def _prompt_template_holds(self, typed_message: str) -> bool:
+        """Whether a variable of the User Prompt template was filled with exactly what the user typed"""
+        template = self.node_data.get("userPrompt")
+        if not isinstance(template, str):
+            return False
+        _, filled_variables = replace_config_vars(
+            config={"userPrompt": template},
+            state=self.get_state(),
+            source_output=self.get_input_from_source(),
+            direct_input=self.direct_input,
+        )
+        return any(isinstance(value, str) and value.strip() == typed_message for value in filled_variables.values())
+
+    def _as_masked_in_prompt(self, typed_message: str, masked_prompt: str) -> Optional[str]:
+        """The part of the masked prompt that stands for the typed text, or None when it is not found"""
+        stand_ins: Dict[str, list] = {}
+        for item in getattr(self, "_pii_prompt_token_items", []):
+            stand_ins.setdefault(item["original"], []).append(item["token"])
+        if not stand_ins:
+            return typed_message if typed_message in masked_prompt else None
+        masked_values = "|".join(re.escape(value) for value in sorted(stand_ins, key=len, reverse=True))
+        pieces = re.split(f"({masked_values})", typed_message)
+        pattern = "".join(self._piece_pattern(piece, stand_ins.get(piece, [])) for piece in pieces)
+        found = re.search(pattern, masked_prompt)
+        return found.group(0) if found else None
+
+    @staticmethod
+    def _piece_pattern(piece: str, stand_ins: list) -> str:
+        """Matches this piece of the typed text, as typed or as any stand-in the prompt uses for it"""
+        options = "|".join(re.escape(option) for option in [piece, *stand_ins])
+        return f"(?:{options})"
+
+    def _warn_if_first_tool_was_off(self, first_tool: Optional[str], llm_model: Any) -> None:
+        """Step warning when the chosen tool was not called first because of a model's thinking mode"""
+        setting_in_use = bool(first_tool) and llm_model is not None
+        switched_off_by_thinking_mode = setting_in_use and not can_force_a_tool_call(llm_model)
+        if not switched_off_by_thinking_mode:
+            return
+        self._warn_first_tool_skipped(
+            "'Always call this tool first' was not applied: a model this agent can use runs Claude's older "
+            f"extended thinking mode, which cannot be combined with it, so '{first_tool}' was not called first."
+        )
+
     def _warn_first_tool_skipped(self, warning: str) -> None:
         logger.warning(f"Agent node {self.node_id}: {warning}")
         self.get_state().annotate_node_execution(self.node_id, warnings=[warning])
@@ -798,6 +863,7 @@ class AgentNode(PIIAnonymizerMixin, BaseNode):
             return agent_failure(str(e))
         all_tools = tools + delegation_tools if delegation_tools else tools
         first_tool = self._first_tool_to_call(config, agent_type, all_tools, frozenset(delegation_map or {}))
+        user_message = self._user_message_for_first_tool(config, prompt) if first_tool else None
 
         # If PII masking is on, wrap every tool
         if config.get("piiMasking") and all_tools:
@@ -842,6 +908,7 @@ class AgentNode(PIIAnonymizerMixin, BaseNode):
                     stable_volatile_parts=stable_volatile_parts,
                     prompt_caching_enabled=prompt_caching_enabled,
                     first_tool=first_tool,
+                    user_message=user_message,
                 )
 
             run = await run_agent_once(
@@ -860,7 +927,9 @@ class AgentNode(PIIAnonymizerMixin, BaseNode):
                 on_token=self.chat_token_sink(),
                 min_max_tokens=min_max_tokens,
                 first_tool=first_tool,
+                user_message=user_message,
             )
+            self._warn_if_first_tool_was_off(first_tool, run.llm_model)
 
             # The agent caught an error internally and returned a standardized error response
             if run.status == "error":
