@@ -1,3 +1,4 @@
+import { isRecord } from "@/helpers/llmTextParser";
 import type { TranscriptEntry } from "@/interfaces/transcript.interface";
 import type { AgentResponseLogSummary } from "@/services/transcripts";
 
@@ -36,8 +37,29 @@ export function buildReplyRows(messages: TranscriptEntry[], summaries: ReplySumm
   return rows;
 }
 
-export const isFailedReply = (summary: AgentResponseLogSummary): boolean =>
+export const isFailedReply = (summary: Pick<AgentResponseLogSummary, "status" | "failed_steps">): boolean =>
   summary.status === "failed" || (summary.failed_steps ?? []).length > 0;
+
+export function replyProblems(
+  summary: Pick<AgentResponseLogSummary, "status" | "failed_steps" | "tool_calls">,
+): string | null {
+  const failedSteps = [...new Set(summary.failed_steps ?? [])];
+  const failedTools = [
+    ...new Set((summary.tool_calls ?? []).filter((tool) => tool.status === "failed").map((tool) => tool.name)),
+  ];
+  const parts = [
+    failedSteps.length ? `Failed steps: ${failedSteps.join(", ")}.` : "",
+    failedTools.length ? `Failed tool calls: ${failedTools.join(", ")}.` : "",
+  ].filter(Boolean);
+  if (parts.length) return parts.join(" ");
+  return isFailedReply(summary) ? "This reply failed." : null;
+}
+
+export function replyTrace(stored: unknown): { response: Record<string, unknown> | null; workflowId: string | null } {
+  const response = isRecord(stored) && isRecord(stored.row_agent_response) ? stored.row_agent_response : null;
+  const workflowId = response && isRecord(response.state) ? response.state.workflow_id : null;
+  return { response, workflowId: typeof workflowId === "string" && workflowId ? workflowId : null };
+}
 
 const median = (values: number[]): number | null => {
   if (values.length === 0) return null;
