@@ -231,7 +231,7 @@ export function useTranscriptDetail({ transcript, isActive, agentName }: UseTran
     retry: false,
   });
   const replyLogs = repliesQuery.data ?? NO_LOGS;
-  const repliesStatus: RepliesStatus = repliesQuery.isSuccess
+  const repliesStatus: RepliesStatus = repliesQuery.data !== undefined
     ? 'ready'
     : repliesQuery.isError && !repliesQuery.isFetching
       ? 'error'
