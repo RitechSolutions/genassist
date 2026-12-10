@@ -181,7 +181,7 @@ class ToolBuilderNode(BaseNode):
         failures = state.blocking_failures() or state.failed_last_step()
         if failures:
             finished_steps = _finished_on_other_branches(
-                state, workflow_config["edges"], start_node_id, failures
+                state, workflow_config["edges"], start_node_id, state.blocking_failures()
             )
             return _subflow_failure(failures, finished_steps)
 

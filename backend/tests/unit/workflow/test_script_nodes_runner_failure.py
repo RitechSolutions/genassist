@@ -195,6 +195,21 @@ async def test_a_tool_whose_script_step_raised_names_the_steps_that_already_ran(
 
 
 @pytest.mark.asyncio
+async def test_a_tool_whose_last_step_failed_with_output_names_the_steps_that_already_ran():
+    create = {"id": "create", "type": "templateNode", "data": {"name": "Create the ticket", "template": "Ticket created"}}
+    save = {"id": "save", "type": "setStateNode", "data": {"name": "Save", "states": []}}
+    tool, state = _tool_with_steps(create, save)
+
+    answer = await tool.invoke(order="A1")
+
+    assert str(answer).startswith(
+        "ERROR: the 'look_up_order' tool only partly ran. These steps finished: Create the ticket. "
+        "Failed: Save: No states configured."
+    )
+    assert state.tool_events[-1]["status"] == "failed"
+
+
+@pytest.mark.asyncio
 async def test_a_tool_that_recovers_after_a_failed_step_still_succeeds(monkeypatch):
     monkeypatch.setattr(python_tool_node, "execute_python_code", _runner_error)
     reply = {"id": "reply", "type": "templateNode", "data": {"name": "Reply", "template": "Order not found"}}
