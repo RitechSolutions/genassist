@@ -34,6 +34,24 @@ class AgentResponseLogModel(Base):
             "logged_at",
             postgresql_where="is_deleted = 0",
         ),
+        Index(
+            "ix_agent_response_logs_failed_reply",
+            "conversation_id",
+            postgresql_where="is_deleted = 0 AND (status = 'failed' OR failed_steps <> '[]'::jsonb)",
+        ),
+        Index(
+            "ix_agent_response_logs_response_time",
+            "response_time_ms",
+            "conversation_id",
+            postgresql_where="is_deleted = 0 AND response_time_ms IS NOT NULL",
+        ),
+        Index(
+            "ix_agent_response_logs_tool_calls",
+            "tool_calls",
+            postgresql_using="gin",
+            postgresql_ops={"tool_calls": "jsonb_path_ops"},
+            postgresql_where="is_deleted = 0 AND tool_calls IS NOT NULL",
+        ),
     )
 
     transcript_message_id: Mapped[UUID] = mapped_column(

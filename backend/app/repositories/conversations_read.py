@@ -1,7 +1,7 @@
 from typing import List
 
 from injector import inject
-from sqlalchemy import String, and_, asc, cast, desc, distinct, func, nulls_last, or_
+from sqlalchemy import String, and_, asc, cast, desc, distinct, func, literal_column, nulls_last, or_
 from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.future import select
 from sqlalchemy.orm import contains_eager, joinedload, selectinload
@@ -20,6 +20,7 @@ from app.core.utils.enums.sort_direction_enum import SortDirection
 from app.core.utils.sql_alchemy_utils import add_dynamic_ordering, add_pagination
 from app.db.events.group_scope import get_group_scope_clause
 from app.db.models import AgentModel
+from app.db.models.agent_response_log import AgentResponseLogModel
 from app.db.models.conversation import ConversationAnalysisModel, ConversationModel
 from app.db.models.message_model import TranscriptMessageModel
 from app.db.models.operator import OperatorModel
@@ -34,6 +35,21 @@ ANALYSIS_SCORE_FIELDS = frozenset({
     "resolution_rate",
     "efficiency",
 })
+
+# Literals, not bound values: the partial reply indexes only match a predicate the planner can read
+_LIVE_REPLY = AgentResponseLogModel.is_deleted == literal_column("0")
+_FAILED_REPLY = or_(
+    AgentResponseLogModel.status == literal_column("'failed'"),
+    AgentResponseLogModel.failed_steps != literal_column("'[]'::jsonb"),
+)
+
+
+def _replies_of_conversation(column, *conditions):
+    return select(column).where(
+        AgentResponseLogModel.conversation_id == ConversationModel.id,
+        _LIVE_REPLY,
+        *conditions,
+    )
 
 
 @inject
@@ -161,6 +177,24 @@ class ConversationReadRepository:
                     func.lower(func.trim(ConversationAnalysisModel.subtopic)).in_(subtopic_keys)
                 ),
             )
+
+        if conversation_filter.failed_step:
+            query = query.where(_replies_of_conversation(AgentResponseLogModel.id, _FAILED_REPLY).exists())
+
+        if conversation_filter.slow_over is not None:
+            slow_reply = AgentResponseLogModel.response_time_ms > conversation_filter.slow_over * 1000
+            query = query.where(_replies_of_conversation(AgentResponseLogModel.id, slow_reply).exists())
+
+        if conversation_filter.cost_over is not None:
+            total_cost = _replies_of_conversation(func.sum(AgentResponseLogModel.cost_usd)).scalar_subquery()
+            query = query.where(total_cost > conversation_filter.cost_over)
+
+        if conversation_filter.tool:
+            tool_call = {"name": conversation_filter.tool}
+            if conversation_filter.tool_failed:
+                tool_call["status"] = "failed"
+            used_tool = AgentResponseLogModel.tool_calls.contains([tool_call])
+            query = query.where(_replies_of_conversation(AgentResponseLogModel.id, used_tool).exists())
 
         return query
 
@@ -349,3 +383,4 @@ class ConversationReadRepository:
 
         result = await self.db.execute(query)
         return result.scalar_one()
+
