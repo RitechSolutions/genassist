@@ -87,6 +87,7 @@ def score_baseline(
     full_target: Optional[pd.Series] = None,
     row_dates: Optional[pd.Series] = None,
     val_row_ids: Optional[np.ndarray] = None,
+    train_row_ids: Optional[np.ndarray] = None,
 ) -> Optional[Dict[str, Any]]:
     """The baseline's metrics on y_val, which baseline it is, and how much the
     model improved on it. y_train and y_val are in the units the model's
@@ -106,8 +107,12 @@ def score_baseline(
         if full_target is not None and row_dates is not None and val_row_ids is not None:
             # Only training rows are looked up: the model never sees a
             # validation row's actual value, so neither does the baseline.
+            # Exactly the rows the model trained on: not validation rows, and
+            # not rows the split's gap or a training step left out.
             known_target = (
-                full_target.reindex(np.setdiff1d(full_target.index.to_numpy(), val_row_ids))
+                full_target.reindex(train_row_ids)
+                if train_row_ids is not None
+                else full_target.reindex(np.setdiff1d(full_target.index.to_numpy(), val_row_ids))
             )
             last_week = same_time_last_week(known_target, row_dates, val_row_ids)
             if last_week is not None and len(last_week) == len(y_val):

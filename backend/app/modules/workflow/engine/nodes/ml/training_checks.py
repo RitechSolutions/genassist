@@ -139,8 +139,10 @@ SEARCH_LIMITS = {
     # The search caps Iterations at hpo._MAX_RANDOM_ITER (200) anyway.
     "nIter": ("Iterations", "random_search", 1, 200),
     "nTrials": ("Trials", "bayesian_optimization", 1, 200),
-    "gridPoints": ("Values per parameter", "grid_search", 2, 10),
-    "randomPoints": ("Values per parameter", "random_search", 2, 50),
+    # Past these a grid of the curated spaces goes over 250 combinations and
+    # the search falls back to 2 values per parameter (a coarser search).
+    "gridPoints": ("Values per parameter", "grid_search", 2, 6),
+    "randomPoints": ("Values per parameter", "random_search", 2, 20),
 }
 
 
@@ -244,8 +246,8 @@ def check_optimization_config(method: str, opt_config: Dict[str, Any]) -> Dict[s
     for key, field in (
         ("nIter", "Iterations"),
         ("nTrials", "Trials"),
-        ("gridPoints", "Grid Points"),
-        ("randomPoints", "Random Points"),
+        ("gridPoints", "Values per parameter"),
+        ("randomPoints", "Values per parameter"),
     ):
         if config.get(key) is not None:
             config[key] = _as_positive_int(

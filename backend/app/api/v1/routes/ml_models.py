@@ -819,15 +819,16 @@ async def get_search_plan(plan_request: SearchPlanRequest = Body(...)) -> dict:
     method = plan_request.hyperparameterOptimization
 
     def plan_it() -> tuple[Optional[dict], Optional[str]]:
-        if any(isinstance(v, str) and "{{" in v for v in plan_request.optimizationConfig.values()):
-            return None, None  # a {{template}} is only known when the node runs
         # The same checks and limits as a test run of the node (TM-17), so a
-        # request can't ask for an enormous grid.
+        # request can't ask for an enormous grid. A {{template}} is only known
+        # when the node runs: its key is skipped, the rest still checked.
+        config = plan_request.optimizationConfig
+        resolved = {k: v for k, v in config.items() if not (isinstance(v, str) and "{{" in v)}
         try:
-            settings_checked = training_checks.check_optimization_config(
-                method, dict(plan_request.optimizationConfig)
-            )
+            settings_checked = training_checks.check_optimization_config(method, dict(resolved))
             training_checks.check_search_limits(method, settings_checked)
+            if len(resolved) < len(config):
+                return None, None  # the plan needs the templated value
             return (
                 hpo_module.plan_search(
                     plan_request.modelType, plan_request.modelParameters, method, settings_checked

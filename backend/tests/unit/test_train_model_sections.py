@@ -78,7 +78,7 @@ async def test_search_plan_refuses_an_enormous_grid_without_building_it():
         )
     )
     assert result["plan"] is None
-    assert "Values per parameter must be a whole number from 2 to 10" in result["error"]
+    assert "Values per parameter must be a whole number from 2 to 6" in result["error"]
 
 
 @pytest.mark.asyncio
@@ -98,3 +98,36 @@ def test_a_huge_point_count_is_capped_while_discretizing():
 
     values = hpo._discretize({"type": "float", "low": 0.0, "high": 1.0}, 10**9)
     assert len(values) == hpo._MAX_POINTS_PER_PARAM
+
+
+@pytest.mark.asyncio
+async def test_a_templated_setting_skips_only_itself():
+    bad_folds = await get_search_plan(
+        SearchPlanRequest(
+            modelType="xgboost",
+            hyperparameterOptimization="random_search",
+            optimizationConfig={"scoring": "{{metric}}", "cvFolds": 0},
+        )
+    )
+    assert bad_folds["plan"] is None
+    assert "CV Folds" in bad_folds["error"]
+
+    fine = await get_search_plan(
+        SearchPlanRequest(
+            modelType="xgboost",
+            hyperparameterOptimization="random_search",
+            optimizationConfig={"nIter": "{{iterations}}", "cvFolds": 3},
+        )
+    )
+    assert fine["plan"] is None and "error" not in fine
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("points", [1, 7])
+async def test_grid_values_out_of_range_name_the_dialog_field(points):
+    result = await get_search_plan(
+        SearchPlanRequest(
+            modelType="xgboost", hyperparameterOptimization="grid_search", optimizationConfig={"gridPoints": points}
+        )
+    )
+    assert result["error"].startswith("Values per parameter must be a whole number")

@@ -1187,6 +1187,7 @@ class TrainModelNode(BaseNode):
                         full_target=None if is_classification else full_target,
                         row_dates=row_dates,
                         val_row_ids=val_row_ids,
+                        train_row_ids=train_row_ids,
                     )
                 except Exception as baseline_error:  # never fail a trained model over its baseline
                     logger.warning(f"Could not score a baseline: {baseline_error}", exc_info=True)

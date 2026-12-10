@@ -127,7 +127,13 @@ export const TrainModelDialogLegacy: React.FC<TrainModelDialogProps> = (props) =
       featureColumns: v.featureColumns,
       modelParameters: v.modelParameters,
       validationSplit: v.validationSplit,
-      splitMethod: v.splitMethod,
+      // A split method the node never stored and that is only the implied
+      // default (time-based with a date column) isn't written back, so
+      // opening such a node doesn't count as a change.
+      splitMethod:
+        !data.splitMethod && v.splitMethod === (data.dateColumn ? "time_based" : "random")
+          ? data.splitMethod
+          : v.splitMethod,
       dateColumn: v.splitMethod === "time_based" ? v.dateColumn : undefined,
       hyperparameterOptimization: v.hyperparameterOptimization,
       optimizationConfig:

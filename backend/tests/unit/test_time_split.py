@@ -142,3 +142,44 @@ async def test_the_baseline_never_reads_actual_validation_values(tmp_path):
         tmp_path, df, splitMethod="time_based", dateColumn="date", validationSplit=2 / 6,
     )
     assert result["baseline"]["method"] == "average"
+
+
+@pytest.mark.parametrize(
+    "values",
+    [
+        ["Jan 2024", "Feb 2024", "Mar 2024"],
+        ["January 5th, 2024", "February 12th, 2024", "March 3rd, 2024"],
+        ["2024-01", "2024-02", "2024-03"],
+        ["05.01.2024", "12.02.2024", "28.03.2024"],
+        ["2024-01-05 08:00", "2024-01-05 09:00", "2024-01-05 10:00"],
+    ],
+)
+def test_month_names_ordinals_and_year_months_are_dates(values):
+    assert ml_utils.looks_like_dates(pd.Series(values)) is True
+
+
+@pytest.mark.parametrize(
+    "values",
+    [
+        ["1.2.30", "10.15.20", "2.11.24"],  # versions
+        ["2024-1", "2024-2", "2024-3"],  # codes
+        ["2000.25", "1999.50", "2010.75"],  # decimals as text
+        ["Team 2024", "Room 1999", "Plan 2010"],  # a word and a year
+    ],
+)
+def test_versions_codes_and_decimals_are_not_dates(values):
+    assert ml_utils.looks_like_dates(pd.Series(values)) is False
+
+
+@pytest.mark.asyncio
+async def test_with_a_gap_the_baseline_never_reads_the_gap_rows(tmp_path):
+    from tests.unit.test_baselines import _hourly
+
+    # One week of validation and a 7-day gap: every "last week" value is in
+    # the gap, which the model doesn't train on - so neither does the baseline.
+    df = _hourly(weeks=5, noise=2.0)
+    df["date"] = df["date"].dt.strftime("%Y-%m-%d %H:%M")
+    result = await _train(
+        tmp_path, df, splitMethod="time_based", dateColumn="date", validationSplit=0.2, splitGapDays=7,
+    )
+    assert result["baseline"]["method"] == "average"

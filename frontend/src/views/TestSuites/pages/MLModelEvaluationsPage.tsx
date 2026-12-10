@@ -87,7 +87,7 @@ function BaselineGradeBadge({
 }) {
   if (!comparison && hasBaseline) {
     return (
-      <Badge variant="secondary" title="The baseline has no comparable score (e.g. it predicts the target exactly).">
+      <Badge variant="secondary" title="The model and its baseline have no score to compare (e.g. no RMSE or accuracy on one of them, or a baseline RMSE of 0).">
         Not comparable
       </Badge>
     );

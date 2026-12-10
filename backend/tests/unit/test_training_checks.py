@@ -235,7 +235,7 @@ class TestThirdReviewFollowUps:
     def test_random_points_is_validated(self):
         with pytest.raises(AppException) as exc:
             training_checks.check_optimization_config("random_search", {"randomPoints": "abc"})
-        assert "Random Points" in exc.value.error_detail
+        assert "Values per parameter" in exc.value.error_detail
 
     @pytest.mark.parametrize(
         "text", ["datavolume/ml_models/abc-123/model.pkl", "./app/x/y.py:12", "/app/datavolume/u/x.csv"]

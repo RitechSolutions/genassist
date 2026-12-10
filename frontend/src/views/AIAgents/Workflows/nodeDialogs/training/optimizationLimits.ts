@@ -18,8 +18,8 @@ export const OPTIMIZATION_LIMITS: Record<LimitedField, FieldLimit> = {
   cvFolds: { label: "CV Folds", min: 2, max: 10 },
   nIter: { label: "Iterations", min: 1, max: 200, method: "random_search" },
   nTrials: { label: "Trials", min: 1, max: 200, method: "bayesian_optimization" },
-  gridPoints: { label: "Values per parameter", min: 2, max: 10, method: "grid_search" },
-  randomPoints: { label: "Values per parameter", min: 2, max: 50, method: "random_search" },
+  gridPoints: { label: "Values per parameter", min: 2, max: 6, method: "grid_search" },
+  randomPoints: { label: "Values per parameter", min: 2, max: 20, method: "random_search" },
 };
 
 export type OptimizationErrors = Partial<Record<LimitedField, string>>;

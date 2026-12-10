@@ -153,7 +153,13 @@ export const TrainModelSectionsDialog: React.FC<TrainModelDialogProps> = (props)
         v.splitMethod === "time_based" && v.splitGapDays && Number.isFinite(v.splitGapDays)
           ? v.splitGapDays
           : undefined,
-      splitMethod: v.splitMethod,
+      // A split method the node never stored and that is only the implied
+      // default (time-based with a date column) isn't written back, so
+      // opening such a node doesn't count as a change.
+      splitMethod:
+        !data.splitMethod && v.splitMethod === (data.dateColumn ? "time_based" : "random")
+          ? data.splitMethod
+          : v.splitMethod,
       dateColumn: v.splitMethod === "time_based" ? v.dateColumn : undefined,
       hyperparameterOptimization: v.hyperparameterOptimization,
       // With Tuning off only the metric (set under Split and scoring) is kept.
@@ -1372,8 +1378,13 @@ export const TrainModelSectionsDialog: React.FC<TrainModelDialogProps> = (props)
                               randomPoints: e.target.value ? Number(e.target.value) : undefined,
                             })
                           }
+                          aria-invalid={!!optimizationErrors.randomPoints}
+                          aria-describedby={optimizationErrors.randomPoints ? "randomPoints-error" : undefined}
                           className="w-full"
                         />
+                        {optimizationErrors.randomPoints && (
+                          <p id="randomPoints-error" className="text-xs text-destructive">{optimizationErrors.randomPoints}</p>
+                        )}
                       </div>
                     )}
 
@@ -1389,10 +1400,17 @@ export const TrainModelSectionsDialog: React.FC<TrainModelDialogProps> = (props)
                           max={OPTIMIZATION_LIMITS.gridPoints.max}
                           value={values.optimizationConfig.gridPoints ?? 3}
                           onChange={(e) =>
-                            updateOptimizationConfig({ gridPoints: Number(e.target.value) })
+                            updateOptimizationConfig({
+                              gridPoints: e.target.value ? Number(e.target.value) : undefined,
+                            })
                           }
+                          aria-invalid={!!optimizationErrors.gridPoints}
+                          aria-describedby={optimizationErrors.gridPoints ? "gridPoints-error" : undefined}
                           className="w-full"
                         />
+                        {optimizationErrors.gridPoints && (
+                          <p id="gridPoints-error" className="text-xs text-destructive">{optimizationErrors.gridPoints}</p>
+                        )}
                       </div>
                     )}
 

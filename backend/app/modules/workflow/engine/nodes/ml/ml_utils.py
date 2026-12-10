@@ -612,11 +612,32 @@ _DATE_SHARE = 0.9
 # A date has a year with a month (and day): 2024-01-05, 05/01/2024, 2024-01,
 # 5 Jan 2024, Jan 5, 2024. A time of day alone (08:00), a band (1-5), a score
 # (3:2) or a version (1.2.3) is not a date, even where pandas could read one.
+_YEAR = r"(?:19|20)\d{2}"
+_MONTH = r"(?:0?[1-9]|1[0-2])"
+_DAY = r"(?:0?[1-9]|[12]\d|3[01])"
+_DAY_OR_MONTH = r"(?:0?[1-9]|[12]\d|3[01])"
+_MONTH_NAME = r"(?:jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)[a-z]*\.?"
+_ORDINAL = r"(?:st|nd|rd|th)?"
 _DATE_PART = re.compile(
-    r"\d{4}[-/.]\d{1,2}(?:[-/.]\d{1,2})?(?!\d)"
-    r"|(?<!\d)\d{1,2}[-/.]\d{1,2}[-/.](?:\d{4}|\d{2})(?!\d)"
-    r"|\d{1,2} [A-Za-z]{3,9},? \d{2,4}"
-    r"|[A-Za-z]{3,9} \d{1,2},? \d{2,4}"
+    "|".join(
+        [
+            # 2024-01-05, 2024/1/5, 2024.01.05 (and a time after it)
+            rf"(?<![\d.]){_YEAR}[-/.]{_MONTH}[-/.]{_DAY}(?![\d.])",
+            # 2024-01 or 2024/01: a year and a two-digit month
+            rf"(?<![\d.]){_YEAR}[-/](?:0[1-9]|1[0-2])(?![\d./-])",
+            # 05/01/2024, 5-1-24 (two-digit year only with - or /)
+            rf"(?<![\d.]){_DAY_OR_MONTH}[-/]{_DAY_OR_MONTH}[-/](?:{_YEAR}|\d{{2}})(?![\d.])",
+            # 05.01.2024: with dots only a four-digit year (1.2.30 is a version)
+            rf"(?<![\d.]){_DAY_OR_MONTH}\.{_DAY_OR_MONTH}\.{_YEAR}(?![\d.])",
+            # 5 Jan 2024, 5th January, 2024
+            rf"\b{_DAY}{_ORDINAL} {_MONTH_NAME},? {_YEAR}\b",
+            # Jan 5 2024, January 5th, 2024
+            rf"\b{_MONTH_NAME} {_DAY}{_ORDINAL},? {_YEAR}\b",
+            # Jan 2024, January-2024
+            rf"\b{_MONTH_NAME}[ -]{_YEAR}\b",
+        ]
+    ),
+    re.IGNORECASE,
 )
 
 
