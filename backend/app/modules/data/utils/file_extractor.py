@@ -1,21 +1,77 @@
+import codecs
 import csv
 import logging
 import os
 import shutil
 import subprocess
 import tempfile
+import threading
 from dataclasses import dataclass, field
 from datetime import datetime, date
 from pathlib import Path
-from typing import Optional
+from typing import Iterator, Optional
 from fastapi import UploadFile
 from app.core.exceptions.error_messages import ErrorKey
 from app.core.exceptions.exception_classes import AppException
 from app.modules.data.load_result import FileTooLargeToReadError
+from app.modules.data.utils.pptx_text import DeckLimits, deck_text
 import re
 
 
 logger = logging.getLogger(__name__)
+# PyMuPDF is not thread-safe, and knowledge base files are read on two threads
+_PDF_RENDERING = threading.Lock()
+
+
+def _rendered_pages(pdf_path: Path, dpi: int, max_pages: Optional[int]) -> Iterator[bytes]:
+    """The PDF's pages as PNG images; a page that cannot be rendered ends the OCR."""
+    pdf = _LockedPdf(pdf_path)
+    last_page = pdf.page_count if max_pages is None else min(pdf.page_count, max_pages)
+    try:
+        for index in range(last_page):
+            png = pdf.page_png(index, dpi)
+            if png is None:
+                raise RuntimeError(f"PDF page {index + 1} could not be rendered")
+            yield png
+    finally:
+        pdf.close()
+
+
+class _LockedPdf:
+    """A PDF whose PyMuPDF objects are created, used and released only while holding the lock."""
+
+    def __init__(self, pdf_path: Path):
+        self.document = None
+        self.page_count = 0
+        with _PDF_RENDERING:
+            self._open(pdf_path)
+
+    def _open(self, pdf_path: Path) -> None:
+        import fitz  # PyMuPDF
+
+        try:
+            document = fitz.open(str(pdf_path))
+            self.page_count = document.page_count
+            self.document = document
+        except Exception as e:
+            logger.info(f"[extractor] OCR could not open the PDF: {e}")
+
+    def page_png(self, index: int, dpi: int) -> Optional[bytes]:
+        with _PDF_RENDERING:
+            return self._render(index, dpi)
+
+    def _render(self, index: int, dpi: int) -> Optional[bytes]:
+        try:
+            return self.document[index].get_pixmap(dpi=dpi).tobytes("png")
+        except Exception as e:
+            logger.info(f"[extractor] OCR could not render PDF page {index + 1}: {e}")
+            return None
+
+    def close(self) -> None:
+        with _PDF_RENDERING:
+            if self.document is not None:
+                self.document.close()
+                self.document = None
 
 
 @dataclass
@@ -41,12 +97,11 @@ class ExtractorOptions:
     # how much to sample for dialect sniffing
     csv_sniff_limit_bytes: int = 4096
 
-    # largest unpacked size of a PowerPoint file that is read; bigger ones could fill the server's memory
-    pptx_max_unpacked_bytes: int = 500 * 1024 * 1024
-    # XML is parsed into memory at about 15 times its size, so its parts get a much smaller cap
-    pptx_max_xml_unpacked_bytes: int = 20 * 1024 * 1024
-    # real decks have a few hundred parts; the count is checked before any part is opened
+    # PowerPoint files are read one XML element at a time; these bound the work for one file
     pptx_max_parts: int = 10_000
+    pptx_max_index_bytes: int = 2 * 1024 * 1024
+    pptx_max_xml_unpacked_bytes: int = 20 * 1024 * 1024
+    pptx_max_xml_elements: int = 1_750_000
 
     # html
     # when not using Markdown, keep "text (URL)" for anchors
@@ -71,7 +126,7 @@ class FileTextExtractor:
         - Plain text: .txt, .md, .log (UTF-8 with latin-1 fallback)
         - Delimited: .csv, .tsv, .tab (dialect sniff; normalized to tab-separated text)
         - Excel: .xlsx (openpyxl), .xls (xlrd<2.0)
-        - PowerPoint: .pptx (python-pptx: slide text, tables and speaker notes)
+        - PowerPoint: .pptx (read one XML element at a time: slide text, tables and speaker notes)
         - HTML: .html, .htm (BeautifulSoup/readability → plain text; optional Markdown if enabled)
         - YAML: .yaml, .yml (PyYAML safe_load → formatted text; fallback to plaintext)
         - JSON: .json (json.loads → formatted text; fallback to plaintext)
@@ -105,9 +160,16 @@ class FileTextExtractor:
     )
     # Share of control bytes above which a file of an unknown type counts as binary
     BINARY_CONTROL_BYTE_SHARE = 0.1
-    # How much of each PowerPoint part is looked at, and what may come before its first "<" if it is XML
-    XML_SNIFF_BYTES = 4096
-    BYTES_BEFORE_XML = b" \t\r\n\x00\xef\xbb\xbf\xfe\xff"
+    # Share of undecodable characters above which UTF-16 or UTF-32 content counts as binary
+    REPLACED_CHARACTER_SHARE = 0.01
+    TEXT_CONTROL_CHARACTERS = "\t\n\r\f\b"
+    # Text saved as UTF-16 or UTF-32 starts with one of these marks; UTF-32 first, as its mark begins like UTF-16's
+    TEXT_BYTE_ORDER_MARKS = (
+        (codecs.BOM_UTF32_LE, "utf-32"),
+        (codecs.BOM_UTF32_BE, "utf-32"),
+        (codecs.BOM_UTF16_LE, "utf-16"),
+        (codecs.BOM_UTF16_BE, "utf-16"),
+    )
 
 
     def __init__(self, options: Optional[ExtractorOptions] = None):
@@ -140,9 +202,10 @@ class FileTextExtractor:
             if not self._looks_like_pdf(content[:8]):
                 logger.warning(
                         f"[extractor] Not a real PDF for {filename} (head={content[:8]!r}); decoding as text.")
-                if self._looks_binary(content[:8192]):
+                encoding = self._text_encoding(content[:8192])
+                if encoding is None:
                     return ""
-                return content.decode("utf-8", errors="replace")
+                return content.decode(encoding, errors="replace")
 
         tmp_path: Optional[str] = None
         try:
@@ -265,8 +328,10 @@ class FileTextExtractor:
 
     def _extract_plaintext(self, path: Path) -> str:
         logger.info("[extractor] used=plaintext")
+        with path.open("rb") as handle:
+            encoding = self._marked_text_encoding(handle.read(4)) or "utf-8"
         try:
-            return path.read_text(encoding="utf-8", errors="replace")
+            return path.read_text(encoding=encoding, errors="replace")
         except Exception:
             return path.read_text(encoding="latin-1", errors="replace")
 
@@ -409,137 +474,17 @@ class FileTextExtractor:
 
     def _extract_pptx(self, path: Path) -> str:
         """PowerPoint → the text of each slide (text boxes, tables, grouped shapes) and its speaker notes."""
-        presentation = self._open_presentation(path)
-        if presentation is None:
-            return ""
-        logger.info("[extractor] used=python-pptx")
-        return "\n\n".join(text for text in self._slide_texts(presentation, path) if text)
-
-
-    def _open_presentation(self, path: Path):
-        """The opened deck, or None when it cannot be opened; raises FileTooLargeToReadError above the size caps."""
+        limits = DeckLimits(
+            max_parts=self.options.pptx_max_parts,
+            max_index_bytes=self.options.pptx_max_index_bytes,
+            max_xml_bytes=self.options.pptx_max_xml_unpacked_bytes,
+            max_elements=self.options.pptx_max_xml_elements,
+        )
         try:
-            is_too_large = self._unpacks_too_large(path)
-            if not is_too_large:
-                from pptx import Presentation
-
-                return Presentation(str(path))
-        except Exception as e:
-            logger.warning(f"[extractor] Unable to open PowerPoint file {path}: {e}")
-            return None
-        logger.warning(f"[extractor] PowerPoint file {path} unpacks beyond the size caps; not read")
-        raise FileTooLargeToReadError()
-
-
-    def _unpacks_too_large(self, path: Path) -> bool:
-        """True when the parts listed in the file exceed a cap; reading is bounded by those listed sizes."""
-        import zipfile
-
-        with zipfile.ZipFile(path) as archive:
-            parts = archive.infolist()
-            has_too_many_parts = len(parts) > self.options.pptx_max_parts
-            is_over_total_cap = sum(part.file_size for part in parts) > self.options.pptx_max_unpacked_bytes
-            if has_too_many_parts or is_over_total_cap:
-                return True
-            return self._xml_over_cap(archive, parts)
-
-
-    def _xml_over_cap(self, archive, parts) -> bool:
-        """True once the parts that start like XML pass the XML cap; stops looking at that point."""
-        xml_bytes = 0
-        for part in parts:
-            has_content = part.file_size > 0
-            if has_content and self._starts_like_xml(archive, part):
-                xml_bytes += part.file_size
-                if xml_bytes > self.options.pptx_max_xml_unpacked_bytes:
-                    return True
-        return False
-
-
-    @classmethod
-    def _starts_like_xml(cls, archive, part) -> bool:
-        """True when a part could be parsed as XML, judged by its first bytes, never by its name or declared type."""
-        with archive.open(part) as handle:
-            sample = handle.read(cls.XML_SNIFF_BYTES)
-        content_start = sample.lstrip(cls.BYTES_BEFORE_XML)
-        return not content_start or content_start.startswith(b"<")
-
-
-    def _slide_texts(self, presentation, path: Path) -> list[str]:
-        """The text of each slide; a slide the library cannot read is skipped, so the rest of the deck is kept."""
-        texts = []
-        try:
-            for number, slide in enumerate(presentation.slides, start=1):
-                texts.append(self._slide_text(number, slide))
-        except Exception as e:
-            logger.warning(f"[extractor] Stopped reading PowerPoint file {path} early: {e}")
-        return texts
-
-
-    def _slide_text(self, number: int, slide) -> str:
-        notes = self._notes_text(number, slide)
-        lines = self._slide_shape_texts(number, slide)
-        if notes:
-            lines.append(f"Notes: {notes}")
-        if not lines:
-            return ""
-        return "\n".join([f"## Slide {number}", *lines])
-
-
-    def _slide_shape_texts(self, number: int, slide) -> list[str]:
-        """The text of the slide's shapes, keeping what was read before a shape the library cannot build."""
-        texts = []
-        try:
-            for shape in slide.shapes:
-                texts.extend(self._shape_texts(shape))
-        except Exception as e:
-            logger.info(f"[extractor] stopped reading the shapes of PowerPoint slide {number}: {e}")
-        return texts
-
-
-    def _notes_text(self, number: int, slide) -> str:
-        try:
-            notes_frame = slide.notes_slide.notes_text_frame if slide.has_notes_slide else None
-            return self._pptx_text(notes_frame.text) if notes_frame is not None else ""
-        except Exception as e:
-            logger.info(f"[extractor] skipped the notes of PowerPoint slide {number}: {e}")
-            return ""
-
-
-    def _shape_texts(self, shape) -> list[str]:
-        """The text of one shape; a shape the library cannot read is skipped, so the rest of the deck is kept."""
-        try:
-            return self._readable_shape_texts(shape)
-        except Exception as e:
-            logger.info(f"[extractor] skipped a PowerPoint shape that could not be read: {e}")
-            return []
-
-
-    def _readable_shape_texts(self, shape) -> list[str]:
-        from pptx.shapes.group import GroupShape
-
-        if isinstance(shape, GroupShape):
-            return [text for inner in shape.shapes for text in self._shape_texts(inner)]
-        if shape.has_text_frame:
-            text = self._pptx_text(shape.text_frame.text)
-            return [text] if text else []
-        if getattr(shape, "has_table", False):
-            return [self._table_text(shape.table)]
-        return []
-
-
-    def _table_text(self, table) -> str:
-        rows = [
-            self.options.output_cell_sep.join(self._pptx_text(cell.text) for cell in row.cells)
-            for row in table.rows
-        ]
-        return self.options.output_row_sep.join(rows)
-
-
-    @staticmethod
-    def _pptx_text(text: str) -> str:
-        # PowerPoint stores a line break inside a paragraph as a vertical tab
-        return text.replace("\v", "\n").strip()
+            return deck_text(path, limits)
+        except FileTooLargeToReadError:
+            logger.warning(f"[extractor] PowerPoint file {path} is beyond the size limits; not read")
+            raise
 
 
     def _extract_html(self, path: Path) -> str:
@@ -702,12 +647,12 @@ class FileTextExtractor:
         except OSError as e:
             logger.info(f"[extractor] generic fallback failed: {e}")
             return ""
-        if self._looks_binary(sample):
+        encoding = self._text_encoding(sample)
+        if encoding is None:
             logger.info(f"[extractor] {path.suffix or 'file without extension'} looks binary; no text read")
             return ""
         try:
-            # Try reading as UTF-8
-            return path.read_text(encoding="utf-8", errors="replace")
+            return path.read_text(encoding=encoding, errors="replace")
         except Exception:
             try:
                 # Try reading as latin-1
@@ -725,6 +670,44 @@ class FileTextExtractor:
 
 
     @classmethod
+    def _text_encoding(cls, sample: bytes) -> Optional[str]:
+        """The encoding to read the content with: its byte-order mark's, else UTF-8; None when it is not text."""
+        marked_encoding = cls._marked_text_encoding(sample)
+        if marked_encoding is None:
+            return None if cls._looks_binary(sample) else "utf-8"
+        decoded = sample.decode(marked_encoding, errors="replace")
+        return None if cls._looks_binary_text(decoded) else marked_encoding
+
+
+    @classmethod
+    def _marked_text_encoding(cls, sample: bytes) -> Optional[str]:
+        """The encoding named by the byte-order mark the sample starts with, if any."""
+        for mark, encoding in cls.TEXT_BYTE_ORDER_MARKS:
+            if sample.startswith(mark):
+                return encoding
+        return None
+
+
+    @classmethod
+    def _looks_binary_text(cls, text: str) -> bool:
+        """True for decoded content that is not text: a zero character, many undecodable or many control characters."""
+        if "\x00" in text:
+            return True
+        # the sample may end partway through a character
+        whole_characters = text[:-1]
+        replaced = whole_characters.count("\ufffd")
+        controls = sum(1 for char in whole_characters if cls._is_control_character(char))
+        has_many_replaced = replaced > len(text) * cls.REPLACED_CHARACTER_SHARE
+        has_many_controls = controls > len(text) * cls.BINARY_CONTROL_BYTE_SHARE
+        return has_many_replaced or has_many_controls
+
+
+    @classmethod
+    def _is_control_character(cls, char: str) -> bool:
+        return char < " " and char not in cls.TEXT_CONTROL_CHARACTERS
+
+
+    @classmethod
     def _looks_binary(cls, sample: bytes) -> bool:
         """True for content that is not text: a zero byte, or many control bytes other than whitespace."""
         if b"\x00" in sample:
@@ -739,21 +722,18 @@ class FileTextExtractor:
 
 
     def _ocr_pdf(self, pdf_path: Path) -> str:
-        import fitz  # PyMuPDF
         import pytesseract
         from PIL import Image
         import io
 
-        doc = fitz.open(str(pdf_path))
         texts: list[str] = []
-        for i, page in enumerate(doc):
-            if self.options.ocr.max_pages is not None and i >= self.options.ocr.max_pages:
-                break
-            pix = page.get_pixmap(dpi=self.options.ocr.dpi)
-            img = Image.open(io.BytesIO(pix.tobytes("png")))
-            texts.append(pytesseract.image_to_string(
-                    img, lang=self.options.ocr.lang))
-        doc.close()
+        pages = _rendered_pages(pdf_path, self.options.ocr.dpi, self.options.ocr.max_pages)
+        try:
+            for png in pages:
+                img = Image.open(io.BytesIO(png))
+                texts.append(pytesseract.image_to_string(img, lang=self.options.ocr.lang))
+        finally:
+            pages.close()
         return "\n".join(texts)
 
 
