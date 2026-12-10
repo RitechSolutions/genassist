@@ -104,7 +104,7 @@ export function AgentResponseLogDialog({
                 <TabsTrigger value="raw">Raw JSON</TabsTrigger>
               </TabsList>
               <TabsContent value="execution" className="min-h-0 space-y-2 overflow-y-auto">
-                {problems && <p className="text-xs text-destructive">{problems}</p>}
+                {problems && <p className="text-xs text-red-600 dark:text-red-400 break-words">{problems}</p>}
                 <RecordedRunExecution
                   response={trace.response}
                   workflowId={trace.workflowId}
