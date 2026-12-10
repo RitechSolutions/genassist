@@ -152,6 +152,8 @@ class ErrorKey(Enum):
     ML_TRAINING_DATA_STORAGE_FAILED = "ML_TRAINING_DATA_STORAGE_FAILED"
     ML_MODEL_NOT_FOUND = "ML_MODEL_NOT_FOUND"
     ML_MODEL_NAME_EXISTS = "ML_MODEL_NAME_EXISTS"
+    ML_MODEL_VERSION_NOT_FOUND = "ML_MODEL_VERSION_NOT_FOUND"
+    ML_MODEL_VERSION_IS_ACTIVE = "ML_MODEL_VERSION_IS_ACTIVE"
     ML_INFERENCE_INPUT_INVALID = "ML_INFERENCE_INPUT_INVALID"
     ML_MODEL_ARTIFACT_INVALID = "ML_MODEL_ARTIFACT_INVALID"
     ML_PIPELINE_RUN_NOT_PROMOTABLE = "ML_PIPELINE_RUN_NOT_PROMOTABLE"
@@ -382,6 +384,8 @@ ERROR_MESSAGES = {
         ErrorKey.ML_TRAINING_DATA_STORAGE_FAILED: "Could not reach file storage for the training data.",
         ErrorKey.ML_MODEL_NOT_FOUND: "ML model not found.",
         ErrorKey.ML_MODEL_NAME_EXISTS: "A model with this name already exists.",
+        ErrorKey.ML_MODEL_VERSION_NOT_FOUND: "This version of the model was not found.",
+        ErrorKey.ML_MODEL_VERSION_IS_ACTIVE: "The Active version can't be retired. Make another version Active first.",
         ErrorKey.ML_INFERENCE_INPUT_INVALID: "ML model inference received invalid input values.",
         ErrorKey.ML_MODEL_ARTIFACT_INVALID: "The model file does not match the registered features or target.",
         ErrorKey.ML_PIPELINE_RUN_NOT_PROMOTABLE: "This pipeline run cannot safely replace the model artifact.",
