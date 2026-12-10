@@ -136,3 +136,78 @@ export function recipeSections(recipe: unknown): RecipeSection[] {
   ];
   return sections.filter((section) => section.rows.length > 0);
 }
+
+// A version's validation scores (training_metrics), in reading order.
+const SCORE_LABELS: [string, string, "ratio" | "number"][] = [
+  ["r2_score", "R²", "number"],
+  ["rmse", "RMSE", "number"],
+  ["mae", "MAE", "number"],
+  ["mse", "MSE", "number"],
+  ["accuracy", "Accuracy", "ratio"],
+  ["precision", "Precision", "ratio"],
+  ["recall", "Recall", "ratio"],
+  ["f1_score", "F1", "ratio"],
+];
+
+function formatScore(value: number, kind: "ratio" | "number"): string {
+  if (kind === "ratio") return `${(value * 100).toFixed(1)}%`;
+  return Math.abs(value) >= 1000 ? value.toFixed(0) : value.toFixed(4);
+}
+
+/** The version's validation scores as rows; empty when it has none. */
+export function scoreRows(metrics: unknown): RecipeRow[] {
+  const m = record(metrics);
+  return SCORE_LABELS.flatMap(([key, label, kind]) => {
+    const value = m[key];
+    return typeof value === "number" && Number.isFinite(value)
+      ? [{ label, value: formatScore(value, kind) }]
+      : [];
+  });
+}
+
+/** The one score a version is read by: R² for regression, accuracy for classification. */
+export function mainScore(metrics: unknown): string | undefined {
+  const rows = scoreRows(metrics);
+  const row = rows.find((r) => r.label === "R²") ?? rows.find((r) => r.label === "Accuracy");
+  return row ? `${row.label} ${row.value}` : undefined;
+}
+
+/** The Scores section followed by the recipe's sections. */
+export function versionSections(metrics: unknown, recipe: unknown): RecipeSection[] {
+  const scores = scoreRows(metrics);
+  return [...(scores.length > 0 ? [{ title: "Scores", rows: scores }] : []), ...recipeSections(recipe)];
+}
+
+export interface ComparedRow {
+  label: string;
+  values: [string, string];
+  differs: boolean;
+}
+
+export interface ComparedSection {
+  title: string;
+  rows: ComparedRow[];
+}
+
+/** Two versions side by side: every score and recipe row either has, marked where they differ. */
+export function compareVersions(
+  a: { metrics: unknown; recipe: unknown },
+  b: { metrics: unknown; recipe: unknown }
+): ComparedSection[] {
+  const left = versionSections(a.metrics, a.recipe);
+  const right = versionSections(b.metrics, b.recipe);
+  const titles = [...new Set([...left, ...right].map((s) => s.title))];
+  return titles.flatMap((title) => {
+    const l = left.find((s) => s.title === title)?.rows ?? [];
+    const r = right.find((s) => s.title === title)?.rows ?? [];
+    const labels = [...new Set([...l, ...r].map((row) => row.label))];
+    const rows = labels.map((label) => {
+      const values: [string, string] = [
+        l.find((row) => row.label === label)?.value ?? "—",
+        r.find((row) => row.label === label)?.value ?? "—",
+      ];
+      return { label, values, differs: values[0] !== values[1] };
+    });
+    return rows.length > 0 ? [{ title, rows }] : [];
+  });
+}

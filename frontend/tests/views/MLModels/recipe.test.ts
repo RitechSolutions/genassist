@@ -2,7 +2,14 @@
  * GEN-87: a model version's recipe shown as labelled rows.
  */
 import { describe, it, expect } from "vitest";
-import { formatRecipeValue, recipeSections } from "@/views/MLModels/helpers/recipe";
+import {
+  compareVersions,
+  formatRecipeValue,
+  mainScore,
+  recipeSections,
+  scoreRows,
+  versionSections,
+} from "@/views/MLModels/helpers/recipe";
 
 const recipe = {
   schema_version: 1,
@@ -81,5 +88,48 @@ describe("formatRecipeValue", () => {
     expect(formatRecipeValue({})).toBeUndefined();
     expect(formatRecipeValue(0)).toBe("0");
     expect(formatRecipeValue(false)).toBe("No");
+  });
+});
+
+
+describe("version scores and comparing two versions", () => {
+  const v1 = { metrics: { r2_score: 0.8123, rmse: 12.5, mae: 9.1 }, recipe };
+  const v2 = {
+    metrics: { r2_score: 0.8456, rmse: 11.2, mae: 9.1 },
+    recipe: { ...recipe, model: { ...recipe.model, parameters_given: { n_estimators: 50 } } },
+  };
+
+  it("shows each version's scores, the main one first", () => {
+    expect(mainScore(v1.metrics)).toBe("R² 0.8123");
+    expect(mainScore({ accuracy: 0.9134, f1_score: 0.9 })).toBe("Accuracy 91.3%");
+    expect(mainScore({})).toBeUndefined();
+    expect(scoreRows(v1.metrics).map((r) => r.label)).toEqual(["R²", "RMSE", "MAE"]);
+    expect(versionSections(v1.metrics, v1.recipe)[0]).toEqual({
+      title: "Scores",
+      rows: [
+        { label: "R²", value: "0.8123" },
+        { label: "RMSE", value: "12.5000" },
+        { label: "MAE", value: "9.1000" },
+      ],
+    });
+  });
+
+  it("puts two versions side by side and marks what differs", () => {
+    const sections = compareVersions(v1, v2);
+    const scores = sections.find((s) => s.title === "Scores")!;
+    expect(scores.rows.find((r) => r.label === "R²")).toEqual({
+      label: "R²", values: ["0.8123", "0.8456"], differs: true,
+    });
+    expect(scores.rows.find((r) => r.label === "MAE")!.differs).toBe(false);
+    const given = sections.find((s) => s.title === "Parameters given")!;
+    expect(given.rows).toEqual([{ label: "n_estimators", values: ["10", "50"], differs: true }]);
+    expect(sections.find((s) => s.title === "Data")!.rows.every((r) => !r.differs)).toBe(true);
+  });
+
+  it("shows a dash where only one version has a value", () => {
+    const sections = compareVersions({ metrics: { r2_score: 0.5 }, recipe: null }, v1);
+    const data = sections.find((s) => s.title === "Data")!;
+    expect(data.rows[0].values[0]).toBe("—");
+    expect(data.rows[0].differs).toBe(true);
   });
 });
