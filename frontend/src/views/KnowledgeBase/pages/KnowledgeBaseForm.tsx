@@ -1294,14 +1294,22 @@ const KnowledgeBaseForm: React.FC = () => {
                                               />
                                             </div>
                                             {formData.save_output && (
-                                              <Input
-                                                placeholder="Output path (e.g. /storage/out/)"
-                                                value={formData.save_output_path}
-                                                onChange={(e) =>
-                                                  setFormData((prev) => ({ ...prev, save_output_path: e.target.value }))
-                                                }
-                                                className="flex-1"
-                                              />
+                                              <>
+                                                <Input
+                                                  placeholder="Output path (e.g. /storage/out/)"
+                                                  value={formData.save_output_path}
+                                                  onChange={(e) =>
+                                                    setFormData((prev) => ({ ...prev, save_output_path: e.target.value }))
+                                                  }
+                                                  className="flex-1"
+                                                />
+                                                {formData.type === 's3' && (
+                                                  <p className="text-sm text-muted-foreground">
+                                                    Processed files are moved here. Needs AWS permission to write here and
+                                                    delete from the source folder.
+                                                  </p>
+                                                )}
+                                              </>
                                             )}
                                           </div>
                                         </div>
