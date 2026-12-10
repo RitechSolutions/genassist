@@ -1,6 +1,7 @@
 """Integration tests: the conversation list and count filtered by the replies' logged facts"""
 
 from contextlib import contextmanager
+from datetime import date, datetime, timezone
 from types import SimpleNamespace
 from uuid import UUID, uuid4
 
@@ -12,12 +13,13 @@ from sqlalchemy.orm import sessionmaker
 from starlette_context import context, request_cycle_context
 
 from app.core.config.settings import settings
+from app.db.models.agent import AgentModel
 from app.db.models.agent_response_log import AgentResponseLogModel
 from app.db.models.conversation import ConversationModel
 from app.db.models.message_model import TranscriptMessageModel
 from app.db.models.operator import OperatorModel
 from app.repositories.conversations_read import ConversationReadRepository
-from app.schemas.filter import ConversationFilter
+from app.schemas.filter import ConversationFilter, ToolOptionsFilter
 
 
 @pytest_asyncio.fixture
@@ -50,7 +52,9 @@ def _admin_context():
         yield
 
 
-async def _conversation(db, operator_id: UUID, customer_id: UUID, *replies: dict) -> UUID:
+async def _conversation(
+    db, operator_id: UUID, customer_id: UUID, *replies: dict, conversation_date: datetime | None = None
+) -> UUID:
     conversation_id = uuid4()
     db.add(
         ConversationModel(
@@ -58,6 +62,7 @@ async def _conversation(db, operator_id: UUID, customer_id: UUID, *replies: dict
             operator_id=operator_id,
             customer_id=customer_id,
             conversation_type="chat",
+            conversation_date=conversation_date,
         )
     )
     await db.flush()
@@ -180,6 +185,49 @@ async def test_two_reply_filters_can_match_different_replies(db, operator_id):
     assert await _matches(db, customer, failed_step=True, slow_over=10) == ({both}, 1)
 
 
+@pytest.mark.asyncio
+async def test_tool_names_follow_agent_and_dates(db):
+    agent = (
+        await db.execute(select(AgentModel.id, AgentModel.operator_id).where(AgentModel.is_deleted == 0).limit(1))
+    ).first()
+    if agent is None:
+        pytest.skip("need an agent whose operator owns the seeded conversations")
+    customer = uuid4()
+    in_march = datetime(2001, 3, 10, tzinfo=timezone.utc)
+    await _conversation(
+        db,
+        agent.operator_id,
+        customer,
+        {"tool_calls": [{"name": "refund_order", "status": "success"}, {"name": "look_up_order", "status": "failed"}]},
+        conversation_date=in_march,
+    )
+    await _conversation(
+        db,
+        agent.operator_id,
+        customer,
+        {"tool_calls": [{"name": "look_up_order", "status": "success"}]},
+        {"tool_calls": None},
+        {"tool_calls": [{"name": "deleted_tool", "status": "success"}], "is_deleted": 1},
+        conversation_date=in_march,
+    )
+    await _conversation(
+        db,
+        agent.operator_id,
+        customer,
+        {"tool_calls": [{"name": "other_tool", "status": "success"}]},
+        conversation_date=datetime(2001, 5, 1, tzinfo=timezone.utc),
+    )
+    window = {"from_date": date(2001, 3, 1), "to_date": datetime(2001, 3, 31, 23, 59, 59)}
+    repo = ConversationReadRepository(db)
+
+    with _admin_context():
+        assert await repo.get_tool_names(ToolOptionsFilter(agent_id=agent.id, **window)) == [
+            "look_up_order",
+            "refund_order",
+        ]
+        assert await repo.get_tool_names(ToolOptionsFilter(agent_id=uuid4(), **window)) == []
+
+
 REPLY_PARAMS = {"failed_step": "true", "slow_over": 10, "cost_over": 0.05, "tool": "look_up_order", "tool_failed": "true"}
 
 
@@ -202,3 +250,9 @@ def test_slow_over_zero_is_rejected(authorized_client):
 
     assert response.status_code == 422, response.text
 
+
+def test_tool_options_route_lists_tools(authorized_client):
+    response = authorized_client.get("/api/conversations/tool-options", params={"from_date": "2001-03-01"})
+
+    assert response.status_code == 200, response.text
+    assert isinstance(response.json()["tools"], list)

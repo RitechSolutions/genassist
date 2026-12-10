@@ -121,6 +121,12 @@ class MessageIssueSummaryFilter(BaseModel):
     )
 
 
+class ToolOptionsFilter(BaseModel):
+    from_date: Optional[date] = Field(None, description="Start date (YYYY-MM-DD)")
+    to_date: Optional[datetime] = Field(None, description="End datetime (YYYY-MM-DD 23:59)")
+    agent_id: Optional[UUID] = Field(None, description="Filter by agent ID")
+
+
 class MessageIssueFilter(BaseFilterModel, MessageIssueSummaryFilter):
     status: Optional[list[Annotated[str, StringConstraints(max_length=50)]]] = Field(
         Query(None, description="Filter by tracked resolution status; repeat the param to match any of several")

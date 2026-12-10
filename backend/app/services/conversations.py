@@ -67,7 +67,8 @@ from app.schemas.conversation_transcript import (
     InProgConvTranscrUpdate,
     TranscriptSegmentInput,
 )
-from app.schemas.filter import ConversationFilter
+from app.schemas.filter import ConversationFilter, ToolOptionsFilter
+from app.schemas.tool_options import ToolOptionsRead
 from app.schemas.transcript_message import TranscriptMessageRead
 from app.services.conversation_analysis import ConversationAnalysisService
 from app.services.gpt_kpi_analyzer import GptKpiAnalyzer
@@ -676,6 +677,9 @@ class ConversationService:
     async def count_conversations(self, conversation_filter: ConversationFilter) -> int:
         models = await self.conversation_read_repo.count_conversations(conversation_filter)
         return models
+
+    async def get_tool_options(self, tool_filter: ToolOptionsFilter) -> ToolOptionsRead:
+        return ToolOptionsRead(tools=await self.conversation_read_repo.get_tool_names(tool_filter))
 
 
     async def get_stale_conversations(self, cutoff_time: datetime) -> Sequence[ConversationModel]:

@@ -68,7 +68,7 @@ from app.schemas.conversation_transcript import (
     TranscriptSegmentFeedback,
 )
 from app.schemas.common import PaginatedResponse
-from app.schemas.filter import ConversationFilter, MessageIssueFilter, MessageIssueSummaryFilter
+from app.schemas.filter import ConversationFilter, MessageIssueFilter, MessageIssueSummaryFilter, ToolOptionsFilter
 from app.schemas.guardrails import GuardrailEventRead
 from app.schemas.message_issue import (
     IssueHistoryEvent,
@@ -80,6 +80,7 @@ from app.schemas.message_issue import (
     ReportedIssueRead,
 )
 from app.schemas.socket_principal import SocketPrincipal
+from app.schemas.tool_options import ToolOptionsRead
 from app.schemas.topic_options import TopicOptionsRead
 from app.services.agent_config import AgentConfigService
 from app.services.agent_response_log import AgentResponseLogService
@@ -397,6 +398,18 @@ async def get_topic_options(
     llm_analyst_service: LlmAnalystService = Injected(LlmAnalystService),
 ):
     return await llm_analyst_service.get_topic_options()
+
+
+@router.get(
+    "/tool-options",
+    response_model=ToolOptionsRead,
+    dependencies=[Depends(auth), Depends(permissions(P.Conversation.READ))],
+)
+async def get_tool_options(
+    tool_filter: ToolOptionsFilter = Depends(),
+    service: ConversationService = Injected(ConversationService),
+):
+    return await service.get_tool_options(tool_filter)
 
 
 @router.get(

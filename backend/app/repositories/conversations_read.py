@@ -25,7 +25,7 @@ from app.db.models.conversation import ConversationAnalysisModel, ConversationMo
 from app.db.models.message_model import TranscriptMessageModel
 from app.db.models.operator import OperatorModel
 from app.db.session_types import ReadOnlySession
-from app.schemas.filter import ConversationFilter
+from app.schemas.filter import ConversationFilter, ToolOptionsFilter
 
 # KPI score fields on ConversationAnalysisModel (0-10 scale).
 # Used for sorting, filtering, and join detection.
@@ -384,3 +384,20 @@ class ConversationReadRepository:
         result = await self.db.execute(query)
         return result.scalar_one()
 
+    async def get_tool_names(self, tool_filter: ToolOptionsFilter) -> list[str]:
+        tool_call = func.jsonb_array_elements(AgentResponseLogModel.tool_calls, type_=JSONB).column_valued("tool_call")
+        query = (
+            select(tool_call["name"].astext)
+            .select_from(ConversationModel)
+            .join(AgentResponseLogModel, AgentResponseLogModel.conversation_id == ConversationModel.id)
+            .distinct()
+        )
+        query = filter_conversation_date(tool_filter, query)
+        if tool_filter.agent_id:
+            query = (
+                query.join(OperatorModel, ConversationModel.operator_id == OperatorModel.id)
+                .join(AgentModel, AgentModel.operator_id == OperatorModel.id)
+                .where(AgentModel.id == tool_filter.agent_id)
+            )
+        result = await self.db.execute(query)
+        return sorted(name for name in result.scalars().all() if name)
