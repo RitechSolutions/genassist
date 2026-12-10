@@ -3,6 +3,7 @@ import { Database, X } from 'lucide-react';
 import { Dialog, DialogClose, DialogContent, DialogHeader, DialogTitle } from '@/components/dialog';
 import { AgentResponseLogDialog } from '@/components/AgentResponseLogDialog';
 import { Button } from '@/components/button';
+import { cn } from '@/helpers/utils';
 import { Transcript } from '@/interfaces/transcript.interface';
 import { usePermissions } from '@/context/PermissionContext';
 import { AddToDatasetDialog } from '@/views/TestSuites/components/AddToDatasetDialog';
@@ -33,6 +34,7 @@ export function TranscriptDialog({ transcript, isOpen, onOpenChange, agentName }
   if (!controller.transcript) return null;
 
   const canAddToDataset = canAddConversationToDataset(permissions, controller.transcript.id);
+  const statsTab = controller.leftPanelTab === 'stats';
 
   return (
     <Dialog open={isOpen} onOpenChange={onOpenChange}>
@@ -67,8 +69,16 @@ export function TranscriptDialog({ transcript, isOpen, onOpenChange, agentName }
           </DialogTitle>
         </DialogHeader>
 
-        <div className="grid grid-cols-1 md:grid-cols-[350px_1fr] gap-6 items-start">
-          <TranscriptStatsPanel controller={controller} />
+        <div
+          className={cn('grid grid-cols-1 md:grid-cols-[350px_1fr] gap-6 items-start', statsTab && 'md:items-stretch')}
+        >
+          <div className="md:relative">
+            <TranscriptStatsPanel
+              controller={controller}
+              bounded={statsTab}
+              className={statsTab ? 'md:absolute md:inset-0' : undefined}
+            />
+          </div>
           <TranscriptConversationPanel controller={controller} />
         </div>
 

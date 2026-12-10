@@ -424,7 +424,6 @@ public struct GenassistChat: View {
         isLoading = true
         do {
             chatService.setMessageHandler { message in
-                print(message)
                 let chatMessage = ChatMessage(
                     content: message.text,
                     isUser: message.speaker == "customer",
@@ -568,7 +567,7 @@ public struct GenassistChat: View {
     
     private func handleFeedback(isPositive: Bool, messageId: UUID) {
        // Logs the feedback. A thumbs-down also sends a follow-up message to the agent.
-        print("Feedback received: \(isPositive ? "thumbs up" : "thumbs down") for message \(messageId)")
+        GenassistLog.debug("Feedback received: \(isPositive ? "thumbs up" : "thumbs down") for message \(messageId)")
         if !isPositive {
             Task {
                 await sendMessage("Not a good response!")

@@ -51,6 +51,7 @@ from app.middlewares.rate_limit_middleware import (
 from app.modules.websockets.socket_connection_manager import SocketConnectionManager
 from app.modules.websockets.socket_room_enum import SocketRoomType
 from app.schemas.agent import AgentRead
+from app.schemas.agent_response_log import AgentResponseLogSummaryRead
 from app.schemas.conversation import (
     ConversationPaginatedResponse,
     ConversationRead,
@@ -1274,6 +1275,7 @@ async def add_conversation_feedback(
 
 @router.get(
     "/{conversation_id}/agent-response-logs",
+    response_model=list[AgentResponseLogSummaryRead],
     dependencies=[
         Depends(auth),
         Depends(permissions(P.Conversation.READ)),
@@ -1287,21 +1289,7 @@ async def get_agent_response_logs_by_conversation(
     Return token usage and cost for each agent message in the conversation.
     Used by the Transcript dialog to display per-message costs when the switch is enabled.
     """
-    from app.schemas.filter import AgentResponseLogFilter
-
-    logs = await agent_response_log_service.get_logs_by_filter(
-        AgentResponseLogFilter(conversation_id=conversation_id, node_type=None)
-    )
-    return [
-        {
-            "transcript_message_id": str(log.transcript_message_id),
-            "input_tokens": log.input_tokens,
-            "output_tokens": log.output_tokens,
-            "total_tokens": log.total_tokens,
-            "cost_usd": float(log.cost_usd) if log.cost_usd is not None else None,
-        }
-        for log in logs
-    ]
+    return await agent_response_log_service.get_reply_summaries(conversation_id)
 
 
 @router.get(
