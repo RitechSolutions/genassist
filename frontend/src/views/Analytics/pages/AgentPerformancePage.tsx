@@ -252,7 +252,7 @@ const AgentPerformancePage = () => {
       {
         header: "Avg Response",
         key: "avg_response_ms",
-        description: "Average time from request to response.",
+        description: "Average time a user waited for a reply.",
         cell: (item: AgentAggregated) => (
           <span className={item.avg_response_ms != null ? getResponseTimeColor(item.avg_response_ms) + " font-medium" : "text-muted-foreground"}>
             {formatResponseTime(item.avg_response_ms)}

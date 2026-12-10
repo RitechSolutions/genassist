@@ -52,7 +52,8 @@ async def test_the_wait_measured_around_the_turn_reaches_the_trace_writer(monkey
     monkeypatch.setattr(use_case, "release_idle_connection", AsyncMock())
     monkeypatch.setattr(use_case, "run_query_agent_logic", AsyncMock(return_value={"status": "success", "response": "Hello"}))
     monkeypatch.setattr(use_case, "spawn", MagicMock())
-    monkeypatch.setattr(use_case, "update_stats_incrementally", MagicMock())
+    update_stats = MagicMock()
+    monkeypatch.setattr(use_case, "update_stats_incrementally", update_stats)
     monkeypatch.setattr(use_case._pii_redactor, "redact", lambda text: text)
     monkeypatch.setattr(use_case, "time", SimpleNamespace(perf_counter=lambda: next(clock)))
     update = InProgConvTranscrUpdate(messages=[{"start_time": 0, "end_time": 0, "speaker": "customer", "text": "hi"}])
@@ -63,3 +64,4 @@ async def test_the_wait_measured_around_the_turn_reaches_the_trace_writer(monkey
         )
 
     assert log_service.log_response_for_message.await_args.kwargs["response_time_ms"] == expected
+    assert update_stats.call_args.kwargs["response_time_ms"] == expected

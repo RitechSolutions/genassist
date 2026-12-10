@@ -29,7 +29,7 @@ _pending: dict[tuple[str, UUID, date], StatsDelta] = {}
 _flushers: dict[tuple[str, UUID, date], asyncio.Task] = {}
 
 
-def parse_agent_response_for_stats(agent_response: dict) -> dict | None:
+def parse_agent_response_for_stats(agent_response: dict, response_time_ms: int | None = None) -> dict | None:
     """
     Extract fields needed for incremental update from the agent_response dict.
 
@@ -56,7 +56,9 @@ def parse_agent_response_for_stats(agent_response: dict) -> dict | None:
         or row_response.get("performanceMetrics")
         or {}
     )
-    total_ms = perf.get("totalExecutionTime") or perf.get("total_execution_time_ms")
+    total_ms = response_time_ms
+    if total_ms is None:
+        total_ms = perf.get("totalExecutionTime") or perf.get("total_execution_time_ms")
     response_ms = None
     if total_ms is not None:
         try:
@@ -207,13 +209,13 @@ async def _write(agent_id: UUID, stat_date: date, delta: StatsDelta) -> None:
 # ---------------------------------------------------------------------------
 
 
-async def update_stats_incrementally(agent_response: dict) -> None:
+async def update_stats_incrementally(agent_response: dict, response_time_ms: int | None = None) -> None:
     """
     Fired after each agent_response_log is saved.
     Increments execution counters and timing stats.
     """
     try:
-        data = parse_agent_response_for_stats(agent_response)
+        data = parse_agent_response_for_stats(agent_response, response_time_ms)
         if data is None:
             return
         _merge(data["agent_id"], data["stat_date"], _turn_delta(data))
