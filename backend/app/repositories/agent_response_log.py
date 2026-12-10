@@ -4,7 +4,7 @@ import json
 
 from injector import inject
 from sqlalchemy.ext.asyncio import AsyncSession
-from sqlalchemy import select, update
+from sqlalchemy import case, select, update
 
 from app.db.models.agent_response_log import AgentResponseLogModel
 from app.repositories.db_repository import DbRepository
@@ -30,6 +30,7 @@ class AgentResponseLogRepository(DbRepository[AgentResponseLogModel]):
         total_tokens: int | None = None,
         cost_usd: float | None = None,
         workflow_execution_id: str | None = None,
+        summary: Dict[str, Any] | None = None,
     ) -> AgentResponseLogModel:
         """
         Create a log entry for a given transcript message with the full agent response.
@@ -43,6 +44,7 @@ class AgentResponseLogRepository(DbRepository[AgentResponseLogModel]):
             total_tokens=total_tokens,
             cost_usd=cost_usd,
             workflow_execution_id=workflow_execution_id,
+            **(summary or {}),
         )
         # A replayed execution hits the partial unique index on workflow_execution_id.
         # The savepoint rolls back alone, so the first row and the outer transaction
@@ -67,6 +69,25 @@ class AgentResponseLogRepository(DbRepository[AgentResponseLogModel]):
         )
         result = await self.db.execute(stmt)
         return result.scalars().first()
+
+    async def get_reply_summary_rows(self, conversation_id: UUID) -> List[Any]:
+        log = AgentResponseLogModel
+        stmt = select(
+            log.transcript_message_id,
+            log.input_tokens,
+            log.output_tokens,
+            log.total_tokens,
+            log.cost_usd,
+            log.status,
+            log.response_time_ms,
+            log.step_count,
+            log.slowest_step,
+            log.failed_steps,
+            log.tool_calls,
+            log.knowledge_articles,
+            case((log.status.is_(None), log.raw_response)).label("unsummarised_raw_response"),
+        ).where(log.conversation_id == conversation_id)
+        return list((await self.db.execute(stmt)).mappings().all())
 
     async def get_by_conversation_ids(
         self,
