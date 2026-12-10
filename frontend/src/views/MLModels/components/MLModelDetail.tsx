@@ -73,6 +73,8 @@ import { extractErrorMessage } from "@/helpers/apiError";
 import { formatDateTime } from "@/helpers/utils";
 import { downloadFileManagerFile } from "@/services/fileManager";
 import { modelTypeLabel } from "../helpers/modelTypes";
+import { useFeatureFlagVisible } from "@/components/featureFlag";
+import { FeatureFlags } from "@/config/featureFlags";
 import { useStoredFileName } from "../helpers/useStoredFileName";
 import {
   CRON_PRESETS,
@@ -243,9 +245,16 @@ const MLModelDetail: React.FC = () => {
     queryFn: getAllWorkflows,
   });
 
+  // GEN-88: runs from before the run files fix get their files found too.
+  const scanOlderRunFiles = useFeatureFlagVisible(FeatureFlags.WORKFLOW.ML_REDESIGN);
+  // The open run's status from the refreshing runs list (the dialog keeps a
+  // copy from when it was opened), so its files load once it finishes.
+  const selectedRunStatus =
+    (runsQuery.data ?? []).find((run) => run.id === selectedRun?.id)?.status ?? selectedRun?.status;
   const artifactsQuery = useQuery({
-    queryKey: ["ml-model-pipeline-artifacts", id, selectedRun?.id],
-    queryFn: () => getPipelineRunArtifacts(id as string, selectedRun?.id as string),
+    queryKey: ["ml-model-pipeline-artifacts", id, selectedRun?.id, selectedRunStatus, scanOlderRunFiles],
+    queryFn: () =>
+      getPipelineRunArtifacts(id as string, selectedRun?.id as string, scanOlderRunFiles),
     enabled: !!id && !!selectedRun?.id,
   });
 
@@ -1252,7 +1261,11 @@ const MLModelDetail: React.FC = () => {
                       <div className="flex flex-col items-center justify-center py-8 text-center">
                         <FileCode className="mb-2 h-8 w-8 text-muted-foreground/40" />
                         <p className="text-sm text-muted-foreground">
-                          This run produced no artifacts.
+                          {!scanOlderRunFiles
+                            ? "This run produced no artifacts."
+                            : selectedRunStatus && isRunActive(selectedRunStatus)
+                            ? "The run's files are listed when it finishes."
+                            : "No files found in this run's folders. They may have been removed."}
                         </p>
                       </div>
                     ) : (

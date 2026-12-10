@@ -134,9 +134,22 @@ export const promotePipelineRun = async (
 };
 
 // Pipeline Artifacts
-export const getPipelineRunArtifacts = async (modelId: string, runId: string): Promise<PipelineArtifact[]> => {
+/**
+ * A run's files. scanMissing (GEN-88): a finished run with none recorded - one
+ * from before the run files fix - has its folders scanned and its files
+ * recorded first.
+ */
+export const getPipelineRunArtifacts = async (
+  modelId: string,
+  runId: string,
+  scanMissing = false
+): Promise<PipelineArtifact[]> => {
   try {
-    const data = await apiRequest<PipelineArtifact[]>("GET", `${BASE}/${modelId}/pipeline-runs/${runId}/artifacts`);
+    const query = scanMissing ? "?scan_missing=true" : "";
+    const data = await apiRequest<PipelineArtifact[]>(
+      "GET",
+      `${BASE}/${modelId}/pipeline-runs/${runId}/artifacts${query}`
+    );
     return data || [];
   } catch (error) {
     console.error("Error fetching pipeline artifacts:", error);

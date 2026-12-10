@@ -150,7 +150,7 @@ class WorkflowState:
         self,
         workflow: dict,
         initial_values: dict = None,
-        thread_id: str = str(uuid.uuid4()),
+        thread_id: Optional[str] = None,
         registry_managed: bool = False,
     ):
         """Initialize the workflow state
@@ -163,7 +163,13 @@ class WorkflowState:
                 persist and resume sub-agent frames; other entry points may run
                 single_turn delegations but not the persistent (task/chat) ones
         """
-        self.thread_id = thread_id
+        # Every execution's state is made here (the engine, the live voice
+        # route), so no path can use a pipeline run's thread id (GEN-88).
+        from app.services.ml_pipeline_run_files import check_thread_id
+
+        check_thread_id(thread_id)
+        # None, not a default: a default is made once at import and shared.
+        self.thread_id = thread_id or str(uuid.uuid4())
         self.registry_managed = registry_managed
         # Set by the engine when the run starts at an entry node; see engine/entry_nodes.py
         self.entry_node_id: Optional[str] = None

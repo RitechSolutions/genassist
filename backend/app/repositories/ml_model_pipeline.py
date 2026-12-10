@@ -1,3 +1,4 @@
+from sqlalchemy import text as sa_text
 from uuid import UUID
 from injector import inject
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -276,6 +277,13 @@ class MLModelPipelineArtifactRepository(DbRepository[MLModelPipelineArtifact]):
 
     def __init__(self, db: AsyncSession):
         super().__init__(MLModelPipelineArtifact, db)
+
+    async def lock_run(self, run_id: UUID) -> None:
+        """Hold a lock for this run's files until the transaction ends, so two
+        callers can't record them at the same time (GEN-88)."""
+        await self.db.execute(
+            sa_text("SELECT pg_advisory_xact_lock(hashtext(:key))"), {"key": f"run_files:{run_id}"}
+        )
 
     async def create(self, artifact_data: MLModelPipelineArtifactCreate) -> MLModelPipelineArtifact:
         """Create a new pipeline artifact."""

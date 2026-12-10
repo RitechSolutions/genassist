@@ -458,6 +458,10 @@ class MLModelPipelineRunService:
         return result
 
 
+# A run still running may not have written its files yet.
+_FINISHED_RUN_STATUSES = {PipelineRunStatus.COMPLETED, PipelineRunStatus.FAILED, PipelineRunStatus.CANCELLED}
+
+
 @inject
 class MLModelPipelineArtifactService:
     """Service for ML model pipeline artifact business logic."""
@@ -471,15 +475,29 @@ class MLModelPipelineArtifactService:
         self.run_repository = run_repository
 
     async def get_by_run_id(
-        self, model_id: UUID, run_id: UUID
+        self, model_id: UUID, run_id: UUID, scan_missing: bool = False
     ) -> List[MLModelPipelineArtifactRead]:
-        """Get all artifacts for a pipeline run."""
+        """Get all artifacts for a pipeline run.
+
+        scan_missing: a finished run with no artifact records (one from before
+        GEN-88, when the list looked in the wrong folder) has its folders
+        scanned and the files found recorded. A run whose folders hold nothing
+        is scanned again the next time (it only costs listing two folders).
+        """
         # Validate run exists and belongs to model
         run = await self.run_repository.get_by_id(run_id)
         if run.model_id != model_id:
             raise AppException(error_key=ErrorKey.NOT_FOUND)
 
         artifacts = await self.artifact_repository.get_by_run_id(run_id)
+        if scan_missing and not artifacts and run.status in _FINISHED_RUN_STATUSES:
+            from app.services.ml_pipeline_run_files import record_run_files
+
+            await record_run_files(run_id, self.artifact_repository)
+            artifacts = await self.artifact_repository.get_by_run_id(run_id)
+        from app.services.ml_pipeline_run_files import artifact_order
+
+        artifacts = sorted(artifacts, key=artifact_order)
         return [
             MLModelPipelineArtifactRead.model_validate(artifact)
             for artifact in artifacts

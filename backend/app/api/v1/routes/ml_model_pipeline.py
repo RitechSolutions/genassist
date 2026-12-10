@@ -1,3 +1,4 @@
+import os
 import logging
 from pathlib import Path
 from typing import List, Optional
@@ -262,11 +263,18 @@ async def promote_pipeline_run(
 async def get_pipeline_artifacts(
     model_id: UUID,
     run_id: UUID,
+    scan_missing: bool = Query(
+        False,
+        description=(
+            "Scan a finished run's folders and record its files when it has none recorded "
+            "(runs from before the run files fix, GEN-88)."
+        ),
+    ),
     service: MLModelPipelineArtifactService = Injected(MLModelPipelineArtifactService)
 ):
     """Get all artifacts for a pipeline run."""
     try:
-        return await service.get_by_run_id(model_id, run_id)
+        return await service.get_by_run_id(model_id, run_id, scan_missing=scan_missing)
     except AppException as e:
         if e.error_key == ErrorKey.NOT_FOUND:
             raise HTTPException(status_code=404, detail=str(e))
@@ -297,6 +305,14 @@ async def download_artifact(
                 status_code=404,
                 detail="Artifact file not found on disk"
             )
+        # Only a file inside the run's own folders (GEN-88): a recorded path
+        # later turned into a link elsewhere in the data volume isn't served.
+        from app.services.ml_pipeline_run_files import is_run_file
+
+        if not is_run_file(str(safe_serving_path), run_id):
+            raise HTTPException(status_code=404, detail="Artifact file not found in the run's folders")
+        # Serve the file that was checked, not a path that could be relinked since.
+        safe_serving_path = os.path.realpath(str(safe_serving_path))
 
         # Determine media type based on artifact type
         media_type = "application/octet-stream"
