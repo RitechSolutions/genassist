@@ -18,7 +18,7 @@ from .base import (
 
 
 def s3_key_fields(use_server_role: bool) -> List[FieldSchema]:
-    """The S3 key fields: required, or optional when the server's own AWS access may be used."""
+    """The S3 key fields, on the General tab: required, or optional when the server's own AWS access may be used."""
     fields = []
     for name, label in (("access_key", "Access key"), ("secret_key", "Secret key")):
         if use_server_role:
@@ -26,7 +26,14 @@ def s3_key_fields(use_server_role: bool) -> List[FieldSchema]:
         else:
             description = f"Enter {label.lower()}"
         fields.append(
-            FieldSchema(name=name, type="password", label=label, required=not use_server_role, description=description)
+            FieldSchema(
+                name=name,
+                type="password",
+                label=label,
+                required=not use_server_role,
+                description=description,
+                advanced=False,
+            )
         )
     return fields
 

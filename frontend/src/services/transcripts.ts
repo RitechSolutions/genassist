@@ -330,21 +330,25 @@ export interface AgentResponseLogSummary {
   output_tokens: number | null;
   total_tokens: number | null;
   cost_usd: number | null;
+  status: string | null;
+  response_time_ms: number | null;
+  step_count: number | null;
+  slowest_step: { name: string; ms: number } | null;
+  failed_steps: string[] | null;
+  tool_calls: { name: string; status: string | null }[] | null;
+  knowledge_articles: number | null;
 }
 
 export const fetchAgentResponseLogsByConversation = async (
   conversationId: string
 ): Promise<AgentResponseLogSummary[]> => {
-  try {
-    const data = await apiRequest<AgentResponseLogSummary[]>(
-      "GET",
-      `/conversations/${conversationId}/agent-response-logs`,
-      undefined
-    );
-    return data ?? [];
-  } catch (error) {
-    return [];
-  }
+  const data = await apiRequest<AgentResponseLogSummary[]>(
+    "GET",
+    `/conversations/${conversationId}/agent-response-logs`,
+    undefined
+  );
+  if (!Array.isArray(data)) throw new Error("Couldn't load reply details");
+  return data;
 };
 
 export const fetchGuardrailEventsByConversation = async (
