@@ -369,3 +369,12 @@ class ConversationRepository(DbRepository[ConversationModel]):
         )
         await self.db.execute(stmt)
         await self.db.flush()
+
+    async def conversation_exists(self, conversation_id: UUID, *, bypass_group_scope: bool = False) -> bool:
+        query = (
+            select(ConversationModel.id)
+            .where(ConversationModel.id == conversation_id)
+            .execution_options(**{GROUP_SCOPE_BYPASS_FLAG: bypass_group_scope})
+        )
+        result = await self.db.execute(query)
+        return result.scalar_one_or_none() is not None
