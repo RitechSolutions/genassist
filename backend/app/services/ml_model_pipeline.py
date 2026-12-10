@@ -431,6 +431,25 @@ class MLModelPipelineRunService:
         ):
             training_metrics = run_metrics
 
+        candidate = await self._run_candidate(model_id, run_id, pkl_file_id) if promotes_run_file else None
+        if candidate is not None:
+            # The run kept its model as a candidate version: make that version
+            # Active. It carries the run's file, inputs and scores, so no new
+            # version is recorded for them.
+            await self.model_service.versions.activate(model_id, candidate.id)
+            merged_params = model_updates.get("inference_params", candidate.inference_params)
+            if merged_params != candidate.inference_params:
+                # Inference settings changed on the model since the run (an edit
+                # after training) still apply, as a version on top of the run's.
+                await self.model_service.update(
+                    model_id,
+                    MLModelUpdate(inference_params=merged_params),
+                    version_origin=VersionOrigin(source="edit"),
+                )
+            self.model_manager.invalidate_model(model_id)
+            result["model_updated"] = True
+            return result
+
         if model_updates or training_metrics is not None:
             try:
                 # One update, so the file and its metrics change together. A new
@@ -456,6 +475,18 @@ class MLModelPipelineRunService:
                 raise
 
         return result
+
+
+    async def _run_candidate(self, model_id: UUID, run_id: UUID, pkl_file_id) -> Optional[object]:
+        """The candidate version this run registered for its model file, or None
+        (a run from before candidates, or a model without versions)."""
+        versions = getattr(self.model_service, "versions", None)
+        if versions is None:
+            return None
+        candidate = await versions.repository.get_for_run(model_id, run_id)
+        if candidate is None or str(candidate.pkl_file_id or "") != str(pkl_file_id):
+            return None
+        return candidate
 
 
 @inject

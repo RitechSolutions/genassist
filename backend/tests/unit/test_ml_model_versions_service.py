@@ -876,3 +876,90 @@ class TestFailedRunCandidates:
         # Reported, so the run is marked FAILED instead of COMPLETED without its model.
         assert await tasks._commit_run_writes(uuid.uuid4()) is False
         rollback.assert_awaited_once()
+
+def _promote_service(session):
+    from unittest.mock import MagicMock
+
+    from app.repositories.ml_model_pipeline import MLModelPipelineConfigRepository, MLModelPipelineRunRepository
+    from app.repositories.workflow import WorkflowRepository
+    from app.services.ml_model_pipeline import MLModelPipelineRunService
+
+    models, _ = _services(session)
+    manager = MagicMock()
+    service = MLModelPipelineRunService(
+        run_repository=MLModelPipelineRunRepository(session),
+        config_repository=MLModelPipelineConfigRepository(session),
+        model_repository=MLModelsRepository(session),
+        model_service=models,
+        model_manager=manager,
+        workflow_repository=WorkflowRepository(session),
+    )
+    return service, models, manager
+
+
+async def _trained_run(session, models, model, r2=0.9, inference_params=None):
+    """A completed pipeline run that registered a candidate, as Train Model does."""
+    run = await _pipeline_run(session, model.id)
+    file_id = str(uuid.uuid4())
+    candidate = await models.register_candidate(
+        model.id,
+        MLModelUpdate(features=["a", "b"], target_variable="y", pkl_file_id=file_id, pkl_file=None,
+                      **({"inference_params": inference_params} if inference_params is not None else {})),
+        _training(run),
+        training_metrics={"r2": r2},
+    )
+    run.execution_output = {"output": {
+        "success": True, "pkl_file_id": file_id, "model_file_path": "ml_models/t/m.pkl",
+        "feature_columns": ["a", "b"], "target_column": "y", "metrics": {"r2": r2}, "model_type": "linear_regression",
+    }}
+    await session.flush()
+    return run, candidate
+
+
+class TestPromoteCandidate:
+    @pytest.mark.asyncio
+    async def test_promote_makes_the_runs_candidate_active_without_a_new_version(self, sessions, no_file_reads):
+        from app.schemas.ml_model_pipeline import MLModelPipelineRunPromote
+
+        async with sessions() as session:
+            service, models, manager = _promote_service(session)
+            model = await models.create(_create(), training_metrics={"r2": 0.7})
+            run, candidate = await _trained_run(session, models, model)
+            await session.commit()
+
+            result = await service.promote_run(model.id, run.id, MLModelPipelineRunPromote())
+            await session.commit()
+            model = await models.get_by_id(model.id)
+            await session.refresh(model)
+            v1, v2 = await _versions(session, model.id)
+
+        assert result["model_updated"] is True
+        assert model.active_version_id == candidate.id == v2.id
+        assert v1.stage == "retired"
+        _assert_row_mirrors(model, v2)
+        assert model.training_metrics == {"r2": 0.9}
+        manager.invalidate_model.assert_called_once_with(model.id)
+
+    @pytest.mark.asyncio
+    async def test_inference_settings_edited_after_the_run_still_apply(self, sessions, no_file_reads):
+        from app.schemas.ml_model_pipeline import MLModelPipelineRunPromote
+
+        async with sessions() as session:
+            service, models, _ = _promote_service(session)
+            model = await models.create(_create())
+            run, candidate = await _trained_run(session, models, model)
+            # The user sets a default for "a" after the run trained.
+            await models.update(model.id, MLModelUpdate(inference_params={"featureDefaults": {"a": 5}}))
+            await session.commit()
+
+            await service.promote_run(model.id, run.id, MLModelPipelineRunPromote())
+            await session.commit()
+            model = await models.get_by_id(model.id)
+            await session.refresh(model)
+            versions = await _versions(session, model.id)
+
+        assert (str(model.pkl_file_id), model.training_metrics) == (str(candidate.pkl_file_id), {"r2": 0.9})
+        assert model.inference_params["featureDefaults"] == {"a": 5}
+        # v1 upload, v2 candidate, v3 the edit, v4 the edit on top of the promoted candidate
+        assert [v.source for v in versions] == ["upload", "training", "edit", "edit"]
+        _assert_row_mirrors(model, versions[-1])
