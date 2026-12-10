@@ -2,7 +2,7 @@ import logging
 import math
 import numbers
 import os
-from dataclasses import replace
+from dataclasses import dataclass, replace
 from datetime import datetime, timedelta, timezone
 from typing import Any, Optional, Sequence
 from uuid import UUID
@@ -240,6 +240,18 @@ def _collect_notices(notices: Optional[list[str]], check: Optional[RegistryContr
         notices.extend(check.notices)
 
 
+@dataclass
+class _PreparedUpdate:
+    """An update that passed its checks: the columns to write, the row's versioned
+    values before it (None without versions), and where a new version comes from."""
+
+    data: dict
+    before: Optional[dict]
+    origin: Optional[VersionOrigin]
+    file_changed: bool
+    check: Any = None
+
+
 @inject
 class MLModelsService:
     """Service for ML models business logic."""
@@ -349,6 +361,49 @@ class MLModelsService:
         promotion): a dict replaces the stored metrics. ``None`` keeps them, unless
         the model file changes, which leaves the model with empty metrics.
         """
+        prepared = await self._prepare_update(
+            ml_model_id, ml_model_update, artifact_contract, training_metrics, trained_by, version_origin
+        )
+        db_ml_model = await self._save(
+            ml_model_id, prepared.data, prepared.before, prepared.origin, file_changed=prepared.file_changed
+        )
+        _collect_notices(notices, prepared.check)
+        return db_ml_model
+
+    async def register_candidate(
+        self,
+        ml_model_id: UUID,
+        ml_model_update: MLModelUpdate,
+        version_origin: VersionOrigin,
+        artifact_contract: Optional[ModelArtifactContract] = None,
+        training_metrics: Optional[dict] = None,
+        notices: Optional[list[str]] = None,
+    ):
+        """Keep a training result for an existing model as a new candidate version.
+
+        The same checks as ``update`` run on the result, but the model row and its
+        Active version don't change: Inference keeps serving the Active version
+        until the candidate is activated (Promote on its pipeline run). Returns
+        the new version.
+        """
+        prepared = await self._prepare_update(
+            ml_model_id, ml_model_update, artifact_contract, training_metrics, None, version_origin
+        )
+        async with self.repository.db.begin_nested():
+            version = await self.versions.record_candidate(ml_model_id, prepared.data, prepared.origin or version_origin)
+        _collect_notices(notices, prepared.check)
+        return version
+
+    async def _prepare_update(
+        self,
+        ml_model_id: UUID,
+        ml_model_update: MLModelUpdate,
+        artifact_contract: Optional[ModelArtifactContract],
+        training_metrics: Optional[dict],
+        trained_by: Optional[tuple[UUID, str]],
+        version_origin: Optional[VersionOrigin],
+    ) -> "_PreparedUpdate":
+        """Check an update and work out the columns it writes, without saving it."""
         update_data = ml_model_update.model_dump(exclude_unset=True)
         if training_metrics is not None:
             update_data["training_metrics"] = normalize_training_metrics(training_metrics)
@@ -379,7 +434,7 @@ class MLModelsService:
                 )
         contract_fields = {"features", "target_variable", "pkl_file", "pkl_file_id"}
         if not (contract_fields.intersection(update_data) or "inference_params" in update_data):
-            return await self._save(ml_model_id, update_data, before, version_origin, file_changed=False)
+            return _PreparedUpdate(update_data, before, version_origin, file_changed=False)
 
         existing_model = await self.repository.get_by_id(ml_model_id)
 
@@ -440,9 +495,7 @@ class MLModelsService:
             version_origin = replace(
                 version_origin or VersionOrigin(source="upload"), file_sha256=file_sha256
             )
-        db_ml_model = await self._save(ml_model_id, update_data, before, version_origin, file_changed=file_changed)
-        _collect_notices(notices, check)
-        return db_ml_model
+        return _PreparedUpdate(update_data, before, version_origin, file_changed=file_changed, check=check)
 
     async def _save(
         self,

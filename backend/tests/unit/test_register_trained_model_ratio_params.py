@@ -32,6 +32,13 @@ def _make_node(workflow_id=None) -> TrainModelNode:
     )
 
 
+def _pipeline_node() -> TrainModelNode:
+    """A node in an ML Model Pipeline run, which names its run as the pipeline task does."""
+    node = _make_node()
+    node.state.initial_values = {"pipeline_run_id": str(uuid.uuid4())}
+    return node
+
+
 def _patch_dependencies(monkeypatch, ml_service: MagicMock):
     file_manager = MagicMock()
     provider = MagicMock()
@@ -155,10 +162,10 @@ async def test_retrain_preserves_valid_feature_defaults(monkeypatch):
     ml_service.get_by_id = AsyncMock(return_value=existing)
     updated = MagicMock()
     updated.id = existing.id
-    ml_service.update = AsyncMock(return_value=updated)
+    ml_service.register_candidate = AsyncMock(return_value=MagicMock(version_number=2, stage="candidate"))
     _patch_dependencies(monkeypatch, ml_service)
 
-    node = _make_node()
+    node = _pipeline_node()
     ml_model_id, _, error, warnings = await node._register_trained_model(
         name="my-model",
         model_type="linear_regression",
@@ -173,12 +180,12 @@ async def test_retrain_preserves_valid_feature_defaults(monkeypatch):
     assert error is None
     assert warnings == []
     assert ml_model_id == str(existing.id)
-    update_arg = ml_service.update.await_args.args[1]
+    update_arg = ml_service.register_candidate.await_args.args[1]
     assert update_arg.inference_params == {
         "featureDefaults": {"x": 1},
         "ratioBaselineColumn": "base",
     }
-    assert ml_service.update.await_args.kwargs["training_metrics"] == {
+    assert ml_service.register_candidate.await_args.kwargs["training_metrics"] == {
         "mse": 0.25,
         "r2_score": 0.9,
     }
@@ -198,10 +205,10 @@ async def test_retrain_removes_obsolete_ratio_baseline(monkeypatch):
     ml_service.get_by_id = AsyncMock(return_value=existing)
     updated = MagicMock()
     updated.id = existing.id
-    ml_service.update = AsyncMock(return_value=updated)
+    ml_service.register_candidate = AsyncMock(return_value=MagicMock(version_number=2, stage="candidate"))
     _patch_dependencies(monkeypatch, ml_service)
 
-    node = _make_node()
+    node = _pipeline_node()
     await node._register_trained_model(
         name="my-model",
         model_type="linear_regression",
@@ -211,7 +218,7 @@ async def test_retrain_removes_obsolete_ratio_baseline(monkeypatch):
         target_model_id=str(existing.id),
     )
 
-    update_arg = ml_service.update.await_args.args[1]
+    update_arg = ml_service.register_candidate.await_args.args[1]
     assert update_arg.inference_params == {"featureDefaults": {"x": 1}}
 
 
@@ -226,10 +233,10 @@ async def test_retrain_warns_when_retained_default_is_not_a_fitted_category(monk
     ml_service.get_by_id = AsyncMock(return_value=existing)
     updated = MagicMock()
     updated.id = existing.id
-    ml_service.update = AsyncMock(return_value=updated)
+    ml_service.register_candidate = AsyncMock(return_value=MagicMock(version_number=2, stage="candidate"))
     _patch_dependencies(monkeypatch, ml_service)
 
-    node = _make_node()
+    node = _pipeline_node()
     _, _, error, warnings = await node._register_trained_model(
         name="my-model",
         model_type="linear_regression",

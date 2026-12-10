@@ -680,3 +680,199 @@ class TestCopyFailure:
 
         assert model.pkl_file == path
         assert version.pkl_file == path
+
+
+def _training(run=None, sha=SHA):
+    return VersionOrigin(source="training", pipeline_run_id=run.id if run else None, file_sha256=sha)
+
+
+class TestCandidates:
+    """A pipeline run keeps its result as a candidate; only activating it changes the model."""
+
+    @pytest.mark.asyncio
+    async def test_retrains_add_candidates_and_leave_the_active_version_and_row(self, sessions, no_file_reads):
+        async with sessions() as session:
+            service, _ = _services(session)
+            model = await service.create(_create(), training_metrics={"r2": 0.7})
+            await session.commit()
+            served = (model.pkl_file_id, model.updated_at, model.active_version_id)
+            for r2 in (0.8, 0.6):
+                await service.register_candidate(
+                    model.id,
+                    MLModelUpdate(features=["a", "b"], target_variable="y", pkl_file_id=str(uuid.uuid4()), pkl_file=None),
+                    _training(await _pipeline_run(session, model.id)),
+                    training_metrics={"r2": r2},
+                )
+                await session.commit()
+            model = await service.get_by_id(model.id)
+            await session.refresh(model)
+            v1, v2, v3 = await _versions(session, model.id)
+
+        assert (model.pkl_file_id, model.updated_at, model.active_version_id) == served
+        assert model.training_metrics == {"r2": 0.7}
+        assert [v.version_number for v in (v1, v2, v3)] == [1, 2, 3]
+        assert [v.stage for v in (v1, v2, v3)] == ["candidate"] * 3
+        assert (v2.training_metrics, v3.training_metrics) == ({"r2": 0.8}, {"r2": 0.6})
+        assert (v2.source, v2.score_status) == ("training", "scored")
+        _assert_row_mirrors(model, v1)
+
+    @pytest.mark.asyncio
+    async def test_a_candidate_takes_unchanged_inputs_from_the_model(self, sessions, no_file_reads):
+        async with sessions() as session:
+            service, _ = _services(session)
+            model = await service.create(_create(inference_params={"feature_defaults": {"a": 1}}))
+            new_file = str(uuid.uuid4())
+            run = await _pipeline_run(session, model.id)
+            candidate = await service.register_candidate(model.id, MLModelUpdate(pkl_file_id=new_file), _training(run))
+            await session.commit()
+
+        assert (str(candidate.pkl_file_id), candidate.features, candidate.target_variable) == (new_file, ["a", "b"], "y")
+        assert candidate.inference_params == {"feature_defaults": {"a": 1}}
+        # A new file without scores has none: the model's scores belong to its own file.
+        assert (candidate.training_metrics, candidate.score_status) == (None, "not_scored")
+
+    @pytest.mark.asyncio
+    async def test_a_candidate_that_fails_the_file_check_stores_nothing(self, sessions, no_file_reads, monkeypatch):
+        async with sessions() as session:
+            service, _ = _services(session)
+            model = await service.create(_create())
+            await session.commit()
+            monkeypatch.setattr(
+                models_module,
+                "validate_model_artifact_registration",
+                AsyncMock(side_effect=AppException(error_key=ErrorKey.ML_MODEL_ARTIFACT_INVALID)),
+            )
+            with pytest.raises(AppException):
+                await service.register_candidate(
+                    model.id, MLModelUpdate(features=["a", "c"], pkl_file_id=str(uuid.uuid4())), _training()
+                )
+            await session.commit()
+            versions = await _versions(session, model.id)
+        assert [v.version_number for v in versions] == [1]
+
+    @pytest.mark.asyncio
+    async def test_a_candidate_names_its_pipeline_run(self, sessions, no_file_reads):
+        async with sessions() as session:
+            service, versions = _services(session)
+            model = await service.create(_create())
+            run = await _pipeline_run(session, model.id)
+            candidate = await service.register_candidate(
+                model.id, MLModelUpdate(pkl_file_id=str(uuid.uuid4())), _training(run)
+            )
+            await session.commit()
+            found = await versions.repository.get_for_run(model.id, run.id)
+        assert candidate.pipeline_run_id == run.id
+        assert found.id == candidate.id
+
+
+    @pytest.mark.asyncio
+    async def test_a_candidate_needs_a_pipeline_run_of_its_model(self, sessions, no_file_reads):
+        # Only Promote on its run activates a candidate: one with no run, or another
+        # model's run, could never be promoted, so nothing is stored.
+        async with sessions() as session:
+            service, _ = _services(session)
+            model = await service.create(_create())
+            other = await service.create(_create(name=f"other {uuid.uuid4().hex[:6]}"))
+            others_run = await _pipeline_run(session, other.id)
+            await session.commit()
+            for origin in (_training(), _training(others_run)):
+                with pytest.raises(AppException) as excinfo:
+                    await service.register_candidate(model.id, MLModelUpdate(pkl_file_id=str(uuid.uuid4())), origin)
+                assert excinfo.value.error_key == ErrorKey.ML_PIPELINE_RUN_NOT_PROMOTABLE
+            await session.commit()
+            versions = await _versions(session, model.id)
+        assert [v.version_number for v in versions] == [1]
+
+class TestFailedRunCandidates:
+    @pytest.mark.asyncio
+    async def test_a_failed_runs_candidates_are_retired_but_never_the_active_version(self, sessions, no_file_reads):
+        async with sessions() as session:
+            service, versions = _services(session)
+            model = await service.create(_create())
+            run, other_run = await _pipeline_run(session, model.id), await _pipeline_run(session, model.id)
+            failed = await service.register_candidate(model.id, MLModelUpdate(pkl_file_id=str(uuid.uuid4())), _training(run))
+            kept = await service.register_candidate(
+                model.id, MLModelUpdate(pkl_file_id=str(uuid.uuid4())), _training(other_run)
+            )
+            # A version of the failed run that is Active (activated before it failed) stays.
+            active = await service.register_candidate(model.id, MLModelUpdate(pkl_file_id=str(uuid.uuid4())), _training(run))
+            await versions.activate(model.id, active.id)
+            await session.commit()
+
+            assert await versions.retire_run_candidates(run.id) == 1
+            await session.commit()
+            for v in (failed, kept, active):
+                await session.refresh(v)
+            model = await service.get_by_id(model.id)
+
+        assert (failed.stage, kept.stage, active.stage) == ("retired", "candidate", "candidate")
+        assert model.active_version_id == active.id
+
+    @pytest.mark.asyncio
+    async def test_the_pipeline_task_retires_them_and_a_failure_there_doesnt_block_the_failed_status(
+        self, sessions, no_file_reads, monkeypatch
+    ):
+        from app.tasks import ml_model_pipeline_tasks as tasks
+
+        async with sessions() as session:
+            service, _ = _services(session)
+            model = await service.create(_create())
+            run = await _pipeline_run(session, model.id)
+            candidate = await service.register_candidate(model.id, MLModelUpdate(pkl_file_id=str(uuid.uuid4())), _training(run))
+            await session.commit()
+
+            await tasks._retire_failed_run_candidates(session, run.id)
+            await session.commit()
+            await session.refresh(candidate)
+            assert candidate.stage == "retired"
+
+            monkeypatch.setattr(
+                MLModelVersionsRepository, "retire_run_candidates", AsyncMock(side_effect=RuntimeError("db hiccup"))
+            )
+            await tasks._retire_failed_run_candidates(session, run.id)
+            run.error_message = "still saved"
+            await session.commit()
+            await session.refresh(run)
+        assert run.error_message == "still saved"
+
+
+    @pytest.mark.asyncio
+    async def test_a_run_whose_worker_was_lost_has_its_candidates_retired(self, sessions, no_file_reads, monkeypatch):
+        # A killed worker's run is redelivered (acks_late) and failed as abandoned;
+        # the candidate it saved before dying is retired then.
+        from app.repositories.ml_model_pipeline import MLModelPipelineRunRepository
+        from app.tasks import ml_model_pipeline_tasks as tasks
+
+        monkeypatch.setattr(tasks, "_notify_run_failed", lambda *a, **k: None)
+        async with sessions() as session:
+            service, _ = _services(session)
+            model = await service.create(_create())
+            run = await _pipeline_run(session, model.id)
+            candidate = await service.register_candidate(model.id, MLModelUpdate(pkl_file_id=str(uuid.uuid4())), _training(run))
+            await session.commit()
+
+            await tasks._fail_abandoned_run(MLModelPipelineRunRepository(session), session, run.id, "tenant")
+            await session.refresh(candidate)
+            await session.refresh(run)
+        assert candidate.stage == "retired"
+        assert str(getattr(run.status, "value", run.status)).lower() == "failed"
+
+    @pytest.mark.asyncio
+    async def test_the_pipeline_task_saves_what_the_run_wrote_before_marking_it(self, monkeypatch):
+        # Train Model writes its candidate through the task's request-scoped session;
+        # it is committed before the run is marked, so a failed run can retire it and
+        # a completed run is never promotable before its candidate exists.
+        from app.core.utils import db_connection_utils
+        from app.tasks import ml_model_pipeline_tasks as tasks
+
+        commit, rollback = AsyncMock(), AsyncMock()
+        monkeypatch.setattr(db_connection_utils, "commit_scope_session", commit)
+        monkeypatch.setattr(db_connection_utils, "rollback_scope_session", rollback)
+        assert await tasks._commit_run_writes(uuid.uuid4()) is True
+        commit.assert_awaited_once()
+        rollback.assert_not_awaited()
+
+        commit.side_effect = RuntimeError("connection lost")
+        # Reported, so the run is marked FAILED instead of COMPLETED without its model.
+        assert await tasks._commit_run_writes(uuid.uuid4()) is False
+        rollback.assert_awaited_once()
