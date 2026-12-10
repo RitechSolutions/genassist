@@ -369,3 +369,30 @@ class TestThirdReview:
         repository = _repository(records=[earlier])
         created = await run_files.record_run_files(run_id, repository)
         assert [c.artifact_name for c in created] == ["model.pkl"]  # data.csv was already recorded
+
+
+class TestModelFileNames:
+    """A model file is named after the model, its type and when it was trained."""
+
+    def test_the_name_says_which_model_it_is(self):
+        from datetime import datetime, timezone
+
+        from app.modules.workflow.engine.nodes.ml.train_model_node import model_file_name
+
+        when = datetime(2026, 12, 10, 14, 37, 29, tzinfo=timezone.utc)
+        assert model_file_name("Sales forecast", "xgboost", when) == "Sales_forecast_xgboost_20261210_143729.pkl"
+        assert model_file_name("Sales forecast", "xgboost", when, suffix=2) == (
+            "Sales_forecast_xgboost_20261210_143729_2.pkl"
+        )
+        assert model_file_name("", "", when) == "model_20261210_143729.pkl"
+        assert model_file_name("../../etc/x", "rf", when) == "etc_x_rf_20261210_143729.pkl"
+        assert len(model_file_name("n" * 300, "xgboost", when)) < 120
+
+    def test_a_pipeline_run_names_the_registered_model(self):
+        from app.modules.workflow.engine.nodes.ml.train_model_node import TrainModelNode
+        from app.modules.workflow.engine.workflow_state import WorkflowState
+
+        state = WorkflowState(workflow={}, initial_values={"model_name": "Churn model"})
+        assert TrainModelNode(node_id="t", node_config={}, state=state)._model_file_label("Train Model") == "Churn model"
+        plain = TrainModelNode(node_id="t", node_config={}, state=WorkflowState(workflow={}))
+        assert plain._model_file_label("Train Model") == "Train Model"

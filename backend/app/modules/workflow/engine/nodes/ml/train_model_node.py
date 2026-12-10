@@ -8,6 +8,7 @@ import asyncio
 import logging
 import os
 import pickle
+from datetime import datetime, timezone
 import re
 from typing import Any, Dict, List, Optional
 from uuid import UUID
@@ -55,6 +56,24 @@ from app.modules.workflow.engine.nodes.ml import training_progress
 from app.modules.workflow.engine.workflow_state import SAVED_WORKFLOW_ID_KEY
 
 logger = logging.getLogger(__name__)
+
+
+_MAX_FILE_LABEL = 80
+
+
+def model_file_name(label: str, model_type: str, when: Optional[datetime] = None, suffix: int = 1) -> str:
+    """A model file's name: <model>_<type>_<YYYYMMDD_HHMMSS>.pkl (GEN-88), e.g.
+    Sales_forecast_xgboost_20261210_143729.pkl, so a downloaded model says
+    which one it is. suffix > 1 tells apart two saved in the same second."""
+    def safe(text: str) -> str:
+        cleaned = "".join(c if c.isalnum() or c in ("-", "_") else "_" for c in str(text or ""))
+        return cleaned.strip("_")[:_MAX_FILE_LABEL]
+
+    stamp = (when or datetime.now(timezone.utc)).strftime("%Y%m%d_%H%M%S")
+    parts = [p for p in (safe(label) or "model", safe(model_type), stamp) if p]
+    if suffix > 1:
+        parts.append(str(suffix))
+    return "_".join(parts) + ".pkl"
 
 # Single-node tests used to run under a throwaway "test-trainModelNode-<time>" id,
 # so models they registered carry a marker no node can match again (68072).
@@ -1111,6 +1130,7 @@ class TrainModelNode(BaseNode):
             model_artifact = await self._save_model(
                 model=model,
                 name=name,
+                model_type=model_type,
                 thread_id=self.state.thread_id,
                 metadata={
                     # Marker used to distinguish "new payload PKL" vs legacy "raw model PKL"
@@ -2648,7 +2668,12 @@ class TrainModelNode(BaseNode):
         return metrics
 
     async def _save_model(
-        self, model: Any, name: str, thread_id: str, metadata: Dict[str, Any]
+        self,
+        model: Any,
+        name: str,
+        thread_id: str,
+        metadata: Dict[str, Any],
+        model_type: str = "",
     ) -> Dict[str, Any]:
         """
         Save trained model to a .pkl file.
@@ -2669,10 +2694,13 @@ class TrainModelNode(BaseNode):
             models_dir.mkdir(parents=True, exist_ok=True)
             model_version = "v2.0"
 
-            # Generate unique filename
-            safe_name = "".join(c if c.isalnum() or c in ("-", "_") else "_" for c in name)
-            filename = f"{safe_name}_{model_version}.pkl"
-            file_path = models_dir / filename
+            # Named after the model, its type and when it was trained (GEN-88),
+            # not "<node name>_v2.0.pkl" for every model.
+            file_path = models_dir / model_file_name(self._model_file_label(name), model_type)
+            suffix = 2
+            while file_path.exists():  # two trainings in the same second
+                file_path = models_dir / model_file_name(self._model_file_label(name), model_type, suffix=suffix)
+                suffix += 1
 
             # Save model + metadata using pickle
             payload = {"model": model, "metadata": metadata, "version": model_version}
@@ -2696,6 +2724,12 @@ class TrainModelNode(BaseNode):
 
     def _pipeline_run_id(self) -> Optional[UUID]:
         return coerce_uuid((self.state.initial_values or {}).get("pipeline_run_id"))
+
+    def _model_file_label(self, node_name: str) -> str:
+        """The name the model's file starts with: the registered model a
+        pipeline run trains, else the Train Model node's name."""
+        model_name = (self.state.initial_values or {}).get("model_name") if self.state else None
+        return str(model_name or node_name or "model")
 
     def _trained_by(self) -> Optional[tuple[UUID, str]]:
         config = self.state.workflow.get("config") or {}
