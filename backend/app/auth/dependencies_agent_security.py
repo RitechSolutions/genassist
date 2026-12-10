@@ -103,3 +103,14 @@ async def get_agent_for_update(
     except AppException:
         raise AppException(ErrorKey.AGENT_NOT_FOUND, status_code=404)
     
+
+async def require_own_agent(
+    agent_id: UUID,
+    agent_config_service: AgentConfigService = Injected(AgentConfigService),
+):
+    user_id = get_current_user_id()
+    agent = await agent_config_service.get_by_id_full(agent_id)
+    if agent.operator.user.id == user_id:
+        return
+    if await agent_config_service.is_agent_user(user_id):
+        raise AppException(status_code=403, error_key=ErrorKey.NOT_AUTHORIZED)
