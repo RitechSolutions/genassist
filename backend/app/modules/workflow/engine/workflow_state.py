@@ -5,6 +5,7 @@ Enhanced workflow state management for execution tracking and performance metric
 import copy
 import json
 import logging
+import re
 import time
 import uuid
 from contextvars import ContextVar
@@ -14,7 +15,7 @@ from typing import Any, Dict, Optional, Union
 import pandas as pd
 
 from app.core.config.llm_pricing import canonical_prompt_tokens
-from app.core.utils.llm_usage_utils import extract_cache_tokens, is_usage_metadata_missing
+from app.core.utils.llm_usage_utils import BUILDER_TEST_RUN_PURPOSE, extract_cache_tokens, is_usage_metadata_missing
 from app.modules.workflow.agents.memory import (
     BaseConversationMemory,
     ConversationMemory,
@@ -119,6 +120,12 @@ def _is_main_flow_edge(edge: Dict[str, Any]) -> bool:
     )
 
 
+def _is_archived_run(node_id: str, keys: set) -> bool:
+    """Whether the key is an earlier run of a re-run node ("<id>_<n>" while "<id>" is also a key)."""
+    match = re.match(r"^(.+)_(\d+)$", node_id)
+    return bool(match) and match.group(1) in keys
+
+
 def failed_nodes_summary(response: Dict[str, Any]) -> str:
     """One line naming each failed node of a run response and its error ("" when none failed)."""
     return "; ".join(
@@ -165,6 +172,8 @@ class WorkflowState:
             initial_values = {}
         self.initial_values = initial_values
         self.session = initial_values if initial_values else {}
+        # Session keys a node saved during this run
+        self.saved_session_keys: set[str] = set()
         self.timestamp = datetime.now().isoformat()
         self.execution_id = str(uuid.uuid4())
         self.workflow = workflow
@@ -428,7 +437,12 @@ class WorkflowState:
         self.guardrail_events.extend(child_state.guardrail_events)
 
     def get_total_llm_usage(self) -> dict:
-        """Sum token usage and compute total cost in USD."""
+        """Sum token usage and compute total cost in USD.
+
+        Calls made by workflows the Workflow Builder test-ran (tagged with
+        ``BUILDER_TEST_RUN_PURPOSE``) are included in every total and also summed
+        under ``test_runs``, so a reader can tell the builder's own cost from the
+        cost of exercising what it built."""
         total_input = 0
         total_output = 0
         total_tokens = 0
@@ -438,6 +452,7 @@ class WorkflowState:
         unpriced_calls = 0
         fallback_calls = 0
         fallback_models = set()
+        test_runs = {"calls": 0, "input_tokens": 0, "output_tokens": 0, "cost_usd": 0.0}
         from app.core.config.llm_pricing import resolve_live_pricing
         from app.services.llm_cost_calculator import LlmCostCalculator
         self.llm_cost_calculator = LlmCostCalculator()
@@ -474,6 +489,11 @@ class WorkflowState:
                     fallback_calls += 1
                     provider_key, model_key = ((u.get(k) or "").strip().lower() for k in ("provider", "model"))
                     fallback_models.add(f"{provider_key}/{model_key}")
+            if u.get("purpose") == BUILDER_TEST_RUN_PURPOSE:
+                test_runs["calls"] += 1
+                test_runs["input_tokens"] += prompt_tokens
+                test_runs["output_tokens"] += output_tokens
+                test_runs["cost_usd"] += cost or 0.0
         totals = {
             "input_tokens": total_input,
             "output_tokens": total_output,
@@ -489,6 +509,8 @@ class WorkflowState:
         if not (total_cache_read or total_cache_creation or self._prompt_caching_requested()):
             del totals["cache_read_tokens"]
             del totals["cache_creation_tokens"]
+        if test_runs["calls"]:
+            totals["test_runs"] = {**test_runs, "cost_usd": round(test_runs["cost_usd"], 6)}
         return totals
 
     def _prompt_caching_requested(self) -> bool:
@@ -694,6 +716,7 @@ class WorkflowState:
         session = self.get_session()
         session[key] = value
         self.set_value("session", session)
+        self.saved_session_keys.add(key)
         logger.debug(f"Session value updated: {key} = {value}")
 
     def get_session_flat(self) -> dict:
@@ -843,21 +866,15 @@ class WorkflowState:
         # Usage is not merged here: nested engines append into the parent usage_sink,
         # so merging again would double-count.
         self.absorb_tool_events(state)
+        self._take_saved_session_values(state)
 
-        # Merge stateful values from sub-workflow session into parent session
-        # This ensures stateful values updated in sub-workflows propagate to parent
-        # Note: We don't merge conversation_history as it's managed separately
+    def _take_saved_session_values(self, state: "WorkflowState") -> None:
+        """Copy the session values a node saved in the other run; the rest of its session stays there."""
         sub_session = state.get_session()
-        parent_session = self.get_session()
-        for key, value in sub_session.items():
-            # Skip conversation_history as it's managed separately
-            if key == "conversation_history":
-                continue
-            # Merge stateful values: if key doesn't exist in parent or values differ,
-            # update parent with sub-workflow's value (sub-workflow may have updated via SetStateNode)
-            if key not in parent_session or parent_session.get(key) != value:
-                parent_session[key] = value
-                self.update_session_value(key, value)
+        # conversation_history is managed separately
+        saved_keys = sorted(state.saved_session_keys - {"conversation_history"})
+        for key in saved_keys:
+            self.update_session_value(key, sub_session.get(key))
 
     def get_full_state(self) -> Dict[str, Any]:
         """Get the complete state including all execution details"""
@@ -894,14 +911,10 @@ class WorkflowState:
         keys so a node that failed once and later succeeded is not reported as
         failed (mirrors the frontend's `stripArchivedKeys`).
         """
-        import re
-
         keys = set(self.node_execution_status.keys())
         failed: list[dict] = []
         for node_id, entry in self.node_execution_status.items():
-            # Skip archived earlier runs: "<base>_<n>" where <base> is also a key.
-            match = re.match(r"^(.+)_(\d+)$", node_id)
-            if match and match.group(1) in keys:
+            if _is_archived_run(node_id, keys):
                 continue
             if not isinstance(entry, dict):
                 continue
@@ -918,6 +931,26 @@ class WorkflowState:
                 "error": entry.get("error") or partial_failure or "",
             })
         return failed
+
+    def blocking_failures(self) -> list[dict]:
+        """Failed nodes that left no output, so the nodes after them did not run."""
+        blocking = []
+        for failed_node in self._collect_failed_nodes():
+            entry = self.node_execution_status.get(failed_node["node_id"]) or {}
+            left_no_output = entry.get("status") == "failed" and entry.get("output") is None
+            if left_no_output:
+                blocking.append({**failed_node, "code": entry.get("failure_code")})
+        return blocking
+
+    def finished_nodes(self) -> list[dict]:
+        """Nodes whose latest run in this run succeeded."""
+        keys = set(self.node_execution_status.keys())
+        finished = []
+        for node_id, entry in self.node_execution_status.items():
+            succeeded = isinstance(entry, dict) and entry.get("status") == "success"
+            if succeeded and not _is_archived_run(node_id, keys):
+                finished.append({"node_id": node_id, "name": entry.get("name") or node_id})
+        return finished
 
     def _run_status(self, output: Any, failed_nodes: list[dict]) -> str:
         """The run's overall status, as reported by every run surface.

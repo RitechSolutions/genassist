@@ -16,6 +16,26 @@ const plural = (count: number, word: string) =>
 const adds = (conversations: number, turns: number) =>
   `Adds ${plural(conversations, "conversation")} (${plural(turns, "turn")}).`;
 
+const setsArticles = (conversations: number) =>
+  `Sets the expected articles of ${plural(conversations, "conversation")} already in this dataset.`;
+
+/** What an import adds and which expected articles it sets, as sentences; empty when it changes nothing. */
+const changeSentences = (result: {
+  conversations: number;
+  turns: number;
+  articles_updated: number;
+}): string[] => {
+  const sentences: string[] = [];
+  if (result.conversations > 0) sentences.push(adds(result.conversations, result.turns));
+  if (result.articles_updated > 0) sentences.push(setsArticles(result.articles_updated));
+  return sentences;
+};
+
+/** Whether a file or an import adds conversations or sets expected articles. */
+export const changesDataset = (
+  result: Pick<DatasetFileResult, "conversations" | "articles_updated">,
+) => result.conversations > 0 || result.articles_updated > 0;
+
 /** Same name, size and modified time means the same file picked again. */
 export const fileKey = (file: Pick<File, "name" | "size" | "lastModified">) =>
   `${file.name}:${file.size}:${file.lastModified}`;
@@ -67,12 +87,12 @@ export const describeReadableFile = (
   files: DatasetFileResult[],
 ): string => {
   const where = file.repeated > 0 ? repeatedWhere(file, position, files) : "";
-  if (file.conversations === 0) {
+  const sentences = changeSentences(file);
+  if (sentences.length === 0) {
     if (file.repeated === 0) return "Everything in this file is already in this dataset.";
     if (file.duplicates === 0) return `Everything in this file also appears ${where}.`;
     return `Everything in this file is already in this dataset or ${where}.`;
   }
-  const sentences = [adds(file.conversations, file.turns)];
   if (file.duplicates > 0) {
     sentences.push(
       file.duplicates === 1
@@ -95,10 +115,11 @@ export const summarizePreview = (
   preview: ImportCasesFromFilesResult,
 ): { text: string; canImport: boolean } => {
   if (preview.error) return { text: preview.error, canImport: false };
-  if (preview.conversations === 0) {
+  const sentences = changeSentences(preview);
+  if (sentences.length === 0) {
     return { text: "Nothing new to import.", canImport: false };
   }
-  const added = adds(preview.conversations, preview.turns);
+  const added = sentences.join(" ");
   if (preview.failed_files === 0) return { text: added, canImport: true };
   const leftOut =
     preview.failed_files === 1
@@ -111,13 +132,18 @@ export const summarizePreview = (
 export const summarizeFileImportOutcome = (
   result: ImportCasesFromFilesResult,
 ): { ok: boolean; message: string } => {
-  if (result.conversations === 0) {
+  if (!changesDataset(result)) {
     return { ok: false, message: "Nothing new was imported." };
   }
-  const imported = `Imported ${plural(result.conversations, "conversation")} (${plural(
-    result.turns,
-    "turn",
-  )}).`;
+  const importedConversations =
+    result.conversations > 0
+      ? `Imported ${plural(result.conversations, "conversation")} (${plural(result.turns, "turn")}).`
+      : null;
+  const setArticles =
+    result.articles_updated > 0
+      ? `Set the expected articles of ${plural(result.articles_updated, "conversation")}.`
+      : null;
+  const imported = [importedConversations, setArticles].filter(Boolean).join(" ");
   const skipped = [
     result.duplicates > 0
       ? `${plural(result.duplicates, "conversation")} already in the dataset`
