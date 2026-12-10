@@ -30,7 +30,11 @@ import { Badge } from "@/components/badge";
 import RagVectorConfigSection from "@/views/KnowledgeBase/components/RagVectorConfigSection";
 import { useWorkflow } from "../context/WorkflowContext";
 import { PromptEditorButton } from "./PromptEditor/PromptEditorButton";
+import { FirstToolField } from "./FirstToolField";
 import { PromptCachingHint, fallbackChainProviders, promptCachingHint } from "../utils/promptCachingHint";
+
+/** The only agent type that supports "Always call this tool first". */
+const FIRST_TOOL_AGENT_TYPE: BaseLLMNodeData["type"] = "ReActAgentLC";
 
 const PROMPT_CACHING_TONE_CLASS: Record<PromptCachingHint["tone"], string> = {
   info: "text-muted-foreground",
@@ -57,6 +61,8 @@ export interface ModelConfigurationProps {
   showUserPrompt?: boolean;
   /** Restrict the agent-type select; defaults to every supported type */
   allowedAgentTypes?: BaseLLMNodeData["type"][];
+  /** Offer "Always call this tool first" for the ReActAgentLC agent type */
+  showFirstTool?: boolean;
 }
 
 export const ModelConfiguration: React.FC<ModelConfigurationProps> = ({
@@ -69,6 +75,7 @@ export const ModelConfiguration: React.FC<ModelConfigurationProps> = ({
   fieldsAfterName,
   showUserPrompt = true,
   allowedAgentTypes,
+  showFirstTool = false,
 }) => {
   const [systemPrompt, setSystemPrompt] = useState(config.systemPrompt);
   const [userPrompt, setUserPrompt] = useState(config.userPrompt);
@@ -136,9 +143,11 @@ export const ModelConfiguration: React.FC<ModelConfigurationProps> = ({
   }, []);
 
   const handleAgentTypeSelect = (type: BaseLLMNodeData["type"]) => {
+    const keepsFirstTool = type === FIRST_TOOL_AGENT_TYPE;
     onConfigChange({
       ...config,
       type,
+      ...(keepsFirstTool ? {} : { firstTool: undefined }),
     });
   };
 
@@ -306,6 +315,7 @@ export const ModelConfiguration: React.FC<ModelConfigurationProps> = ({
   };
 
   const providerId = config.providerId;
+  const firstToolVisible = showFirstTool && config.type === FIRST_TOOL_AGENT_TYPE;
   return (
     <TooltipProvider>
     <div className="space-y-4">
@@ -489,6 +499,13 @@ export const ModelConfiguration: React.FC<ModelConfigurationProps> = ({
             </div>
           )}
         </div>
+      )}
+      {firstToolVisible && (
+        <FirstToolField
+          id={id}
+          value={config.firstTool ?? ""}
+          onChange={(firstTool) => onConfigChange({ ...config, firstTool })}
+        />
       )}
       <div className="space-y-2 flex items-center gap-2 w-full">
         <Label htmlFor={`memory-switch-${id}`}>Enable Memory</Label>
