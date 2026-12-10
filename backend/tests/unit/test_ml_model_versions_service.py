@@ -388,6 +388,55 @@ class TestPipelineRuns:
         assert v2.pipeline_run_id == run.id
 
     @pytest.mark.asyncio
+    async def test_a_trained_version_stores_its_recipe_and_a_promoted_run_keeps_it(self, sessions):
+        recipe = {"schema_version": 1, "random_seed": {"split": 42}, "data": {"rows": {"training": 80}}}
+        async with sessions() as session:
+            service, _ = _services(session)
+            model = await service.create(_create())
+            run = await _pipeline_run(session, model.id)
+            run_file = str(uuid.uuid4())
+            await service.update(
+                model.id,
+                MLModelUpdate(pkl_file_id=run_file),
+                version_origin=VersionOrigin(
+                    source="training", pipeline_run_id=run.id, file_sha256=SHA, recipe=recipe
+                ),
+            )
+            await service.update(model.id, MLModelUpdate(pkl_file_id=str(uuid.uuid4())))
+            await service.update(
+                model.id,
+                MLModelUpdate(pkl_file_id=run_file),
+                version_origin=VersionOrigin(
+                    source="training", trained_by=(run.workflow_id, None), pipeline_run_id=run.id, promoted_run=True
+                ),
+            )
+            await session.commit()
+            first, trained, uploaded, promoted = await _versions(session, model.id)
+        assert first.recipe is None  # created, not trained
+        assert trained.recipe == recipe
+        assert uploaded.recipe is None  # an upload says nothing of how it was trained
+        assert promoted.recipe == recipe  # the run's recipe, from the version it trained
+
+    @pytest.mark.asyncio
+    async def test_a_promoted_run_with_no_recorded_version_keeps_its_own_recipe(self, sessions):
+        recipe = {"schema_version": 1, "random_seed": {"split": 42}}
+        async with sessions() as session:
+            service, _ = _services(session)
+            model = await service.create(_create())
+            run = await _pipeline_run(session, model.id)
+            await service.update(
+                model.id,
+                MLModelUpdate(pkl_file_id=str(uuid.uuid4())),
+                version_origin=VersionOrigin(
+                    source="training", trained_by=(run.workflow_id, None), pipeline_run_id=run.id,
+                    promoted_run=True, recipe=recipe,
+                ),
+            )
+            await session.commit()
+            *_, promoted = await _versions(session, model.id)
+        assert promoted.recipe == recipe
+
+    @pytest.mark.asyncio
     async def test_a_run_of_another_model_is_not_recorded(self, sessions):
         async with sessions() as session:
             service, _ = _services(session)

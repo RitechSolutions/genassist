@@ -54,7 +54,9 @@ class VersionOrigin:
     file_sha256: pass it when the caller already has the file's bytes.
     promoted_run: an earlier pipeline run being promoted. Its workflow version label
     and node come from the version the run recorded when it trained (left empty
-    when it recorded none), not from the workflow as it is saved now.
+    when it recorded none), not from the workflow as it is saved now. So does its
+    recipe, when none is passed.
+    recipe: how the version was trained (GEN-87), from Train Model.
     """
 
     source: str
@@ -62,6 +64,7 @@ class VersionOrigin:
     file_sha256: Optional[str] = None
     pipeline_run_id: Optional[UUID] = None
     promoted_run: bool = False
+    recipe: Optional[dict] = None
 
 
 def _model_type_value(model_type: Any) -> Any:
@@ -228,6 +231,7 @@ class MLModelVersionsService:
             ):
                 logger.warning("Pipeline run %s is not a run of model %s; not recorded", pipeline_run_id, model.id)
                 pipeline_run_id = None
+            recipe = origin.recipe
             if origin.promoted_run:
                 # The workflow may have been saved as a newer version since the run
                 # trained, so its label comes from the version the run recorded then.
@@ -238,6 +242,8 @@ class MLModelVersionsService:
                 )
                 workflow_version = trained.trained_by_workflow_version if trained else None
                 trained_by_node_id = trained_by_node_id or (trained.trained_by_node_id if trained else None)
+                if recipe is None and trained is not None:
+                    recipe = trained.recipe
             else:
                 workflow_version = await self.repository.workflow_version_label(trained_by_workflow_id)
 
@@ -253,6 +259,7 @@ class MLModelVersionsService:
                 trained_by_node_id=trained_by_node_id,
                 pipeline_run_id=pipeline_run_id,
                 source_pkl_file=source_pkl_file,
+                recipe=recipe,
                 **values,
             )
             await self.repository.add(version)
