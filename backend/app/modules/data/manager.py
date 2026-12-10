@@ -7,11 +7,14 @@ and connection overhead.
 """
 
 import asyncio
+import contextvars
+import functools
 import logging
 import os
 import tempfile
 import urllib.parse
 import urllib.request
+from concurrent.futures import ThreadPoolExecutor
 from typing import Any, Dict, List, Optional
 
 from app.core.config.settings import file_storage_settings
@@ -27,6 +30,9 @@ from .service import AgentRAGService, search_failure_reason
 from .utils.doc import bulk_delete_documents, format_search_results
 
 logger = logging.getLogger(__name__)
+
+# Knowledge base files are read off the request loop, two at a time, so saves cannot stack up large reads
+_FILE_READERS = ThreadPoolExecutor(max_workers=2, thread_name_prefix="kb-file-reader")
 
 ARTICLE_SYNC_KB_TYPES = ("zendesk", "salesforce")
 FILE_SYNC_KB_TYPES = ("s3", "sharepoint", "smb_share_folder", "azure_blob", "google_bucket")
@@ -504,14 +510,14 @@ class AgentRAGServiceManager:
         if not location:
             logger.warning(f"File item {position} missing file_path or url: {file_item}")
             return _not_indexed(document_id, FILE_NOT_STORED_ERROR, name)
-        suffix = self._reading_suffix(location, is_web_link, name)
         try:
+            suffix = self._reading_suffix(location, is_web_link, name)
             content = await self._file_text(location, is_web_link, extractor, suffix)
         except FileTooLargeToReadError as e:
-            logger.warning(f"File {location} not read: {e}")
+            logger.warning(f"File {_without_query(location)} not read: {e}")
             return _not_indexed(document_id, str(e), name)
         except Exception as e:
-            logger.error(f"Error extracting file {location}: {e}")
+            logger.error(f"Error extracting file {_without_query(location)}: {e}")
             return _not_indexed(document_id, FILE_UNREADABLE_ERROR, name)
         is_unsupported_type = not has_text(content) and not reads_extension(suffix)
         if is_unsupported_type:
@@ -529,10 +535,10 @@ class AgentRAGServiceManager:
         return self._url_to_suffix(location) or name_suffix
 
     async def _file_text(self, location: str, is_web_link: bool, extractor: FileTextExtractor, suffix: str) -> str:
-        """The text of a stored file; a linked file is downloaded first."""
+        """The text of a stored file, read in a reader thread; a linked file is downloaded first."""
         if is_web_link:
             return await self._download_url_to_temp_file(location, extractor, delete_file=True, suffix=suffix)
-        return extractor.extract(path=location)
+        return await _read_off_loop(extractor, location)
 
     async def _store_document(
         self, service: AgentRAGService, kb_id: str, item: Any, document: Dict[str, Any]
@@ -615,13 +621,24 @@ class AgentRAGServiceManager:
                 delete=False,
                 suffix=suffix,
             ) as tmp:
-                urllib.request.urlretrieve(url, tmp.name)
                 tmp_path = tmp.name
+            await asyncio.to_thread(urllib.request.urlretrieve, url, tmp_path)
 
-            return extractor.extract(path=tmp_path)
+            return await _read_off_loop(extractor, tmp_path)
         finally:
             if delete_file and tmp_path and os.path.exists(tmp_path):
                 try:
                     os.unlink(tmp_path)
                 except OSError:
                     pass
+
+
+async def _read_off_loop(extractor: FileTextExtractor, path: str) -> str:
+    """The file's text, read in the knowledge base's own reader threads."""
+    read = functools.partial(contextvars.copy_context().run, extractor.extract, path=path)
+    return await asyncio.get_running_loop().run_in_executor(_FILE_READERS, read)
+
+
+def _without_query(location: str) -> str:
+    """The file location without its query, which for a signed storage link holds the signature."""
+    return location.split("?", 1)[0]
