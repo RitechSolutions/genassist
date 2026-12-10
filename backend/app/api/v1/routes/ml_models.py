@@ -813,21 +813,39 @@ async def get_search_plan(plan_request: SearchPlanRequest = Body(...)) -> dict:
     search may not exceed.
     """
     from app.modules.workflow.engine.nodes.ml import hyperparameter_optimization as hpo_module
+    from app.modules.workflow.engine.nodes.ml import training_checks
     from app.modules.workflow.engine.nodes.ml.hyperparameter_spaces import get_space
 
-    try:
-        plan = hpo_module.plan_search(
-            plan_request.modelType,
-            plan_request.modelParameters,
-            plan_request.hyperparameterOptimization,
-            plan_request.optimizationConfig,
-        )
-    except (TypeError, ValueError, OverflowError):
-        plan = None
+    method = plan_request.hyperparameterOptimization
+
+    def plan_it() -> tuple[Optional[dict], Optional[str]]:
+        if any(isinstance(v, str) and "{{" in v for v in plan_request.optimizationConfig.values()):
+            return None, None  # a {{template}} is only known when the node runs
+        # The same checks and limits as a test run of the node (TM-17), so a
+        # request can't ask for an enormous grid.
+        try:
+            settings_checked = training_checks.check_optimization_config(
+                method, dict(plan_request.optimizationConfig)
+            )
+            training_checks.check_search_limits(method, settings_checked)
+            return (
+                hpo_module.plan_search(
+                    plan_request.modelType, plan_request.modelParameters, method, settings_checked
+                ),
+                None,
+            )
+        except AppException as e:
+            return None, e.error_detail
+        except (TypeError, ValueError, OverflowError):
+            # e.g. a {{template}} only known when the node runs
+            return None, None
+
+    plan, problem = await asyncio.to_thread(plan_it)
     return {
         "parameters": get_space(plan_request.modelType),
         "plan": plan,
         "maxFits": settings.ML_HPO_MAX_FITS,
+        **({"error": problem} if problem else {}),
     }
 
 

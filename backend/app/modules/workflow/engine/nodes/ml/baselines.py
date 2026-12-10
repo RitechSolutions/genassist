@@ -104,7 +104,12 @@ def score_baseline(
         predictions = np.full(len(y_val), average)
         method = AVERAGE
         if full_target is not None and row_dates is not None and val_row_ids is not None:
-            last_week = same_time_last_week(full_target, row_dates, val_row_ids)
+            # Only training rows are looked up: the model never sees a
+            # validation row's actual value, so neither does the baseline.
+            known_target = (
+                full_target.reindex(np.setdiff1d(full_target.index.to_numpy(), val_row_ids))
+            )
+            last_week = same_time_last_week(known_target, row_dates, val_row_ids)
             if last_week is not None and len(last_week) == len(y_val):
                 found = ~np.isnan(last_week)
                 if found.mean() >= MIN_SEASONAL_COVERAGE:

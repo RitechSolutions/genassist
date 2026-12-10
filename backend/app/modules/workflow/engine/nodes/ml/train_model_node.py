@@ -334,7 +334,9 @@ class TrainModelNode(BaseNode):
             feature_columns = config.get("featureColumns", [])
             model_parameters = config.get("modelParameters", {})
             validation_split = config.get("validationSplit", 0.2)
-            random_seed = config.get("randomSeed", DEFAULT_RANDOM_SEED)
+            random_seed = config.get("randomSeed")
+            if random_seed in (None, ""):
+                random_seed = DEFAULT_RANDOM_SEED
             date_column = config.get("dateColumn")
             # Data with a date column is split by time unless told otherwise
             # (GEN-81, 2.21): a random split lets a model learn from rows
@@ -653,7 +655,7 @@ class TrainModelNode(BaseNode):
             # For a time-based split, sort chronologically first so a positional
             # split later puts the earliest rows in train and latest in validation.
             if split_method == "time_based":
-                parsed_dates = pd.to_datetime(df[date_column], errors="coerce")
+                parsed_dates = ml_utils.parse_date_column(df[date_column])
                 if parsed_dates.isna().all():
                     raise AppException(
                         error_key=ErrorKey.INTERNAL_ERROR,
@@ -732,7 +734,7 @@ class TrainModelNode(BaseNode):
             X[_ROW_ID_COLUMN] = X.index.to_numpy()
             full_target = y
             row_dates = (
-                pd.to_datetime(df[date_column], errors="coerce")
+                ml_utils.parse_date_column(df[date_column])
                 if split_method == "time_based" and date_column and date_column in df.columns
                 else None
             )

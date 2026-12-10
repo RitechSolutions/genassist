@@ -139,6 +139,8 @@ SEARCH_LIMITS = {
     # The search caps Iterations at hpo._MAX_RANDOM_ITER (200) anyway.
     "nIter": ("Iterations", "random_search", 1, 200),
     "nTrials": ("Trials", "bayesian_optimization", 1, 200),
+    "gridPoints": ("Values per parameter", "grid_search", 2, 10),
+    "randomPoints": ("Values per parameter", "random_search", 2, 50),
 }
 
 

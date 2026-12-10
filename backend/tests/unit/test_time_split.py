@@ -104,3 +104,41 @@ def test_bad_gap_values(value):
 )
 def test_looks_like_dates(values, expected):
     assert ml_utils.looks_like_dates(pd.Series(values)) is expected
+
+
+@pytest.mark.parametrize(
+    "values",
+    [["08:00", "16:30", "12:15"], ["1-5", "6-10", "11-15"], ["3:2", "1:0", "2:2"], ["1.2.3", "1.4.0", "2.0.1"]],
+)
+def test_times_bands_scores_and_versions_are_not_dates(values):
+    assert ml_utils.looks_like_dates(pd.Series(values)) is False
+
+
+def test_mixed_date_formats_read_the_same_in_detection_and_training():
+    values = pd.Series(["Jan 5 2024", "2024-01-06", "7 Jan 2024", "2024-01-08"])
+    assert ml_utils.looks_like_dates(values) is True
+    parsed = ml_utils.parse_date_column(values)
+    assert parsed.notna().all()
+    assert parsed.dt.day.tolist() == [5, 6, 7, 8]
+
+
+@pytest.mark.asyncio
+async def test_a_null_random_seed_uses_the_default(tmp_path):
+    seeded = await _train(tmp_path, _daily(), splitMethod="random", randomSeed=42)
+    unset = await _train(tmp_path, _daily(), splitMethod="random", randomSeed=None)
+    assert unset["metrics"] == seeded["metrics"]
+
+
+@pytest.mark.asyncio
+async def test_the_baseline_never_reads_actual_validation_values(tmp_path):
+    from tests.unit.test_baselines import _hourly
+
+    # 2 weeks of validation: rows in the second week would need values from
+    # the first validation week, which the model never sees - so the baseline
+    # falls back to the training average instead of using them.
+    df = _hourly(weeks=6, noise=2.0)
+    df["date"] = df["date"].dt.strftime("%Y-%m-%d %H:%M")
+    result = await _train(
+        tmp_path, df, splitMethod="time_based", dateColumn="date", validationSplit=2 / 6,
+    )
+    assert result["baseline"]["method"] == "average"

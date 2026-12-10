@@ -53,7 +53,6 @@ import { ChoiceFieldInput, ModelParametersForm } from "./components/ModelParamet
 import { MovedToPreprocessing } from "./components/MovedToPreprocessing";
 import {
   classWeightFieldFor,
-  dedicatedParams,
   knownTask,
   modelsForTask,
   objectiveFieldFor,
@@ -119,7 +118,8 @@ export const TrainModelSectionsDialog: React.FC<TrainModelDialogProps> = (props)
       randomSeed: data.randomSeed as number | undefined,
       splitGapDays: data.splitGapDays as number | undefined,
       analysisResult: data.analysisResult || null,
-      splitMethod: data.splitMethod || "random",
+      // A node with a date column and no split method trains on a time split.
+      splitMethod: data.splitMethod || (data.dateColumn ? "time_based" : "random"),
       dateColumn: data.dateColumn || "",
       hyperparameterOptimization: data.hyperparameterOptimization || "none",
       optimizationConfig: data.optimizationConfig || {},
@@ -146,8 +146,13 @@ export const TrainModelSectionsDialog: React.FC<TrainModelDialogProps> = (props)
         Object.entries(v.modelParameters).filter(([, value]) => value !== "")
       ),
       validationSplit: v.validationSplit,
-      ...(v.randomSeed !== undefined ? { randomSeed: v.randomSeed } : {}),
-      ...(v.splitMethod === "time_based" && v.splitGapDays ? { splitGapDays: v.splitGapDays } : {}),
+      // Always sent, so clearing a field removes the saved value.
+      randomSeed:
+        v.randomSeed !== undefined && Number.isFinite(v.randomSeed) ? v.randomSeed : undefined,
+      splitGapDays:
+        v.splitMethod === "time_based" && v.splitGapDays && Number.isFinite(v.splitGapDays)
+          ? v.splitGapDays
+          : undefined,
       splitMethod: v.splitMethod,
       dateColumn: v.splitMethod === "time_based" ? v.dateColumn : undefined,
       hyperparameterOptimization: v.hyperparameterOptimization,
@@ -328,7 +333,12 @@ export const TrainModelSectionsDialog: React.FC<TrainModelDialogProps> = (props)
       // Data with a date column is split by time by default (GEN-81). Only
       // for a new node (never given a target or analyzed) whose split wasn't
       // picked by hand: a saved node keeps the split it has.
-      const dateColumn = result.columns_info.find((col) => col.is_date)?.name;
+      // A column named like a date wins over another that only reads as one.
+      const dateColumns = result.columns_info.filter((col) => col.is_date);
+      const dateColumn = (
+        dateColumns.find((col) => /date|time|day|month|week|year|period/i.test(col.name)) ??
+        dateColumns[0]
+      )?.name;
       const isNewNode = !data.targetColumn && !data.analysisResult;
       if (dateColumn && isNewNode && !splitChosen) {
         setValues((v) => ({ ...v, splitMethod: "time_based", dateColumn: v.dateColumn || dateColumn }));
@@ -478,8 +488,12 @@ export const TrainModelSectionsDialog: React.FC<TrainModelDialogProps> = (props)
     };
   }, [planRequest, isOpen]);
   const plan = values.hyperparameterOptimization === "none" ? null : searchPlan?.plan ?? null;
-  const searchTooLarge = !!plan && !!searchPlan && plan.fits > searchPlan.maxFits;
-  const searchSizeText = plan
+  const searchTooLarge =
+    (!!plan && !!searchPlan && plan.fits > searchPlan.maxFits) ||
+    (!!searchPlan?.error && values.hyperparameterOptimization !== "none");
+  const searchSizeText = searchPlan?.error && values.hyperparameterOptimization !== "none"
+    ? searchPlan.error
+    : plan
     ? `Trains about ${plan.fits.toLocaleString()} models (${plan.candidates.toLocaleString()} parameter sets × ${plan.cv_folds} folds)` +
       (searchPlan ? `, limit ${searchPlan.maxFits.toLocaleString()}.` : ".") +
       (searchTooLarge ? " Use fewer values, folds, iterations or trials, or fix some parameters under Model." : "")
@@ -1243,7 +1257,15 @@ export const TrainModelSectionsDialog: React.FC<TrainModelDialogProps> = (props)
               <ModelParametersForm
                 space={searchPlan?.parameters ?? {}}
                 parameters={values.modelParameters}
-                dedicated={dedicatedParams(values.modelType)}
+                // Only fields shown above are left out of the form; a saved
+                // objective or class weight stays visible while hidden there.
+                dedicated={
+                  new Set(
+                    [objectiveField?.param, classWeightField?.param].filter(
+                      (param): param is string => !!param
+                    )
+                  )
+                }
                 onChange={(next) => setField("modelParameters", next)}
                 tuning={values.hyperparameterOptimization !== "none"}
               />
@@ -1342,8 +1364,8 @@ export const TrainModelSectionsDialog: React.FC<TrainModelDialogProps> = (props)
                         <RichInput
                           id="randomPoints"
                           type="number"
-                          min="2"
-                          max="20"
+                          min={OPTIMIZATION_LIMITS.randomPoints.min}
+                          max={OPTIMIZATION_LIMITS.randomPoints.max}
                           value={values.optimizationConfig.randomPoints ?? 8}
                           onChange={(e) =>
                             updateOptimizationConfig({
@@ -1363,8 +1385,8 @@ export const TrainModelSectionsDialog: React.FC<TrainModelDialogProps> = (props)
                         <RichInput
                           id="gridPoints"
                           type="number"
-                          min="2"
-                          max="6"
+                          min={OPTIMIZATION_LIMITS.gridPoints.min}
+                          max={OPTIMIZATION_LIMITS.gridPoints.max}
                           value={values.optimizationConfig.gridPoints ?? 3}
                           onChange={(e) =>
                             updateOptimizationConfig({ gridPoints: Number(e.target.value) })

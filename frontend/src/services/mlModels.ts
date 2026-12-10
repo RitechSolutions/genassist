@@ -243,6 +243,8 @@ export interface SearchPlan {
   // How many models the search would train; null when no search runs.
   plan: { candidates: number; cv_folds: number; fits: number } | null;
   maxFits: number;
+  // Why the search settings can't be planned (e.g. a value out of range).
+  error?: string;
 }
 
 /** The model's parameter form and the size of the configured search. */

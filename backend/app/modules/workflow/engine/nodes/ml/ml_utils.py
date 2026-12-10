@@ -609,9 +609,15 @@ _DAY_MONTH_YEAR = re.compile(r"^\s*(\d{1,2})[/.\-](\d{1,2})[/.\-](\d{4}|\d{2})(?
 
 _DATE_SAMPLE_SIZE = 200
 _DATE_SHARE = 0.9
-# A date or time has a separator; plain numbers ("2024", "12") and codes don't
-# count as dates even where pandas could read them as one.
-_DATE_SEPARATOR = re.compile(r"\d[-/.:]\d|\d{1,2} [A-Za-z]{3}|[A-Za-z]{3} \d")
+# A date has a year with a month (and day): 2024-01-05, 05/01/2024, 2024-01,
+# 5 Jan 2024, Jan 5, 2024. A time of day alone (08:00), a band (1-5), a score
+# (3:2) or a version (1.2.3) is not a date, even where pandas could read one.
+_DATE_PART = re.compile(
+    r"\d{4}[-/.]\d{1,2}(?:[-/.]\d{1,2})?(?!\d)"
+    r"|(?<!\d)\d{1,2}[-/.]\d{1,2}[-/.](?:\d{4}|\d{2})(?!\d)"
+    r"|\d{1,2} [A-Za-z]{3,9},? \d{2,4}"
+    r"|[A-Za-z]{3,9} \d{1,2},? \d{2,4}"
+)
 
 
 def looks_like_dates(values: pd.Series) -> bool:
@@ -623,12 +629,23 @@ def looks_like_dates(values: pd.Series) -> bool:
         return False
     sample = values.dropna().astype(str).str.strip()
     sample = sample[sample != ""].head(_DATE_SAMPLE_SIZE)
-    if sample.empty or not sample.str.contains(_DATE_SEPARATOR).mean() >= _DATE_SHARE:
+    if sample.empty or not sample.str.contains(_DATE_PART).mean() >= _DATE_SHARE:
         return False
-    with warnings.catch_warnings():
-        warnings.simplefilter("ignore")
-        parsed = pd.to_datetime(sample, errors="coerce", format="mixed")
-    return bool(parsed.notna().mean() >= _DATE_SHARE)
+    # Read the way training reads its date column, so a column offered here
+    # also sorts there.
+    return bool(parse_date_column(sample).notna().mean() >= _DATE_SHARE)
+
+
+def parse_date_column(values: Any) -> pd.Series:
+    """A date column as training reads it: its day/month order worked out
+    from the whole column, then each value parsed on its own (mixed formats
+    are fine). Unreadable values become NaT. An order that is mixed or
+    ambiguous reads month first, as pandas does. A numeric column (a sequence
+    number or a timestamp) is read as before, so it sorts in number order."""
+    if pd.api.types.is_numeric_dtype(pd.Series(values)) and not pd.api.types.is_bool_dtype(pd.Series(values)):
+        return pd.to_datetime(values, errors="coerce")
+    order = numeric_date_order(values)["order"]
+    return parse_datetime_values(values, day_first=order == "day_first")
 
 
 def numeric_date_order(values: Any) -> Dict[str, Any]:

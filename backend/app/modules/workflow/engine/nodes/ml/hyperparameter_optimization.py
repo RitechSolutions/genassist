@@ -58,8 +58,15 @@ _SEARCH_LABELS = {
 }
 
 
+# Most values one parameter is ever split into. Grid/random points far above
+# it would only make the grid (and memory) huge before the fit limit refuses
+# the search anyway.
+_MAX_POINTS_PER_PARAM = 50
+
+
 def _discretize(spec: Dict[str, Any], n_points: int) -> list:
     """Turn a continuous/int spec into a finite list of candidate values."""
+    n_points = min(int(n_points), _MAX_POINTS_PER_PARAM)
     param_type = spec["type"]
     if param_type == "categorical":
         return list(spec["choices"])

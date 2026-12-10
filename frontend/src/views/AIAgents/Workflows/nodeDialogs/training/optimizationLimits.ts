@@ -4,7 +4,7 @@ import type { HyperparameterOptimizationMethod, OptimizationConfig } from "../..
  * The search settings the dialog limits (TM-17). Keep in sync with SEARCH_LIMITS
  * in the backend's training_checks.py, which refuses the same values with 400.
  */
-type LimitedField = "cvFolds" | "nIter" | "nTrials";
+type LimitedField = "cvFolds" | "nIter" | "nTrials" | "gridPoints" | "randomPoints";
 
 interface FieldLimit {
   label: string;
@@ -18,6 +18,8 @@ export const OPTIMIZATION_LIMITS: Record<LimitedField, FieldLimit> = {
   cvFolds: { label: "CV Folds", min: 2, max: 10 },
   nIter: { label: "Iterations", min: 1, max: 200, method: "random_search" },
   nTrials: { label: "Trials", min: 1, max: 200, method: "bayesian_optimization" },
+  gridPoints: { label: "Values per parameter", min: 2, max: 10, method: "grid_search" },
+  randomPoints: { label: "Values per parameter", min: 2, max: 50, method: "random_search" },
 };
 
 export type OptimizationErrors = Partial<Record<LimitedField, string>>;
@@ -48,7 +50,7 @@ export const optimizationConfigErrors = (
 
 // The settings only one search method uses.
 const METHOD_SETTINGS: Partial<Record<HyperparameterOptimizationMethod, (keyof OptimizationConfig)[]>> = {
-  random_search: ["nIter"],
+  random_search: ["nIter", "randomPoints"],
   grid_search: ["gridPoints"],
   bayesian_optimization: ["nTrials", "timeoutSeconds"],
 };

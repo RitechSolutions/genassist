@@ -66,3 +66,35 @@ async def test_search_plan_for_an_unknown_model_is_empty():
     result = await get_search_plan(SearchPlanRequest(modelType="not_a_model", hyperparameterOptimization="grid_search"))
     assert result["parameters"] == {}
     assert result["plan"] is None
+
+
+@pytest.mark.asyncio
+async def test_search_plan_refuses_an_enormous_grid_without_building_it():
+    result = await get_search_plan(
+        SearchPlanRequest(
+            modelType="xgboost",
+            hyperparameterOptimization="grid_search",
+            optimizationConfig={"gridPoints": 1_000_000_000},
+        )
+    )
+    assert result["plan"] is None
+    assert "Values per parameter must be a whole number from 2 to 10" in result["error"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("folds", [0, -3])
+async def test_search_plan_refuses_impossible_folds(folds):
+    result = await get_search_plan(
+        SearchPlanRequest(
+            modelType="xgboost", hyperparameterOptimization="random_search", optimizationConfig={"cvFolds": folds}
+        )
+    )
+    assert result["plan"] is None
+    assert "CV Folds" in result["error"]
+
+
+def test_a_huge_point_count_is_capped_while_discretizing():
+    from app.modules.workflow.engine.nodes.ml import hyperparameter_optimization as hpo
+
+    values = hpo._discretize({"type": "float", "low": 0.0, "high": 1.0}, 10**9)
+    assert len(values) == hpo._MAX_POINTS_PER_PARAM

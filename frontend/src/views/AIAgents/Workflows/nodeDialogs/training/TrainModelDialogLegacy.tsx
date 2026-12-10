@@ -102,7 +102,8 @@ export const TrainModelDialogLegacy: React.FC<TrainModelDialogProps> = (props) =
       modelParameters: data.modelParameters || {},
       validationSplit: data.validationSplit || 0.2,
       analysisResult: data.analysisResult || null,
-      splitMethod: data.splitMethod || "random",
+      // A node with a date column and no split method trains on a time split.
+      splitMethod: data.splitMethod || (data.dateColumn ? "time_based" : "random"),
       dateColumn: data.dateColumn || "",
       hyperparameterOptimization: data.hyperparameterOptimization || "none",
       optimizationConfig: data.optimizationConfig || {},

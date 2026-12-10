@@ -78,7 +78,20 @@ function QualityBadge({ label }: { label: QualityLabel }) {
   return <Badge className={styles[label]}>{label}</Badge>;
 }
 
-function BaselineGradeBadge({ comparison }: { comparison: BaselineComparison | null | undefined }) {
+function BaselineGradeBadge({
+  comparison,
+  hasBaseline = false,
+}: {
+  comparison: BaselineComparison | null | undefined;
+  hasBaseline?: boolean;
+}) {
+  if (!comparison && hasBaseline) {
+    return (
+      <Badge variant="secondary" title="The baseline has no comparable score (e.g. it predicts the target exactly).">
+        Not comparable
+      </Badge>
+    );
+  }
   if (!comparison) {
     return (
       <Badge variant="secondary" title="Trained before baselines were scored. Retrain to compare.">
@@ -107,12 +120,13 @@ interface RankedModel {
   score: number;
   rankInGroup: number;
   comparison: BaselineComparison | null;
+  hasBaseline: boolean;
 }
 
 /** The grade a model shows: against its baseline with the ML redesign on, else the fixed bands. */
 function ModelGrade({ byBaseline, entry }: { byBaseline: boolean; entry: RankedModel }) {
   return byBaseline ? (
-    <BaselineGradeBadge comparison={entry.comparison} />
+    <BaselineGradeBadge comparison={entry.comparison} hasBaseline={entry.hasBaseline} />
   ) : (
     <QualityBadge label={entry.quality} />
   );
@@ -171,7 +185,15 @@ const MLModelEvaluationsPage: React.FC = () => {
             const rating = getQualityRating(taskType, metrics);
             if (!rating) return null;
             const comparison = compareToBaseline(taskType, metrics, baseline);
-            return { model, taskType, metrics, quality: rating.label, score: rating.score, comparison };
+            return {
+              model,
+              taskType,
+              metrics,
+              quality: rating.label,
+              score: rating.score,
+              comparison,
+              hasBaseline: !!baseline,
+            };
           })
         );
         if (cancelled) return;
@@ -438,6 +460,7 @@ const MLModelEvaluationsPage: React.FC = () => {
                 return result.taskType ? (
                   <BaselineGradeBadge
                     comparison={compareToBaseline(result.taskType, result.metrics, result.baseline)}
+                    hasBaseline={!!result.baseline}
                   />
                 ) : null;
               }
