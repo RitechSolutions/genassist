@@ -2,6 +2,7 @@ import logging
 import math
 import numbers
 import os
+from dataclasses import replace
 from datetime import datetime, timedelta, timezone
 from typing import Any, Optional, Sequence
 from uuid import UUID
@@ -24,6 +25,13 @@ from app.services.ml_model_artifacts import (
     validate_model_artifact_registration,
 )
 from app.services.ml_model_manager import ML_MODELS_UPLOAD_DIR, is_outdated_download
+from app.services.ml_model_versions import (
+    MLModelVersionsService,
+    VersionOrigin,
+    VERSIONED_FIELDS,
+    remove_files_after_commit,
+    versioned_values,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -251,8 +259,11 @@ def _collect_notices(notices: Optional[list[str]], check: Optional[RegistryContr
 class MLModelsService:
     """Service for ML models business logic."""
 
-    def __init__(self, repository: MLModelsRepository):
+    def __init__(self, repository: MLModelsRepository, versions: MLModelVersionsService = None):
         self.repository = repository
+        # The injector always provides it; only tests that don't cover versions leave it out.
+        self.versions = versions
+
 
     async def create(
         self,
@@ -261,12 +272,15 @@ class MLModelsService:
         training_metrics: Optional[dict] = None,
         trained_by: Optional[tuple[UUID, str]] = None,
         notices: Optional[list[str]] = None,
+        version_origin: Optional[VersionOrigin] = None,
     ) -> MLModel:
-        """Create a new ML model.
+        """Create a new ML model, with its v1 as the Active version.
 
         ``training_metrics`` is for server-side callers (Train Model registration);
         the client schemas do not carry it. Pass a list as ``notices`` to receive
         what the model-file check changed or could not check (not stored).
+        ``version_origin`` says where v1 comes from; by default an upload, or an
+        edit when the model has no uploaded file.
         """
         validate_model_inference_params(ml_model.features, ml_model.inference_params)
 
@@ -291,11 +305,26 @@ class MLModelsService:
         if check is not None:
             changes["features"] = list(check.features)
         model_to_create = ml_model.model_copy(update=changes) if changes else ml_model
-        db_ml_model = await self.repository.create(
-            model_to_create,
-            training_metrics=normalize_training_metrics(training_metrics),
-            trained_by=trained_by,
-        )
+        if self.versions is None:
+            db_ml_model = await self.repository.create(
+                model_to_create,
+                training_metrics=normalize_training_metrics(training_metrics),
+                trained_by=trained_by,
+            )
+        else:
+            # The model and its v1 are saved together, or neither is.
+            async with self.repository.db.begin_nested():
+                db_ml_model = await self.repository.create(
+                    model_to_create,
+                    training_metrics=normalize_training_metrics(training_metrics),
+                    trained_by=trained_by,
+                )
+                await self.versions.record_version(
+                    db_ml_model,
+                    version_origin or VersionOrigin(
+                        source="upload" if db_ml_model.pkl_file_id else "edit", trained_by=trained_by
+                    ),
+                )
         _collect_notices(notices, check)
         return db_ml_model
 
@@ -321,10 +350,15 @@ class MLModelsService:
         training_metrics: Optional[dict] = None,
         trained_by: Optional[tuple[UUID, str]] = None,
         notices: Optional[list[str]] = None,
+        version_origin: Optional[VersionOrigin] = None,
     ) -> MLModel:
         """Update an existing ML model.
 
-        ``notices``: as in ``create``.
+        A change to the file, type, inputs, inference settings or scores is kept as
+        a new version, which becomes Active; the previous one is retired. Name and
+        description changes make no version. ``notices`` and ``version_origin``: as
+        in ``create``; by default the version is an upload when the file changed,
+        otherwise an edit.
 
         ``training_metrics`` is for server-side callers (Train Model registration and
         promotion): a dict replaces the stored metrics. ``None`` keeps them, unless
@@ -337,6 +371,9 @@ class MLModelsService:
             update_data["trained_by_workflow_id"], update_data["trained_by_node_id"] = trained_by
         if update_data.get("pkl_file_id") is not None:
             update_data["pkl_file_id"] = str(update_data["pkl_file_id"])
+        before = None
+        if self.versions is not None and set(VERSIONED_FIELDS).intersection(update_data):
+            before = versioned_values(await self.repository.get_by_id(ml_model_id))
 
         # Cheap checks first: validating the artifact may download and read it.
         if 'name' in update_data:
@@ -357,7 +394,7 @@ class MLModelsService:
                 )
         contract_fields = {"features", "target_variable", "pkl_file", "pkl_file_id"}
         if not (contract_fields.intersection(update_data) or "inference_params" in update_data):
-            return await self.repository.update(ml_model_id, update_data)
+            return await self._save(ml_model_id, update_data, before, version_origin, file_changed=False)
 
         existing_model = await self.repository.get_by_id(ml_model_id)
 
@@ -412,8 +449,35 @@ class MLModelsService:
             if check is not None:
                 update_data["features"] = list(check.features)
 
-        db_ml_model = await self.repository.update(ml_model_id, update_data)
+        if before is not None and file_id_changed and file_id and not (version_origin and version_origin.file_sha256):
+            # Read the new upload for its checksum now, before the save locks the model row.
+            file_sha256 = await self.versions.checksum(None, file_id)
+            version_origin = replace(
+                version_origin or VersionOrigin(source="upload"), file_sha256=file_sha256
+            )
+        db_ml_model = await self._save(ml_model_id, update_data, before, version_origin, file_changed=file_changed)
         _collect_notices(notices, check)
+        return db_ml_model
+
+    async def _save(
+        self,
+        ml_model_id: UUID,
+        update_data: dict,
+        before: Optional[dict],
+        origin: Optional[VersionOrigin],
+        file_changed: bool,
+    ) -> MLModel:
+        """Save the row and, when its file or inputs changed, its new version:
+        both or neither, so a failed version leaves the row as it was."""
+        if before is None:
+            return await self.repository.update(ml_model_id, update_data)
+        async with self.repository.db.begin_nested():
+            db_ml_model = await self.repository.update(ml_model_id, update_data)
+            await self.versions.record_if_changed(
+                ml_model_id,
+                before,
+                origin or VersionOrigin(source="upload" if file_changed and db_ml_model.pkl_file_id else "edit"),
+            )
         return db_ml_model
 
     @staticmethod
@@ -543,7 +607,44 @@ class MLModelsService:
                 # Continue with soft delete even if file deletion fails
 
         # Soft delete the model
+        versions = await self.versions.list_versions(ml_model_id) if self.versions is not None else []
         await self.repository.delete(ml_model_id)
+        if versions:
+            await self._delete_version_files(ml_model, versions)
+
+    async def _delete_version_files(self, ml_model: MLModel, versions: list) -> None:
+        """Remove the files only the deleted model's earlier versions used: their local
+        copies and any upload or local file no other live model or version points at."""
+        own_file_id = str(ml_model.pkl_file_id) if ml_model.pkl_file_id else None
+        file_ids = {str(v.pkl_file_id) for v in versions if v.pkl_file_id} - {own_file_id}
+        paths = {v.pkl_file for v in versions if v.pkl_file and not v.pkl_file_id} - {ml_model.pkl_file}
+        # The row points at the Active version's copy; the file the user registered
+        # is removed too, as it was before versions kept copies.
+        active = next((v for v in versions if v.id == ml_model.active_version_id), None)
+        if active is not None and active.source_pkl_file:
+            paths.add(active.source_pkl_file)
+        unused_paths = []
+        for path in sorted(paths):
+            if not is_in_ml_models_dir(path) or not os.path.isfile(path):
+                continue
+            if await self.repository.is_file_referenced(None, [path]):
+                continue
+            unused_paths.append(path)
+        # Local files go only once the delete commits; a rollback keeps them.
+        remove_files_after_commit(self.repository.db, ml_model.id, tuple(unused_paths))
+        if not file_ids:
+            return
+        from app.dependencies.injector import injector
+        from app.services.file_manager import FileManagerService
+
+        file_manager_service = injector.get(FileManagerService)
+        for file_id in sorted(file_ids):
+            try:
+                if await self.repository.is_file_referenced(UUID(file_id)):
+                    continue
+                await file_manager_service.delete_file(file_id)
+            except Exception as e:
+                logger.error(f"Error deleting an earlier version's pkl file {file_id}: {e}")
 
     async def validate_pkl_file(self, pkl_file_path: str, file: Optional[FileModel] = None) -> dict:
         """Validate the PKL file for an ML model."""
