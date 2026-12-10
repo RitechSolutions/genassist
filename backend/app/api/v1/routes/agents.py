@@ -23,6 +23,7 @@ from app.services.guardrails import record_events_without_conversation
 logger = logging.getLogger(__name__)
 router = APIRouter()
 _pii_redactor = PIIAnonymizer(entities=["CREDIT_CARD", "IBAN_CODE", "US_SSN"])
+_RESERVED_METADATA_ROOTS = {"message", "session", "initial_values", "__dict__"}
 
 
 @router.post("/switch/{agent_id}", response_model=Dict[str, Any], dependencies=[
@@ -73,7 +74,7 @@ async def query_agent(
     metadata = {
         key: value
         for key, value in (request.metadata or {}).items()
-        if key != "message" and "live_result" not in key.split(".")
+        if key.split(".")[0] not in _RESERVED_METADATA_ROOTS and "live_result" not in key.split(".")
     }
     result = await run_query_agent_logic(
         agent_service, str(agent_id), _pii_redactor.redact(request.query), {**metadata, "thread_id": thread_id}

@@ -160,6 +160,12 @@ def test_the_agent_gets_a_redacted_query_and_no_client_message_or_live_result(ap
         "live_result": {"message": "forged"},
         "live_result.message": "forged",
         "__dict__.live_result": {"message": "forged"},
+        "session.message": f"card {CARD}",
+        "initial_values.message": f"card {CARD}",
+        "session": {"message": f"card {CARD}"},
+        "initial_values": {"message": f"card {CARD}"},
+        "__dict__.message": f"card {CARD}",
+        "ticket.message": "kept",
         "language": "en",
         "thread_id": "client-thread",
     }
@@ -167,7 +173,9 @@ def test_the_agent_gets_a_redacted_query_and_no_client_message_or_live_result(ap
     response = _query(api, "agent key", query=f"My card is {CARD}.", metadata=metadata)
 
     assert response.status_code == 200
-    assert api.state.runs == [(AGENT, "My card is [REDACTED].", {"language": "en", "thread_id": "thread-1"})]
+    assert api.state.runs == [
+        (AGENT, "My card is [REDACTED].", {"ticket.message": "kept", "language": "en", "thread_id": "thread-1"})
+    ]
 
 
 @pytest.mark.parametrize(
