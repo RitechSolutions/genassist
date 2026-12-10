@@ -300,7 +300,8 @@ def is_credential_field_name(field_name: str) -> bool:
     if not words:
         return False
     return (
-        words[-1] == "token"
+        words[-1].endswith("token")
+        or any(word.endswith("secret") for word in words)
         or not _CREDENTIAL_WORDS.isdisjoint(words)
         or not _CREDENTIAL_WORD_PAIRS.isdisjoint(zip(words, words[1:]))
     )
@@ -518,22 +519,31 @@ def _mask_credential_fields(value: Any) -> Any:
     return value
 
 
+def _mask_input(part: dict) -> dict:
+    return {**part, "input": _mask_credential_fields(part["input"])} if "input" in part else {**part}
+
+
 def mask_step_credentials(agent_response: Any) -> Any:
     run = agent_response.get("row_agent_response") if isinstance(agent_response, dict) else None
-    state = run.get("state") if isinstance(run, dict) else None
-    steps = state.get("nodeExecutionStatus") if isinstance(state, dict) else None
-    if not isinstance(steps, dict):
+    if not isinstance(run, dict):
         return agent_response
-    masked_steps = {
-        step_id: {
-            key: _mask_credential_fields(item) if key in ("input", "output") else item
-            for key, item in step.items()
-        }
-        if isinstance(step, dict)
-        else step
-        for step_id, step in steps.items()
-    }
-    return {**agent_response, "row_agent_response": {**run, "state": {**state, "nodeExecutionStatus": masked_steps}}}
+    masked_run = _mask_input(run)
+    state = run.get("state")
+    if isinstance(state, dict):
+        masked_state = _mask_input(state)
+        steps = state.get("nodeExecutionStatus")
+        if isinstance(steps, dict):
+            masked_state["nodeExecutionStatus"] = {
+                step_id: {
+                    key: _mask_credential_fields(item) if key in ("input", "output") else item
+                    for key, item in step.items()
+                }
+                if isinstance(step, dict)
+                else step
+                for step_id, step in steps.items()
+            }
+        masked_run["state"] = masked_state
+    return {**agent_response, "row_agent_response": masked_run}
 
 
 def redact_string_values(value: Any) -> Any:

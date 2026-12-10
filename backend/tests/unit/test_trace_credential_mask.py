@@ -26,17 +26,21 @@ HIDDEN_KEYS = [
     "Set-Cookie", "cookie", "password", "client_secret", "secret", "private_key", "card_number",
     "accessToken", "APIKey", "X-API-KEY", "cookies",
     "Ocp-Apim-Subscription-Key", "pwd", "passcode",
+    "clientsecret", "accesstoken", "refreshtoken",
 ]
 KEPT_KEYS = [
     "token_usage", "input_tokens", "token_type", "session_id", "session.region", "reasoning", "author", "warning",
     "tax_rate", "business_hours",
     "tokens", "card_type", "accessTokenExpiresAt",
+    "token_count", "tokentype", "output_tokens",
 ]
 
 
-def _agent_response() -> dict:
+def _agent_response(initial_values: dict | None = None) -> dict:
     state = WorkflowState(
-        workflow=WF, thread_id="11111111-1111-1111-1111-111111111111", initial_values={"message": "where is A-1001"}
+        workflow=WF,
+        thread_id="11111111-1111-1111-1111-111111111111",
+        initial_values=initial_values or {"message": "where is A-1001"},
     )
     for node_id in (API_NODE, TOOL_NODE):
         state.start_node_execution(node_id)
@@ -69,6 +73,24 @@ async def test_the_stored_trace_hides_a_tool_token_in_step_outputs():
     assert TOKEN not in json.dumps(stored["raw_response"])
     assert stored["raw_response"]["token_usage"] == TOKEN_USAGE
     assert (stored["input_tokens"], stored["output_tokens"], stored["total_tokens"]) == (10, 5, 15)
+
+
+@pytest.mark.asyncio
+async def test_the_stored_trace_hides_a_credential_in_the_chat_metadata():
+    stored = await _stored(_agent_response({"message": "where is A-1001", "api_key": TOKEN, "user_id": "u-7"}))
+
+    run = stored["raw_response"]["row_agent_response"]
+    assert run["state"]["input"] == {"message": "where is A-1001", "api_key": "[REDACTED]", "user_id": "u-7"}
+    assert run["input"] == "where is A-1001"
+    assert TOKEN not in json.dumps(stored["raw_response"])
+
+
+@pytest.mark.asyncio
+async def test_a_turn_without_a_message_hides_the_metadata_credential_in_its_input():
+    stored = await _stored(_agent_response({"message": "", "api_key": TOKEN}))
+
+    assert stored["raw_response"]["row_agent_response"]["input"] == {"message": "", "api_key": "[REDACTED]"}
+    assert TOKEN not in json.dumps(stored["raw_response"])
 
 
 @pytest.mark.asyncio
