@@ -40,10 +40,17 @@ import {
 import { useState, useEffect, useMemo, useCallback, useRef, type ReactNode } from "react";
 import { BackendTranscript, Transcript } from "@/interfaces/transcript.interface";
 import { TranscriptDialog } from "../components/TranscriptDialog";
+import { RepliesFilterChip } from "../components/RepliesFilterChip";
 import { ActiveConversationDialog } from "@/views/ActiveConversations/components/ActiveConversationDialog";
 import { enrichConversationItem } from "@/views/ActiveConversations/pages/ActiveConversations";
 import { useWebSocketDashboardContext } from "@/context/WebSocketDashboardContext";
 import { useTranscriptData } from "../hooks/useTranscriptData";
+import {
+  activeReplyFilterCount,
+  readReplyFilters,
+  replyFilterParams,
+  type ReplyFilters,
+} from "../helpers/replyFilters";
 import { formatDuration, getEffectiveSentiment, isLiveTranscript, HOSTILITY_POSITIVE_MAX, HOSTILITY_NEUTRAL_MAX } from "../helpers/formatting";
 import { Badge } from "@/components/badge";
 import { useLocation, useNavigate } from "react-router-dom";
@@ -167,6 +174,7 @@ const Transcripts = () => {
   const [orderBy, setOrderBy] = useState("");
   const [sortDirection, setSortDirection] = useState("desc");
   const [selectedAgentId, setSelectedAgentId] = useState(searchParams.get("agent_id") || "all");
+  const [replyFilters, setReplyFilters] = useState<ReplyFilters>(() => readReplyFilters(searchParams));
   const [hideEmpty, setHideEmpty] = useState(true);
   const [qualityFilters, setQualityFilters] = useState<QualityFilterState>({
     customer_satisfaction: "all",
@@ -226,6 +234,7 @@ const Transcripts = () => {
   );
 
   const activeCustomAttrCount = Object.keys(customAttrFilters).length;
+  const activeReplyCount = activeReplyFilterCount(replyFilters);
 
   // Fetch available custom attribute keys when agent changes
   useEffect(() => {
@@ -263,6 +272,7 @@ const Transcripts = () => {
     sort_direction: orderBy ? sortDirection : undefined,
     agent_id: selectedAgentId !== "all" ? selectedAgentId : undefined,
     scoreFilters,
+    replyFilters: replyFilterParams(replyFilters),
     ...toInclusiveDateParams(dateRange),
     exclude_empty: hideEmpty || undefined,
     custom_attributes: activeCustomAttrCount > 0 ? customAttrFilters : undefined,
@@ -455,6 +465,7 @@ const Transcripts = () => {
       Math.max(1, parseInt(params.get("page") || "1", 10) || 1)
     );
     setSelectedAgentId(params.get("agent_id") || "all");
+    setReplyFilters(readReplyFilters(params));
 
     const statusValues = params.getAll("status");
     if (statusValues.includes("finalized")) {
@@ -574,6 +585,12 @@ const Transcripts = () => {
     updateUrlParams({ page: 1 });
   };
 
+  const handleReplyFilters = (next: ReplyFilters) => {
+    setReplyFilters(next);
+    setCurrentPage(1);
+    updateUrlParams({ ...replyFilterParams(next), page: 1 });
+  };
+
   const handleDateRangeChange = (value: DateRange | undefined) => {
     setDateRange(value);
     setCurrentPage(1);
@@ -618,6 +635,7 @@ const Transcripts = () => {
       selectedAgentId !== "all" ||
       activeQualityCount > 0 ||
       activeCustomAttrCount > 0 ||
+      activeReplyCount > 0 ||
       orderBy !== "",
     [
       committedSearch,
@@ -627,6 +645,7 @@ const Transcripts = () => {
       selectedAgentId,
       activeQualityCount,
       activeCustomAttrCount,
+      activeReplyCount,
       orderBy,
     ]
   );
@@ -965,6 +984,15 @@ const Transcripts = () => {
                       ))}
                     </DropdownMenuContent>
                   </DropdownMenu>
+
+                  <RepliesFilterChip
+                    filters={replyFilters}
+                    onChange={handleReplyFilters}
+                    toolScope={{
+                      agent_id: selectedAgentId !== "all" ? selectedAgentId : undefined,
+                      ...toInclusiveDateParams(dateRange),
+                    }}
+                  />
 
                   {/* Custom attributes filter */}
                   {availableAttrKeys.length > 0 && (
