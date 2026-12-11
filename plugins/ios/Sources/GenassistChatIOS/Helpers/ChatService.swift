@@ -281,6 +281,10 @@ public class ChatService {
     /// Where the agent configuration is saved; it is kept out of UserDefaults, which is not encrypted.
     private let keychain = KeychainStore()
 
+    /// True while the agent configuration in memory has not reached the Keychain yet,
+    /// because the last write was refused. `saveConversation()` then tries again.
+    private var agentConfigNeedsSave = false
+
     private var messageHandler: ((Message) -> Void)?
     private var messages: [Message] = []
     private var lastStartConversationTime: Date? // Track last startConversation time
@@ -440,6 +444,11 @@ public class ChatService {
         } catch {
             GenassistLog.debug("Failed to encode messages: \(GenassistLog.redact(error))")
         }
+        // The configuration is written when a conversation starts. If the Keychain refused
+        // that write, try again here, so a relaunch still finds it.
+        if agentConfigNeedsSave {
+            saveAgentConfig()
+        }
     }
 
     /// Returns the saved agent configuration from the Keychain. A copy that an earlier SDK
@@ -465,7 +474,10 @@ public class ChatService {
     private func saveAgentConfig() {
         do {
             let agentConfigData = try JSONEncoder().encode(agentConfig)
-            keychain.set(agentConfigData, forKey: agentConfigKey)
+            agentConfigNeedsSave = !keychain.set(agentConfigData, forKey: agentConfigKey)
+            if agentConfigNeedsSave {
+                GenassistLog.debug("Agent configuration not saved yet; will retry on the next save")
+            }
         } catch {
             GenassistLog.debug("Failed to encode agent configuration: \(GenassistLog.redact(error))")
         }
@@ -484,6 +496,7 @@ public class ChatService {
         UserDefaults.standard.removeObject(forKey: messagesKey) 
         UserDefaults.standard.removeObject(forKey: agentConfigKey)
         keychain.removeValue(forKey: agentConfigKey)
+        agentConfigNeedsSave = false
         UserDefaults.standard.removeObject(forKey: lastStartTimeKey)
     }
     

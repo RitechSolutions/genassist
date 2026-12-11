@@ -7,9 +7,19 @@ import Security
 /// Items are readable after the first unlock and stay on this device (they are not synced
 /// or restored to another device from a backup).
 struct KeychainStore {
+    /// The service name for the SDK's items in this app. It includes the app's bundle ID, so
+    /// two apps that share a Keychain access group never read or overwrite each other's items
+    /// (UserDefaults was always per app).
+    static let defaultService: String = {
+        guard let bundleId = Bundle.main.bundleIdentifier, !bundleId.isEmpty else {
+            return "GenassistChatIOS"
+        }
+        return "GenassistChatIOS.\(bundleId)"
+    }()
+
     let service: String
 
-    init(service: String = "GenassistChatIOS") {
+    init(service: String = KeychainStore.defaultService) {
         self.service = service
     }
 
