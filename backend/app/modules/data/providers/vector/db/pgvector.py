@@ -300,6 +300,28 @@ class PgVectorDB(BaseVectorDB):
             logger.error(f"Failed to delete vectors from pgvector: {e}")
             return False
 
+    async def delete_other_pieces(self, doc_id: str, kept_ids: List[str]) -> bool:
+        """Delete the document's pieces whose ids are not in kept_ids, in one statement."""
+        try:
+            if not self.engine or not self.table_name:
+                logger.error("Collection not initialized. Call create_collection() first.")
+                return False
+
+            async with self.engine.begin() as conn:
+                delete_sql = text(f"""
+                    DELETE FROM {self.table_name}
+                    WHERE metadata->>'doc_id' = :doc_id
+                    AND NOT (id = ANY(:kept_ids))
+                """)
+                result = await conn.execute(delete_sql, {"doc_id": doc_id, "kept_ids": list(kept_ids)})
+
+            logger.debug(f"Deleted {result.rowcount} pieces of the previous version of document {doc_id}")
+            return True
+
+        except Exception as e:
+            logger.error(f"Failed to delete previous pieces of document {doc_id} from pgvector: {e}")
+            return False
+
     async def delete_vectors_by_metadata(self, filter_dict: Dict[str, Any]) -> bool:
         """
         Delete vectors by metadata filters (efficient for bulk operations)

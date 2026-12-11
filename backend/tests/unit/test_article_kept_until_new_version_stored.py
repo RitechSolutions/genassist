@@ -4,7 +4,6 @@ from types import SimpleNamespace
 
 import pytest
 
-from app.modules.data.providers.vector import provider as provider_module
 from app.modules.data.providers.vector.chunking.base import Chunk
 from app.modules.data.providers.vector.db.chroma import ChromaVectorDB
 from app.modules.data.providers.vector.db.faiss import FaissVectorDB
@@ -44,7 +43,7 @@ class InPlaceStore:
         self.pieces = {}
         self.write_fails = False
         self.delete_fails = False
-        self.deleted_batches = []
+        self.leftover_deletes = 0
 
     async def add_vectors(self, ids, vectors, metadatas, contents):
         if self.write_fails:
@@ -54,14 +53,15 @@ class InPlaceStore:
         return True
 
     async def get_all_ids(self, filter_dict=None):
-        return [piece_id for piece_id, (doc_id, _) in self.pieces.items() if doc_id == filter_dict["doc_id"]]
+        raise AssertionError("the stored ids are not read before an update")
 
-    async def delete_vectors(self, ids):
-        self.deleted_batches.append(list(ids))
+    async def delete_other_pieces(self, doc_id, kept_ids):
+        self.leftover_deletes += 1
         if self.delete_fails:
             return False
-        for piece_id in ids:
-            self.pieces.pop(piece_id, None)
+        self.pieces = {
+            piece_id: value for piece_id, value in self.pieces.items() if value[0] != doc_id or piece_id in kept_ids
+        }
         return True
 
     async def delete_vectors_by_metadata(self, filter_dict):
@@ -125,11 +125,12 @@ async def test_the_old_version_stays_when_writing_the_new_one_fails():
     store = InPlaceStore()
     provider, _ = await _stored_with_old_version(store)
     store.write_fails = True
+    store.leftover_deletes = 0
 
     assert await provider.add_document(DOC_ID, NEW_VERSION, {}) is False
 
     assert store.text_of(DOC_ID) == OLD_VERSION
-    assert store.deleted_batches == []
+    assert store.leftover_deletes == 0
 
 
 @pytest.mark.asyncio
@@ -155,15 +156,16 @@ async def test_other_documents_are_left_alone():
 
 
 @pytest.mark.asyncio
-async def test_leftover_pieces_are_removed_in_batches():
+async def test_leftover_pieces_are_removed_in_one_step():
     store = InPlaceStore()
     long_version = "\n\n".join(f"Acme note {number}." for number in range(1200))
     provider = _provider(store)
     assert await provider.add_document(DOC_ID, long_version, {}) is True
+    store.leftover_deletes = 0
 
     assert await provider.add_document(DOC_ID, "Acme notes were merged.", {}) is True
 
-    assert [len(batch) for batch in store.deleted_batches] == [500, 500, 199]
+    assert store.leftover_deletes == 1
     assert store.text_of(DOC_ID) == "Acme notes were merged."
 
 
@@ -176,7 +178,7 @@ async def test_when_leftovers_cannot_be_removed_the_new_version_is_still_stored_
     assert await provider.add_document(DOC_ID, NEW_VERSION, {}) is True
 
     assert store.text_of(DOC_ID).startswith(NEW_VERSION)
-    assert "1 pieces of the previous version of document KB:acme#article_7 could not be removed" in caplog.text
+    assert "Pieces of the previous version of document KB:acme#article_7 could not be removed" in caplog.text
 
 
 def test_only_pgvector_rewrites_stored_ids_in_place():
@@ -185,6 +187,3 @@ def test_only_pgvector_rewrites_stored_ids_in_place():
     assert ChromaVectorDB.replaces_existing_ids is False
     assert FaissVectorDB.replaces_existing_ids is False
 
-
-def test_batches_stay_within_the_database_parameter_limit():
-    assert provider_module.LEFTOVER_DELETE_BATCH <= 1000

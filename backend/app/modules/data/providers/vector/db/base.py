@@ -199,6 +199,10 @@ class BaseVectorDB(ABC):
         """
         raise NotImplementedError
 
+    async def delete_other_pieces(self, doc_id: str, kept_ids: List[str]) -> bool:
+        """Delete the document's pieces whose ids are not in kept_ids; required when replaces_existing_ids is set."""
+        raise NotImplementedError
+
     @abstractmethod
     async def delete_vectors_by_metadata(self, filter_dict: Dict[str, Any]) -> bool:
         """

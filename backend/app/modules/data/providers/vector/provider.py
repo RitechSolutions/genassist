@@ -19,9 +19,6 @@ from .chunking.base import BaseChunker
 
 logger = logging.getLogger(__name__)
 
-# Leftover pieces of a previous version are deleted in batches; pgvector uses one query parameter per id
-LEFTOVER_DELETE_BATCH = 500
-
 
 @dataclass
 class _NewPieces:
@@ -150,23 +147,13 @@ class VectorProvider(BaseDataProvider):
 
     async def _replace_in_place(self, doc_id: str, pieces: _NewPieces) -> bool:
         """Writes over the stored pieces, then removes the stored pieces the new version no longer has."""
-        stored_ids = await self.vector_db.get_all_ids({"doc_id": doc_id})
         if not await self._write_pieces(doc_id, pieces):
             return False
-        new_ids = set(pieces.ids)
-        leftover_ids = [piece_id for piece_id in stored_ids if piece_id not in new_ids]
-        await self._delete_leftover_pieces(doc_id, leftover_ids)
+        if not await self.vector_db.delete_other_pieces(doc_id, pieces.ids):
+            logger.error(
+                f"Pieces of the previous version of document {doc_id} could not be removed; the next update removes them"
+            )
         return True
-
-    async def _delete_leftover_pieces(self, doc_id: str, leftover_ids: List[str]) -> None:
-        for start in range(0, len(leftover_ids), LEFTOVER_DELETE_BATCH):
-            batch = leftover_ids[start:start + LEFTOVER_DELETE_BATCH]
-            if not await self.vector_db.delete_vectors(batch):
-                logger.error(
-                    f"{len(leftover_ids) - start} pieces of the previous version of document {doc_id} "
-                    f"could not be removed; the next update removes them"
-                )
-                return
 
     async def _write_pieces(self, doc_id: str, pieces: _NewPieces) -> bool:
         success = await self.vector_db.add_vectors(
