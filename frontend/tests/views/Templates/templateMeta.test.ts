@@ -1,7 +1,8 @@
 import { describe, it, expect } from "vitest";
-import { Headphones, FileText, Mail, Sparkles } from "lucide-react";
+import { BookOpen, Headphones, FileText, Mail, Sparkles } from "lucide-react";
 import {
-  CATEGORY_COLORS,
+  CATEGORIES,
+  categoryChoices,
   categoryColor,
   iconFor,
   nodeLabel,
@@ -32,9 +33,9 @@ describe("categoryColor", () => {
     expect(categoryColor("does-not-exist")).toBe(PRIMARY);
   });
 
-  it("exposes the raw color map", () => {
-    expect(CATEGORY_COLORS.knowledge).toBe("#6366F1");
-    expect(CATEGORY_COLORS.support).toBe(PRIMARY);
+  it("gives each category with its own look a different color", () => {
+    const colors = CATEGORIES.map((category) => category.color);
+    expect(new Set(colors).size).toBe(colors.length);
   });
 });
 
@@ -54,6 +55,36 @@ describe("iconFor", () => {
     expect(iconFor(null)).toBe(Sparkles);
     expect(iconFor("")).toBe(Sparkles);
     expect(iconFor("Nonexistent")).toBe(Sparkles);
+  });
+
+  it("uses the category's icon when the template has none", () => {
+    expect(iconFor(null, "Knowledge")).toBe(BookOpen);
+    expect(iconFor(undefined, " support ")).toBe(Headphones);
+    expect(iconFor(null, "Onboarding")).toBe(Sparkles);
+  });
+
+  it("keeps a template's own icon over its category's", () => {
+    expect(iconFor("Mail", "Knowledge")).toBe(Mail);
+  });
+});
+
+describe("categoryChoices", () => {
+  const known = CATEGORIES.map((category) => category.name);
+
+  it("offers the categories with their own look first", () => {
+    expect(categoryChoices([])).toEqual(known);
+  });
+
+  it("adds the other categories templates use, once each", () => {
+    expect(categoryChoices(["Onboarding", " onboarding ", "Billing", null, "", "  "])).toEqual([
+      ...known,
+      "Billing",
+      "Onboarding",
+    ]);
+  });
+
+  it("doesn't repeat a category under another name or case", () => {
+    expect(categoryChoices(["knowledge", "Support", "Human Resources"])).toEqual(known);
   });
 });
 

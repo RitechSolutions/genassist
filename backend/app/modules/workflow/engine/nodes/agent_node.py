@@ -364,7 +364,7 @@ class AgentNode(PIIAnonymizerMixin, BaseNode):
             if child_status is not None:
                 state.node_execution_status[child_id] = {k: v for k, v in child_status.items() if k != "endTime"}
             orchestrator.propagate_prompt_cache_diagnostics(child_state, state)
-            state.guardrail_events.extend(getattr(child_state, "guardrail_events", []))
+            state.absorb_tool_events(child_state)
 
             completion = orchestrator.child_completion(child_state)
             child_error = self._child_failure(child_state, child_id)
@@ -611,9 +611,12 @@ class AgentNode(PIIAnonymizerMixin, BaseNode):
         """Restore the parent agent's turn from a saved ``ParentResume`` after a child finishes"""
         state = self.get_state()
         state.node_outputs.update(resume.get("node_outputs") or {})
+        started = (state.node_execution_status.get(self.node_id) or {}).get("startTime")
         for node_id, entry in (resume.get("node_execution_status") or {}).items():
             if _is_sub_agent_entry(entry) and "output" not in entry:
                 entry = {**entry, "output": state.node_outputs.get(node_id)}
+            if node_id == self.node_id and started is not None:
+                entry = {**entry, "startTime": started}
             state.node_execution_status[node_id] = entry
         request_context = resume.get("request_context")
         if request_context:

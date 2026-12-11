@@ -11,6 +11,7 @@ from app.modules.workflow.agents.memory import ConversationMemory, InMemoryConve
 from app.modules.workflow.agents.sub_agents import graph as sub_graph
 from app.modules.workflow.agents.sub_agents import session as sub_session
 from app.modules.workflow.agents.sub_agents.models import SubAgentFrame, SubAgentStack
+from app.modules.workflow.engine.workflow_state import WorkflowState
 from app.modules.workflow.registry import RegistryItem
 
 _ORCH = "app.modules.workflow.agents.sub_agents.orchestrator"
@@ -31,12 +32,10 @@ def _make_item(nodes=_NODES, edges=_EDGES):
 
 
 def _fake_state(response, last_output=None):
-    return SimpleNamespace(
-        format_state_as_response=lambda: response,
-        get_last_node_output=lambda: last_output,
-        node_execution_status={},
-        guardrail_events=[],
-    )
+    state = WorkflowState(workflow={"nodes": _NODES, "edges": _EDGES}, thread_id="t1")
+    state.format_state_as_response = lambda: response
+    state.get_last_node_output = lambda: last_output
+    return state
 
 
 def _seed_stack(mode="task", fingerprint=None):
@@ -146,6 +145,9 @@ async def test_completed_child_pops_frame_and_reenters_parent():
         get_last_node_output=lambda: {"message": "child done"},
         node_outputs={},
         node_execution_status={},
+        tool_events=[],
+        guardrail_events=[],
+        llm_usage=[],
     )
     item.workflow_engine.execute_from_node = AsyncMock(
         return_value=_fake_state({"status": "success", "output": {"message": "parent final"}})

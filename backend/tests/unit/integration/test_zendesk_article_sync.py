@@ -268,6 +268,17 @@ async def test_failed_update_keeps_the_old_copy_date_so_it_is_retried():
     assert saved.extra_metadata["zendesk_article_updated_at"] == {str(PUBLIC["id"]): "2025-12-01T00:00:00Z"}
 
 
+@pytest.mark.asyncio
+async def test_failed_update_leaves_the_stored_article_in_place():
+    kb_id = uuid.uuid4()
+    kb = _make_kb(kb_id, extra_metadata={"zendesk_article_updated_at": {str(PUBLIC["id"]): "2025-12-01T00:00:00Z"}})
+    rag = _FailingLoadRagManager(failing_articles=[PUBLIC], existing_ids=[_doc(kb_id, PUBLIC)])
+
+    await _run_sync(kb, rag, [PUBLIC])
+
+    assert rag.deleted == []
+
+
 class _UnreachableRagManager(_FakeRagManager):
     """Answers the way the manager does when the stores of the knowledge base cannot be reached."""
 

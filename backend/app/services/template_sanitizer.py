@@ -310,14 +310,27 @@ def sanitize_test_input(
     return safe or None
 
 
+# The builder's block styles (WorkflowNodeStyle in the frontend).
+NODE_STYLES = ("detailed", "compact")
+
+
+def sanitize_template_settings(settings: Any) -> Optional[dict]:
+    """Keep only the workflow's block style, which its saved positions are spaced for."""
+    style = settings.get("nodeStyle") if isinstance(settings, dict) else None
+    return {"nodeStyle": style} if isinstance(style, str) and style in NODE_STYLES else None
+
+
 def sanitize_template_graph(graph: Optional[dict]) -> dict:
-    """Return a clean copy of a template graph: nodes, edges and any ``testInput``."""
+    """Return a clean copy of a template graph: nodes, edges, any ``testInput`` and the block style."""
     graph = graph if isinstance(graph, dict) else {}
     nodes, edges = sanitize_graph(graph.get("nodes"), graph.get("edges"))
     clean: dict = {"nodes": nodes, "edges": edges}
     test_input = sanitize_test_input(nodes, graph.get("testInput"))
     if test_input is not None:
         clean["testInput"] = test_input
+    settings = sanitize_template_settings(graph.get("settings"))
+    if settings is not None:
+        clean["settings"] = settings
     return clean
 
 
