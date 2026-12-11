@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import { AxiosError, AxiosResponse } from "axios";
 import type { Edge, Node } from "reactflow";
 import type { FieldSchema } from "@/interfaces/dynamicFormSchemas.interface";
+import { DEFAULT_NODE_STYLE } from "@/interfaces/workflow.interface";
 import { buildSwitchHandlers } from "@/views/AIAgents/Workflows/nodeTypes/router/switchCases";
 import nodeRegistry from "@/views/AIAgents/Workflows/registry/nodeRegistry";
 import type { NodeData, NodeTypeDefinition, SwitchNodeData } from "@/views/AIAgents/Workflows/types/nodes";
@@ -17,6 +18,7 @@ import {
   connectionsToMake,
   defaultAgentName,
   designGraph,
+  designNodeStyle,
   installedMessage,
   installsLabel,
   isNotFound,
@@ -161,6 +163,20 @@ describe("designGraph", () => {
     const [router] = designGraph({ nodes: [bare], edges: [] }).nodes;
 
     expect(router.data).toEqual({ handlers: buildSwitchHandlers([]) });
+  });
+});
+
+describe("designNodeStyle", () => {
+  it("draws the blocks in the style the template was saved in", () => {
+    expect(designNodeStyle({ nodes: [], edges: [], settings: { nodeStyle: "compact" } })).toBe("compact");
+    expect(designNodeStyle({ nodes: [], edges: [], settings: { nodeStyle: "detailed" } })).toBe("detailed");
+  });
+
+  it("falls back to the builder's default style", () => {
+    expect(designNodeStyle(undefined)).toBe(DEFAULT_NODE_STYLE);
+    for (const settings of [undefined, null, "compact", {}, { nodeStyle: "huge" }, { nodeStyle: ["compact"] }]) {
+      expect(designNodeStyle({ nodes: [], edges: [], settings })).toBe(DEFAULT_NODE_STYLE);
+    }
   });
 });
 

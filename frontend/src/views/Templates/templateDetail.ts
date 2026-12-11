@@ -1,6 +1,7 @@
 import type { Edge, Node, XYPosition } from "reactflow";
 import { isAxiosError } from "axios";
 import type { Template, TemplateGraph, TemplateListItem } from "@/interfaces/template.interface";
+import { DEFAULT_NODE_STYLE, type WorkflowNodeStyle } from "@/interfaces/workflow.interface";
 import type { NodeSchemas } from "@/services/workflows";
 import nodeRegistry from "@/views/AIAgents/Workflows/registry/nodeRegistry";
 import { computeLayeredLayout } from "@/views/AIAgents/Workflows/utils/executionLayout";
@@ -72,6 +73,12 @@ export const designGraph = (graph: TemplateGraph | null | undefined): { nodes: N
   const rawEdges = Array.isArray(graph?.edges) ? graph.edges.filter(isEdge) : [];
   const edges = rawEdges.filter((edge) => ids.has(edge.source) && ids.has(edge.target));
   return { nodes, edges };
+};
+
+// The style the template was saved in. Its positions are spaced for that style's block size.
+export const designNodeStyle = (graph: TemplateGraph | null | undefined): WorkflowNodeStyle => {
+  const style = (graph?.settings as { nodeStyle?: unknown } | null | undefined)?.nodeStyle;
+  return style === "compact" || style === "detailed" ? style : DEFAULT_NODE_STYLE;
 };
 
 const hasPosition = (node: Node): boolean =>

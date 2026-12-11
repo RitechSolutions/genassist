@@ -12,7 +12,7 @@ import ReactFlow, {
   ReactFlowProvider,
 } from "reactflow";
 import "reactflow/dist/style.css";
-import { Workflow } from "@/interfaces/workflow.interface";
+import { Workflow, WorkflowNodeStyle } from "@/interfaces/workflow.interface";
 import { getEdgeTypes } from "@/views/AIAgents/Workflows/edgeTypes";
 import { getNodeTypes, registerAllNodeTypes } from "@/views/AIAgents/Workflows/nodeTypes";
 import { ReadOnlyCanvasContext } from "@/views/AIAgents/Workflows/context/ReadOnlyCanvasContext";
@@ -40,13 +40,14 @@ export interface FocusRequest {
 interface TemplateCanvasProps {
   nodes: Node[];
   edges: Edge[];
+  nodeStyle: WorkflowNodeStyle;
   selectedId: string | null;
   focus: FocusRequest | null;
   onSelect: (nodeId: string | null) => void;
 }
 
 // The builder's own blocks where the builder left them, with nothing that edits or runs them.
-export function TemplateCanvas({ nodes, edges, selectedId, focus, onSelect }: TemplateCanvasProps) {
+export function TemplateCanvas({ nodes, edges, nodeStyle, selectedId, focus, onSelect }: TemplateCanvasProps) {
   const instance = useRef<ReactFlowInstance | null>(null);
 
   const positions = useMemo(() => canvasPositions(nodes, edges), [nodes, edges]);
@@ -54,8 +55,11 @@ export function TemplateCanvas({ nodes, edges, selectedId, focus, onSelect }: Te
   // Sizes as drawn here, not as saved: without their editing controls, blocks can be shorter than in the builder.
   const [sizes, setSizes] = useState<Record<string, Dimensions>>({});
 
-  // Block settings dialogs read the workflow, though none can open here.
-  const workflow = useMemo<Workflow>(() => ({ name: "", version: "", nodes, edges }), [nodes, edges]);
+  // Blocks take their style from the workflow. Block settings dialogs read it too, though none can open here.
+  const workflow = useMemo<Workflow>(
+    () => ({ name: "", version: "", nodes, edges, settings: { nodeStyle } }),
+    [nodes, edges, nodeStyle]
+  );
 
   const displayNodes = useMemo<Node[]>(
     () =>

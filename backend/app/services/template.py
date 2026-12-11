@@ -185,7 +185,12 @@ class TemplateService:
 
         workflow = await self.workflow_service.get_by_id(agent.workflow_id)
         graph = sanitize_template_graph(
-            {"nodes": workflow.nodes, "edges": workflow.edges, "testInput": workflow.testInput}
+            {
+                "nodes": workflow.nodes,
+                "edges": workflow.edges,
+                "testInput": workflow.testInput,
+                "settings": workflow.settings,
+            }
         )
         node_types = sorted(
             {n.get("type") for n in graph["nodes"] if isinstance(n, dict) and n.get("type")}
@@ -309,6 +314,7 @@ class TemplateService:
                 nodes=graph["nodes"],
                 edges=graph["edges"],
                 testInput=graph.get("testInput"),
+                settings=graph.get("settings"),
                 version="1.0",
             )
         )

@@ -6,6 +6,7 @@ import pytest
 FLAG = "feature.templateMarketplace"
 TEMPLATES = "/api/genagent/templates"
 AGENTS = "/api/genagent/agents/configs"
+WORKFLOWS = "/api/genagent/workflow"
 
 
 @pytest.fixture
@@ -80,6 +81,31 @@ def test_the_page_opens_the_users_own_and_approved_templates_only(admin_client, 
     assert shared.json()["is_global"] is True
 
     assert admin_client.get(f"{TEMPLATES}/{uuid.uuid4()}").status_code == 404
+
+
+def test_a_compact_agent_opens_and_installs_in_its_block_style(admin_client, marketplace_on, cleanup):
+    created = admin_client.post(
+        AGENTS,
+        json={"name": "Compact agent", "description": "Compact", "welcome_message": "Hello", "possible_queries": []},
+    )
+    assert created.status_code == 200, created.text
+    agent = created.json()
+    cleanup["agents"].append(agent["id"])
+    workflow = admin_client.get(f"{WORKFLOWS}/{agent['workflow_id']}").json()
+    compact = {**workflow, "settings": {"nodeStyle": "compact"}}
+    assert admin_client.put(f"{WORKFLOWS}/{workflow['id']}", json=compact).status_code == 200
+
+    saved = admin_client.post(f"{TEMPLATES}/from-agent", json={"agent_id": agent["id"], "title": "Compact"})
+    assert saved.status_code == 201, saved.text
+    cleanup["templates"].append(saved.json()["id"])
+    opened = admin_client.get(f"{TEMPLATES}/{saved.json()['id']}").json()
+    assert opened["graph"]["settings"] == {"nodeStyle": "compact"}
+
+    used = admin_client.post(f"{TEMPLATES}/{saved.json()['id']}/install", json={"name": "Compact copy"})
+    assert used.status_code == 200, used.text
+    cleanup["agents"].append(used.json()["agent_id"])
+    installed = admin_client.get(f"{WORKFLOWS}/{used.json()['workflow_id']}").json()
+    assert installed["settings"] == {"nodeStyle": "compact"}
 
 
 def test_using_a_template_names_the_agent_as_typed(admin_client, own_template, cleanup):

@@ -21,6 +21,7 @@ import { templateActionAccess } from "../templateAccess";
 import {
   connectionsToMake,
   designGraph,
+  designNodeStyle,
   installsLabel,
   isNotFound,
   isTemplate,
@@ -212,6 +213,7 @@ export default function TemplateDetailPage() {
         <TemplateCanvas
           nodes={design.nodes}
           edges={design.edges}
+          nodeStyle={designNodeStyle(template?.graph)}
           selectedId={selectedId}
           focus={focus}
           onSelect={setSelectedId}

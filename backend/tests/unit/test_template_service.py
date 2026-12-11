@@ -7,7 +7,7 @@ from uuid import uuid4
 import pytest
 
 from app.core.utils.enums.template_status_enum import TemplateStatus
-from app.schemas.template import TemplateRead
+from app.schemas.template import TemplateCreateFromAgent, TemplateRead
 from app.services.template import TemplateService
 
 
@@ -91,3 +91,46 @@ async def test_install_cleans_the_graph_and_the_sample_input():
     slack = next(node for node in created.nodes if node["id"] == "n2")
     assert slack["data"] == {"name": "Slack", "app_settings_id": None, "channel": "#support"}
     assert created.testInput == {"message": "hi", "metadata": {"region": "eu"}}
+
+
+@pytest.mark.asyncio
+async def test_a_compact_agent_saves_and_installs_in_its_block_style():
+    user_id = uuid4()
+    agent_config_service = AsyncMock()
+    agent_config_service.get_by_id.return_value = SimpleNamespace(
+        is_system=False,
+        created_by=user_id,
+        workflow_id=uuid4(),
+        description=None,
+        possible_queries=None,
+        welcome_message="Hi",
+        welcome_title=None,
+        greet_on_start=False,
+        greeting_prompt=None,
+    )
+    agent_config_service.create.return_value = SimpleNamespace(id=uuid4())
+    workflow_service = AsyncMock()
+    # Positions spaced for the compact style's small blocks.
+    workflow_service.get_by_id.return_value = SimpleNamespace(
+        nodes=[{"id": "n1", "type": "chatInputNode", "position": {"x": 0, "y": 0}, "data": {}}],
+        edges=[],
+        testInput=None,
+        settings={"nodeStyle": "compact", "zoom": 2},
+    )
+    workflow_service.create.return_value = SimpleNamespace(id=uuid4())
+    repository = AsyncMock()
+    repository.create.side_effect = lambda row: TemplateRead(id=uuid4(), title=row.title, graph=row.graph)
+    service = TemplateService(
+        repository=repository,
+        workflow_service=workflow_service,
+        agent_config_service=agent_config_service,
+    )
+
+    saved = await service.create_from_agent(
+        TemplateCreateFromAgent(agent_id=uuid4(), title="Support"), user_id
+    )
+    assert saved.graph["settings"] == {"nodeStyle": "compact"}
+
+    service.get_template = AsyncMock(return_value=saved)
+    await service.install(saved.id, None, user_id)
+    assert workflow_service.create.call_args.args[0].settings == {"nodeStyle": "compact"}
