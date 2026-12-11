@@ -88,15 +88,7 @@ class Office365Connector:
         return {"files": files}
 
     async def _list_files_recursive(self, folder_path: str, files_accumulator: list):
-        url=f"{self.base_url}/sites/{self.site_id}/drives/{self.drive_id}/root:/{folder_path}:/children"
-
-        async with self._session() as client:
-            response = await client.get(url, headers=self.headers)
-
-        if response.status_code != 200:
-            raise Exception(f"Error listing folder {folder_path}: {response.text}")
-
-        for item in response.json().get("value", []):
+        for item in await self._folder_items(folder_path):
             if "folder" in item:
                 sub_path = f"{folder_path}/{item['name']}"
                 await self._list_files_recursive(sub_path, files_accumulator)
@@ -104,8 +96,25 @@ class Office365Connector:
                 files_accumulator.append({
                     "name": item["name"],
                     "path": f"{folder_path}/{item['name']}",
-                    "download_url": item["@microsoft.graph.downloadUrl"]
+                    "download_url": item["@microsoft.graph.downloadUrl"],
+                    "last_modified": item.get("lastModifiedDateTime"),
+                    "size": item.get("size"),
+                    "ctag": item.get("cTag"),
                 })
+
+    async def _folder_items(self, folder_path: str) -> list:
+        """Every item directly in a folder, across all pages of the listing."""
+        url = f"{self.base_url}/sites/{self.site_id}/drives/{self.drive_id}/root:/{folder_path}:/children"
+        items = []
+        while url:
+            async with self._session() as client:
+                response = await client.get(url, headers=self.headers)
+            if response.status_code != 200:
+                raise Exception(f"Error listing folder {folder_path}: {response.text}")
+            page = response.json()
+            items.extend(page.get("value", []))
+            url = page.get("@odata.nextLink")
+        return items
 
     async def get_file_content(self, download_url: str):
         async with self._session() as client:
