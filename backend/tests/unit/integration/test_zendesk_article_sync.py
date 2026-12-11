@@ -550,6 +550,51 @@ async def test_settings_saved_during_a_sync_are_kept():
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "saved_change",
+    [
+        {"extra_metadata": {"content_format": "html", "zendesk_article_updated_at": {}}},
+        {"rag_config": {"vector": {"chunk_size": 500}}, "extra_metadata": {"zendesk_article_updated_at": {}}},
+    ],
+)
+async def test_content_settings_saved_during_a_sync_are_kept_and_every_article_is_copied_next_time(saved_change):
+    from app.tasks.salesforce_article_sync_tasks import SETTINGS_CHANGED_WARNING
+
+    kb_id = uuid.uuid4()
+    kb = _stored_kb(kb_id, dict(MARKDOWN_COPIED), rag_config=FORM_RAG_CONFIG)
+    saved_meanwhile = _stored_row(kb, **saved_change)
+    second = _article(6)
+
+    result, kb_service = await _run_sync(
+        kb, _FakeRagManager(existing_ids=[_doc(kb_id, PUBLIC)]), [PUBLIC, second], current_row=saved_meanwhile
+    )
+
+    written = _written_row(kb_service)
+    assert written.extra_metadata == saved_change["extra_metadata"]
+    assert written.rag_config == saved_meanwhile.rag_config
+    assert (written.last_sync_status, written.last_sync_error) == ("success_with_warnings", SETTINGS_CHANGED_WARNING)
+    assert result["per_kb"][0]["status"] == "success_with_warnings"
+    next_kb = _stored_kb(kb_id, written.extra_metadata, rag_config=written.rag_config)
+    rag = _FakeRagManager(existing_ids=[_doc(kb_id, PUBLIC), _doc(kb_id, second)])
+    next_result, _ = await _run_sync(next_kb, rag, [PUBLIC, second])
+    assert next_result["articles_updated"] == 2
+
+
+@pytest.mark.asyncio
+async def test_form_defaults_saved_during_a_sync_keep_the_copy_dates():
+    from app.tasks.salesforce_article_sync_tasks import _with_rag_editor_defaults
+
+    kb = _stored_kb(uuid.uuid4(), {"content_format": "markdown"}, rag_config={})
+    saved_meanwhile = _stored_row(kb, rag_config=_with_rag_editor_defaults({}))
+
+    _, kb_service = await _run_sync(kb, _FakeRagManager(), [PUBLIC], current_row=saved_meanwhile)
+
+    written = _written_row(kb_service)
+    assert written.extra_metadata["zendesk_article_updated_at"] == {str(PUBLIC["id"]): PUBLIC["updated_at"]}
+    assert written.last_sync_status == "success"
+
+
+@pytest.mark.asyncio
 async def test_scheduled_sync_uses_the_settings_saved_before_the_knowledge_base_turn():
     kb_id = uuid.uuid4()
     listed = _make_kb(kb_id, extra_metadata={"content_format": "text"})
@@ -628,3 +673,21 @@ async def test_result_is_written_onto_a_fresh_locked_row():
     lookup = kb_service.repository.db.execute.await_args.args[0]
     assert "FOR NO KEY UPDATE" in str(lookup.compile(dialect=postgresql.dialect()))
     assert lookup.get_execution_options()["populate_existing"] is True
+
+
+@pytest.mark.asyncio
+async def test_settings_change_clears_copy_dates_written_by_another_sync_in_the_meantime():
+    kb_id = uuid.uuid4()
+    kb = _stored_kb(kb_id, dict(MARKDOWN_COPIED), rag_config=FORM_RAG_CONFIG)
+    other_sync_dates = {str(PUBLIC["id"]): "2026-02-01T00:00:00Z"}
+    saved_meanwhile = _stored_row(
+        kb, extra_metadata={"content_format": "html", "zendesk_article_updated_at": other_sync_dates}
+    )
+
+    _, kb_service = await _run_sync(
+        kb, _FakeRagManager(existing_ids=[_doc(kb_id, PUBLIC)]), [PUBLIC], current_row=saved_meanwhile
+    )
+
+    written = _written_row(kb_service)
+    assert written.extra_metadata == {"content_format": "html", "zendesk_article_updated_at": {}}
+    assert written.last_sync_status == "success_with_warnings"

@@ -36,7 +36,7 @@ async def _save_sync_result(
     if row is None:
         logger.warning(f"Knowledge base {started_kb.id} was deleted during the sync; its result is not saved")
     else:
-        fields = await _write_sync_fields(kb_service, row, fields, copy_dates)
+        fields = await _write_sync_fields(kb_service, row, started_kb, fields, copy_dates)
     await injector.get(TransactionManager).commit()
     return fields
 
@@ -44,11 +44,18 @@ async def _save_sync_result(
 async def _write_sync_fields(
     kb_service: KnowledgeBaseService,
     row: Any,
+    started_kb: Any,
     fields: dict[str, Any],
     copy_dates: Optional[dict],
 ) -> dict[str, Any]:
-    """Set the sync's own fields, and its copy dates when given, on the KB row."""
+    """Keep the copy dates only while the format and RAG settings are the ones the articles were copied with; otherwise clear them, so the next sync copies every article again."""
+    from app.tasks.salesforce_article_sync_tasks import _settings_unchanged, _with_settings_warning
+
     if copy_dates is not None:
+        settings_changed = not _settings_unchanged(row, started_kb)
+        if settings_changed:
+            copy_dates = {}
+            fields = _with_settings_warning(fields)
         row.extra_metadata = {**(row.extra_metadata or {}), ARTICLE_UPDATED_AT_KEY: dict(copy_dates)}
     for name, value in fields.items():
         setattr(row, name, value)
