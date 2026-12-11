@@ -49,6 +49,8 @@ import { ActiveConversationDialog } from "@/views/ActiveConversations/components
 import { enrichConversationItem } from "@/views/ActiveConversations/pages/ActiveConversations";
 import { useWebSocketDashboardContext } from "@/context/WebSocketDashboardContext";
 import { useTranscriptData } from "../hooks/useTranscriptData";
+import { useReflowingBar } from "../hooks/useReflowingBar";
+import type { BarLayout } from "../helpers/barLayout";
 import {
   activeReplyFilterCount,
   readReplyFilters,
@@ -129,6 +131,30 @@ type StatusFilter = "all" | "live" | "finalized";
 
 const formatScorePercentage = (value: number) =>
   value > 0 ? `${Math.round((value / 10) * 100)}%` : "—";
+
+const BAR_LAYOUT: Record<
+  BarLayout,
+  Record<"bar" | "lead" | "items" | "actions", string>
+> = {
+  row: {
+    bar: "flex gap-2",
+    lead: "shrink-0",
+    items: "shrink-0",
+    actions: "ml-auto",
+  },
+  rows: {
+    bar: "grid grid-cols-[1fr_auto_1fr] gap-2",
+    lead: "col-start-2 row-start-1",
+    items: "col-span-3 row-start-2 min-w-0 flex-wrap",
+    actions: "col-start-3 row-start-1 justify-self-end",
+  },
+  stack: {
+    bar: "flex flex-wrap gap-2",
+    lead: "basis-full",
+    items: "basis-full flex-wrap",
+    actions: "ml-auto",
+  },
+};
 
 const Transcripts = () => {
   const location = useLocation();
@@ -283,6 +309,7 @@ const Transcripts = () => {
     custom_attributes: activeCustomAttrCount > 0 ? customAttrFilters : undefined,
     search: committedSearch.trim() || undefined,
   });
+  const reflow = useReflowingBar();
 
   const isMobile = useIsMobile();
   const apiTranscripts = Array.isArray(data) ? data : [];
@@ -634,6 +661,7 @@ const Transcripts = () => {
   const activeSort = getSortLabel();
   const DirIcon = sortDirection === "desc" ? ArrowDownWideNarrow : ArrowUpNarrowWide;
   const sortName = activeSort ? `Sorted by ${activeSort.label}, ${activeSort.dir}` : undefined;
+  const barClasses = BAR_LAYOUT[reflow.layout];
 
   const hasNarrowingFilters = useMemo(
     () =>
@@ -844,33 +872,41 @@ const Transcripts = () => {
               </div>
 
               {/* Filter bar */}
-              <div className="w-full flex flex-wrap items-start gap-2 rounded-2xl sm:rounded-full bg-card dark:bg-zinc-900 border border-border px-3 py-2 sm:py-1.5 shadow-sm">
-                <Tabs
-                  value={activeTab}
-                  className="min-w-0"
-                  onValueChange={handleSentimentChange}
-                >
-                  <TabsList className="flex-wrap justify-start gap-1">
-                    <TabsTrigger value="all" className="flex items-center gap-1.5 text-xs">
-                      <CheckCircle className="w-3.5 h-3.5" />
-                      All
-                    </TabsTrigger>
-                    <TabsTrigger value="positive" className="flex items-center gap-1.5 text-xs">
-                      <CheckCircle className="w-3.5 h-3.5 text-green-500" />
-                      Positive
-                    </TabsTrigger>
-                    <TabsTrigger value="neutral" className="flex items-center gap-1.5 text-xs">
-                      <MinusCircle className="w-3.5 h-3.5 text-yellow-500" />
-                      Neutral
-                    </TabsTrigger>
-                    <TabsTrigger value="negative" className="flex items-center gap-1.5 text-xs">
-                      <AlertCircle className="w-3.5 h-3.5 text-orange-400" />
-                      Bad
-                    </TabsTrigger>
-                  </TabsList>
-                </Tabs>
+              <div
+                ref={reflow.bar}
+                className={`w-full items-center rounded-3xl bg-card dark:bg-zinc-900 border border-border px-3 py-2 sm:py-1.5 shadow-sm ${barClasses.bar}`}
+              >
+                <div className={barClasses.lead}>
+                  <Tabs
+                    value={activeTab}
+                    className="min-w-0"
+                    onValueChange={handleSentimentChange}
+                  >
+                    <TabsList ref={reflow.lead} className="flex-wrap justify-start gap-1">
+                      <TabsTrigger value="all" className="flex items-center gap-1.5 text-xs">
+                        <CheckCircle className="w-3.5 h-3.5" />
+                        All
+                      </TabsTrigger>
+                      <TabsTrigger value="positive" className="flex items-center gap-1.5 text-xs">
+                        <CheckCircle className="w-3.5 h-3.5 text-green-500" />
+                        Positive
+                      </TabsTrigger>
+                      <TabsTrigger value="neutral" className="flex items-center gap-1.5 text-xs">
+                        <MinusCircle className="w-3.5 h-3.5 text-yellow-500" />
+                        Neutral
+                      </TabsTrigger>
+                      <TabsTrigger value="negative" className="flex items-center gap-1.5 text-xs">
+                        <AlertCircle className="w-3.5 h-3.5 text-orange-400" />
+                        Bad
+                      </TabsTrigger>
+                    </TabsList>
+                  </Tabs>
+                </div>
 
-                <div className="flex w-full sm:w-auto items-center gap-1.5 shrink-0 flex-wrap sm:ml-auto">
+                <div
+                  ref={reflow.items}
+                  className={`flex items-center gap-1.5 ${barClasses.items}`}
+                >
                   <Select value={statusFilter} onValueChange={handleStatusFilterChange}>
                     <SelectTrigger className="w-[120px] bg-card h-8 rounded-full text-xs">
                       <SelectValue placeholder="Status" />
@@ -1073,7 +1109,12 @@ const Transcripts = () => {
                       </DropdownMenuContent>
                     </DropdownMenu>
                   )}
+                </div>
 
+                <div
+                  ref={reflow.actions}
+                  className={`flex shrink-0 items-center gap-1.5 whitespace-nowrap ${barClasses.actions}`}
+                >
                   {/* Sort dropdown */}
                   <DropdownMenu>
                     <Tooltip>
@@ -1230,7 +1271,7 @@ const Transcripts = () => {
                       ))}
                     </DropdownMenuContent>
                   </DropdownMenu>
-                  <div className="ml-auto sm:ml-0 flex items-center gap-1.5">
+                  <div className="flex items-center gap-1.5">
                     <Switch
                       id="hide-empty"
                       checked={hideEmpty}
