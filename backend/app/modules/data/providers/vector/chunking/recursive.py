@@ -12,7 +12,10 @@ class RecursiveChunker(BaseChunker):
     
     def __init__(self, config: ChunkConfig):
         super().__init__(config)
-        self.splitter = RecursiveCharacterTextSplitter(
+        self.splitter = self._make_splitter(config)
+
+    def _make_splitter(self, config: ChunkConfig) -> RecursiveCharacterTextSplitter:
+        return RecursiveCharacterTextSplitter(
             chunk_size=config.chunk_size,
             chunk_overlap=config.chunk_overlap,
             separators=config.separators,
@@ -36,7 +39,7 @@ class RecursiveChunker(BaseChunker):
             return []
         
         # Use LangChain splitter to get text chunks
-        text_chunks = self.splitter.split_text(text)
+        text_chunks = [piece for piece in self.splitter.split_text(text) if piece.strip()]
         
         chunks = []
         current_position = 0
