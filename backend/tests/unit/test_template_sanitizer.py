@@ -705,3 +705,20 @@ def test_sanitize_template_graph_cleans_nodes_and_sample_input():
     graph = sanitize_template_graph({"nodes": nodes, "edges": edges, "testInput": {"apiKey": "sk-1"}})
     assert graph == {"nodes": sanitize_graph(nodes, edges)[0], "edges": edges}
     assert sanitize_template_graph(None) == {"nodes": [], "edges": []}
+
+
+@pytest.mark.parametrize(
+    "settings, kept",
+    [
+        ({"nodeStyle": "compact", "zoom": 2}, {"nodeStyle": "compact"}),
+        ({"nodeStyle": "detailed"}, {"nodeStyle": "detailed"}),
+        ({"nodeStyle": "huge"}, None),
+        ({"nodeStyle": ["compact"]}, None),
+        ({}, None),
+        ("compact", None),
+        (None, None),
+    ],
+)
+def test_sanitize_template_graph_keeps_only_a_known_block_style(settings, kept):
+    graph = sanitize_template_graph({"nodes": [], "edges": [], "settings": settings})
+    assert graph == ({"nodes": [], "edges": [], "settings": kept} if kept else {"nodes": [], "edges": []})

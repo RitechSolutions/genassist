@@ -40,9 +40,11 @@ export const NodeAlert: React.FC<NodeAlertProps> = ({
             Fix with AI
           </span>
         )}
-        <span className="underline cursor-pointer" onClick={handleClick}>
-          {actionText}
-        </span>
+        {handleClick && (
+          <span className="underline cursor-pointer" onClick={handleClick}>
+            {actionText}
+          </span>
+        )}
       </div>
     </div>
   );

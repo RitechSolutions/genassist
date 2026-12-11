@@ -20,6 +20,8 @@ export interface TemplateGraph {
   nodes: unknown[];
   edges: unknown[];
   testInput?: unknown;
+  // The source workflow's block style, as { nodeStyle }.
+  settings?: unknown;
 }
 
 export interface Template extends TemplateListItem {
