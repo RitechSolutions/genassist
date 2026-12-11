@@ -145,14 +145,23 @@ SEARCH_LIMITS = {
     "randomPoints": ("Values per parameter", "random_search", 2, 20),
 }
 
+# Maxima newer than the settings themselves (GEN-81): nodes saved with larger
+# values tested and trained before, so a test run still takes them. Only the
+# search plan (the dialog, where the field shows) holds new values to them.
+NEW_VALUE_MAXIMA = frozenset({"gridPoints", "randomPoints"})
 
-def check_search_limits(method: str, opt_config: Dict[str, Any]) -> None:
+
+def check_search_limits(
+    method: str, opt_config: Dict[str, Any], *, new_value_maxima: bool = False
+) -> None:
     """Refuse search settings outside the ranges the dialog allows.
 
     Run before a test job is queued, so the API answers 400 (TM-17). The node
     itself only requires sensible values: saved workflows and scheduled
     pipelines with larger ones keep running as before. A setting only another
-    method uses is ignored, as the search ignores it.
+    method uses is ignored, as the search ignores it. The maxima in
+    NEW_VALUE_MAXIMA apply only with ``new_value_maxima`` (the search plan); a
+    test run holds those settings to their minimum, as before they had a maximum.
     """
     if method == "none":
         return
@@ -162,6 +171,8 @@ def check_search_limits(method: str, opt_config: Dict[str, Any]) -> None:
         value = opt_config.get(key)
         if value in (None, ""):
             continue
+        if key in NEW_VALUE_MAXIMA and not new_value_maxima:
+            maximum = None
         _as_positive_int(value, field, minimum=minimum, maximum=maximum)
 
 

@@ -275,7 +275,8 @@ export const TrainModelSectionsDialog: React.FC<TrainModelDialogProps> = (props)
 
   const optimizationErrors = optimizationConfigErrors(
     values.hyperparameterOptimization,
-    values.optimizationConfig
+    values.optimizationConfig,
+    data.optimizationConfig
   );
   const hasOptimizationErrors = Object.keys(optimizationErrors).length > 0;
 
@@ -1118,6 +1119,7 @@ export const TrainModelSectionsDialog: React.FC<TrainModelDialogProps> = (props)
                     onChange={(config: MissingValueHandlingConfig) =>
                       setField("missingValueHandling", config.columns)
                     }
+                    movedSettingsListed
                   />
                   <p className="text-xs text-muted-foreground">
                     Impute fill values (mean/median/mode) are computed from

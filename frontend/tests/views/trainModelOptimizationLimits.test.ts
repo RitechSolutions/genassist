@@ -24,6 +24,18 @@ describe("optimizationConfigErrors (TM-17)", () => {
     expect(optimizationConfigErrors("random_search", { nIter: 500 }).nIter).toBeDefined();
   });
 
+  it("keeps a saved Values per parameter above the newer maximum, but not a new one (GEN-81)", () => {
+    expect(optimizationConfigErrors("random_search", { randomPoints: 30 }, { randomPoints: 30 })).toEqual({});
+    expect(optimizationConfigErrors("grid_search", { gridPoints: 8 }, { gridPoints: 8 })).toEqual({});
+    expect(optimizationConfigErrors("random_search", { randomPoints: 31 }, { randomPoints: 30 }).randomPoints).toMatch(
+      /from 2 to 20/
+    );
+    expect(optimizationConfigErrors("grid_search", { gridPoints: 8 }).gridPoints).toMatch(/from 2 to 6/);
+    // The minimum still holds, and older limits apply to saved values as before.
+    expect(optimizationConfigErrors("grid_search", { gridPoints: 1 }, { gridPoints: 1 }).gridPoints).toBeDefined();
+    expect(optimizationConfigErrors("random_search", { nIter: 500 }, { nIter: 500 }).nIter).toBeDefined();
+  });
+
   it("ignores a setting the chosen method doesn't use", () => {
     expect(optimizationConfigErrors("random_search", { nTrials: 500 })).toEqual({});
     expect(optimizationConfigErrors("none", { cvFolds: 1 })).toEqual({});

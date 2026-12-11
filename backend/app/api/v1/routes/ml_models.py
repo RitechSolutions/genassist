@@ -872,7 +872,7 @@ async def get_search_plan(plan_request: SearchPlanRequest = Body(...)) -> dict:
         resolved = {k: v for k, v in config.items() if not (isinstance(v, str) and "{{" in v)}
         try:
             settings_checked = training_checks.check_optimization_config(method, dict(resolved))
-            training_checks.check_search_limits(method, settings_checked)
+            training_checks.check_search_limits(method, settings_checked, new_value_maxima=True)
             if len(resolved) < len(config):
                 return None, None  # the plan needs the templated value
             return (

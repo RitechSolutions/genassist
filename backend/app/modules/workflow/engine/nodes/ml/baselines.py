@@ -4,8 +4,9 @@ A simple baseline scored next to every trained model (GEN-81, item 1.17).
 A model is only useful if it beats a naive forecast, so each training run also
 scores one on the same validation rows, with the same metrics:
 
-- regression with a time-based split: the target at the same time one week
-  earlier ("same time last week"), when enough validation rows have one;
+- regression with a time-based split: the target at the same time in the
+  latest earlier week of training rows ("same time last week"), when enough
+  validation rows have one;
 - other regression: the average of the training target;
 - classification: the most common class in the training rows.
 
@@ -30,9 +31,12 @@ BASELINE_LABELS = {
 }
 
 SEASONAL_LAG = pd.Timedelta(days=7)
-# Share of validation rows that need a value from a week earlier for "same
-# time last week" to be the baseline; the rest get the training average.
+# Share of validation rows that need a value at the same time in an earlier
+# week for "same time last week" to be the baseline; the rest get the training
+# average.
 MIN_SEASONAL_COVERAGE = 0.8
+# How far back a row may look for its same time in an earlier week (about ten years).
+MAX_SEASONAL_WEEKS = 520
 
 
 def score_predictions(y_true: Any, y_pred: Any, is_classification: bool) -> Dict[str, float]:
@@ -66,16 +70,30 @@ def score_predictions(y_true: Any, y_pred: Any, is_classification: bool) -> Dict
 def same_time_last_week(
     target: pd.Series, row_dates: pd.Series, row_ids: np.ndarray
 ) -> Optional[np.ndarray]:
-    """For each row in row_ids, the target at exactly one week before its date
-    (NaN where there is none), or None when the dates can't say which row that
-    is (a timestamp shared by several rows, e.g. one per store)."""
+    """For each row in row_ids, the target at the same time in the latest earlier
+    week that has a known value: one week back, else two, and so on (NaN where no
+    week has one). A validation window longer than a week, or a gap, reaches back
+    past the validation rows to the last training weeks, as a seasonal naive
+    forecast does. None when the dates can't say which row that is (a timestamp
+    shared by several rows, e.g. one per store)."""
     dates = row_dates.reindex(target.index)
     known = pd.Series(target.to_numpy(dtype=float), index=pd.DatetimeIndex(dates.to_numpy()))
     known = known[known.index.notna()]
     if known.index.has_duplicates:
         return None
-    wanted = pd.DatetimeIndex(row_dates.reindex(row_ids).to_numpy()) - SEASONAL_LAG
-    return known.reindex(wanted).to_numpy(dtype=float)
+    wanted = pd.DatetimeIndex(row_dates.reindex(row_ids).to_numpy())
+    found = np.full(len(wanted), np.nan)
+    if known.empty or wanted.notna().sum() == 0:
+        return found
+    # Enough weeks back to reach the first known row from the last wanted one.
+    weeks = int((wanted.max() - known.index.min()) / SEASONAL_LAG)
+    for week in range(1, min(weeks, MAX_SEASONAL_WEEKS) + 1):
+        missing = np.isnan(found)
+        if not missing.any():
+            break
+        values = known.reindex(wanted[missing] - week * SEASONAL_LAG).to_numpy(dtype=float)
+        found[missing] = values
+    return found
 
 
 def score_baseline(

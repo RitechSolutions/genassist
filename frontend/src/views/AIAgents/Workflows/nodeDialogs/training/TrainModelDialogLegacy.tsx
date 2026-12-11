@@ -241,7 +241,8 @@ export const TrainModelDialogLegacy: React.FC<TrainModelDialogProps> = (props) =
 
   const optimizationErrors = optimizationConfigErrors(
     values.hyperparameterOptimization,
-    values.optimizationConfig
+    values.optimizationConfig,
+    data.optimizationConfig
   );
   const hasOptimizationErrors = Object.keys(optimizationErrors).length > 0;
 

@@ -77,6 +77,34 @@ class TestScoreBaseline:
         assert result["rmse"] == pytest.approx(0.0, abs=1e-9)  # an exact weekly pattern
         assert result["improvement"] is None  # a perfect baseline can't be improved on
 
+    def test_a_validation_window_longer_than_a_week_reaches_back_to_training_weeks(self):
+        """Daily rows, the default 20% validation (28 days): rows more than a week
+        past the training rows take the same weekday from the last training week."""
+        dates = pd.date_range("2024-01-01", periods=140, freq="D")
+        target = pd.Series(100 + 10 * dates.dayofweek.to_numpy(dtype=float))
+        val_ids = np.arange(112, 140)
+        result = baselines.score_baseline(
+            is_classification=False,
+            y_train=target.iloc[:112],
+            y_val=target.iloc[112:],
+            model_metrics={"rmse": 1.0},
+            full_target=target,
+            row_dates=pd.Series(dates),
+            val_row_ids=val_ids,
+            train_row_ids=np.arange(112),
+        )
+        assert result["method"] == "same_time_last_week"
+        assert result["rmse"] == pytest.approx(0.0, abs=1e-9)  # every weekday found
+
+    def test_a_gap_of_a_week_or_more_still_finds_the_last_training_weeks(self):
+        dates = pd.date_range("2024-01-01", periods=140, freq="D")
+        target = pd.Series(dates.dayofweek.to_numpy(dtype=float))
+        train_ids = np.arange(100)  # 12 days of gap before validation
+        val_ids = np.arange(112, 140)
+        found = baselines.same_time_last_week(target.reindex(train_ids), pd.Series(dates), val_ids)
+        assert not np.isnan(found).any()
+        assert (found == target.iloc[112:].to_numpy()).all()
+
     def test_shared_timestamps_fall_back_to_the_average(self):
         df = _hourly(weeks=2)
         doubled = pd.concat([df, df], ignore_index=True)  # e.g. two stores per hour

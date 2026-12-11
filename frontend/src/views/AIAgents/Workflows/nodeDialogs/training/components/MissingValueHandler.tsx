@@ -23,19 +23,29 @@ export const MOVED_STRATEGIES: ReadonlySet<MissingValueStrategy> = new Set([
   "drop_rows",
 ]);
 
-const MOVED_STRATEGY_NOTICE =
-  "Moved to Data Preprocessing (Remove Column/Row). This saved setting still runs; see Moved to Data Preprocessing below.";
+// With movedSettingsListed, the dialog lists the setting under "Moved to Data
+// Preprocessing", where it is stopped; otherwise (the dialog before the
+// redesign) it is changed here like any other strategy.
+const MOVED_STRATEGY_NOTICE = {
+  listed:
+    "Moved to Data Preprocessing (Remove Column/Row). This saved setting still runs; see Moved to Data Preprocessing below.",
+  here:
+    "Moved to Data Preprocessing (Remove Column/Row). This saved setting still runs; choose another strategy to stop using it.",
+};
 
 interface MissingValueHandlerProps {
   config: MissingValueHandlingConfig | undefined;
   onChange: (config: MissingValueHandlingConfig) => void;
   analysisResult: CSVAnalysisResult | null;
+  /** The dialog lists moved settings in its own section, so they're read-only here. */
+  movedSettingsListed?: boolean;
 }
 
 export const MissingValueHandler: React.FC<MissingValueHandlerProps> = ({
   config,
   onChange,
   analysisResult,
+  movedSettingsListed = false,
 }) => {
   const [columns, setColumns] = useState<MissingValueHandlingItem[]>(
     config?.columns || []
@@ -228,16 +238,16 @@ export const MissingValueHandler: React.FC<MissingValueHandlerProps> = ({
                       </div>
                       {MOVED_STRATEGIES.has(column.strategy) && (
                         <p className="mt-1 text-xs text-amber-700 dark:text-amber-400">
-                          {MOVED_STRATEGY_NOTICE}
+                          {movedSettingsListed ? MOVED_STRATEGY_NOTICE.listed : MOVED_STRATEGY_NOTICE.here}
                         </p>
                       )}
                     </div>
                     <div className="flex items-center gap-2 flex-shrink-0">
                       <Select
                         value={column.strategy}
-                        // A moved setting is read-only here; it's listed under
-                        // "Moved to Data Preprocessing", where it can be stopped.
-                        disabled={MOVED_STRATEGIES.has(column.strategy)}
+                        // A moved setting is read-only where the dialog lists it
+                        // under "Moved to Data Preprocessing" (stopped there).
+                        disabled={movedSettingsListed && MOVED_STRATEGIES.has(column.strategy)}
                         onValueChange={(value) =>
                           handleStrategyChange(
                             column.columnName,
