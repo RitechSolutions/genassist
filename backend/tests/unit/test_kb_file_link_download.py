@@ -10,7 +10,13 @@ import pytest
 
 from app.modules.data import manager as manager_module
 from app.modules.data.load_result import FILE_LINK_NOT_ALLOWED, FileLinkNotAllowedError, indexing_outcome
-from app.modules.data.manager import FILE_UNREADABLE_ERROR, AgentRAGServiceManager, _CheckedAddressBackend
+from app.core.utils.web_scraping_utils import _is_blocked_ip
+from app.modules.data.manager import (
+    FILE_UNREADABLE_ERROR,
+    AgentRAGServiceManager,
+    _CheckedAddressBackend,
+    _storage_endpoints,
+)
 
 KB_ID = "4b1f0c3e-2d9a-4e57-9c11-8a6f2b7d5e10"
 PUBLIC_LINK = "https://files.example.com/9f3a-guide.txt?sig=abc"
@@ -59,7 +65,7 @@ async def _load(files, service, handler=None, requests=None):
     ]
     if handler is not None:
         patches.append(
-            patch.object(manager_module, "_checked_address_transport", new=lambda: _Web(handler, requests))
+            patch.object(manager_module, "_checked_address_transport", new=lambda *_: _Web(handler, requests))
         )
     for p in patches:
         p.start()
@@ -82,6 +88,9 @@ def _resolves_to(address):
         "http://127.0.0.1:8000/api/health.txt",
         "http://10.0.0.5/notes.txt",
         "http://[::1]/notes.txt",
+        "http://[64:ff9b::7f00:1]/notes.txt",
+        "http://[64:ff9b::a9fe:a9fe]/latest/meta-data/",
+        "http://[2002:7f00:1::]/notes.txt",
     ],
 )
 async def test_a_link_to_an_internal_address_is_not_downloaded_and_the_save_reports_it(link):
@@ -213,3 +222,86 @@ async def test_a_redirect_loop_stops_and_the_file_is_reported_unreadable():
 
     assert len(requests) == manager_module._FILE_LINK_MAX_REDIRECTS + 1
     assert results[0]["error"] == FILE_UNREADABLE_ERROR
+
+
+STORE_ENDPOINT = "http://minio.internal:9000"
+STORE_ADDRESS = "10.0.0.7"
+STORE_LINK = "http://minio.internal:9000/genassist-bucket/kb/hours.txt?X-Amz-Signature=abc"
+
+
+@pytest.fixture
+def internal_store(monkeypatch):
+    """A self-hosted S3-compatible store on an internal address, set up as the backend's storage endpoint."""
+    monkeypatch.delenv("AWS_ENDPOINT_URL_S3", raising=False)
+    monkeypatch.delenv("AWS_ENDPOINT_URL", raising=False)
+    monkeypatch.setattr(manager_module.file_storage_settings, "AWS_S3_ENDPOINT_URL", STORE_ENDPOINT)
+    monkeypatch.setattr(manager_module.socket, "getaddrinfo", _resolves_to(STORE_ADDRESS))
+
+
+@pytest.mark.asyncio
+async def test_a_stored_file_on_the_configured_internal_store_is_downloaded(internal_store):
+    download = AsyncMock()
+    stored = {"file_url": STORE_LINK, "storage_provider": "s3", "original_file_name": "hours.txt"}
+
+    with patch.object(manager_module, "_download_checked_link", new=download):
+        await _load([stored], _store())
+
+    assert download.await_args.kwargs["store"] == frozenset({("minio.internal", 9000)})
+
+
+@pytest.mark.asyncio
+async def test_the_configured_store_connects_to_its_internal_address(internal_store):
+    connect = AsyncMock(return_value="stream")
+    backend = _CheckedAddressBackend(_storage_endpoints())
+
+    with patch.object(httpcore.AnyIOBackend, "connect_tcp", new=connect):
+        stream = await backend.connect_tcp("minio.internal", 9000)
+
+    assert stream == "stream"
+    assert connect.await_args.args[:2] == (STORE_ADDRESS, 9000)
+
+
+@pytest.mark.asyncio
+async def test_another_port_on_the_store_host_is_refused(internal_store):
+    with pytest.raises(FileLinkNotAllowedError):
+        await _CheckedAddressBackend(_storage_endpoints()).connect_tcp("minio.internal", 22)
+
+
+@pytest.mark.asyncio
+async def test_a_plain_link_to_the_configured_store_is_refused(internal_store):
+    connect = AsyncMock()
+
+    with patch.object(httpcore.AnyIOBackend, "connect_tcp", new=connect):
+        results = await _load([STORE_LINK], _store())
+
+    connect.assert_not_awaited()
+    assert results[0]["error"] == FILE_LINK_NOT_ALLOWED
+
+
+def test_the_store_endpoint_is_read_from_boto3s_endpoint_variable(monkeypatch):
+    monkeypatch.setattr(manager_module.file_storage_settings, "AWS_S3_ENDPOINT_URL", None)
+    monkeypatch.delenv("AWS_ENDPOINT_URL", raising=False)
+    monkeypatch.setenv("AWS_ENDPOINT_URL_S3", "https://Store.Internal")
+
+    assert _storage_endpoints() == frozenset({("store.internal", 443)})
+
+
+def test_no_store_endpoint_is_allowed_when_none_is_set(monkeypatch):
+    monkeypatch.setattr(manager_module.file_storage_settings, "AWS_S3_ENDPOINT_URL", None)
+    monkeypatch.delenv("AWS_ENDPOINT_URL_S3", raising=False)
+    monkeypatch.delenv("AWS_ENDPOINT_URL", raising=False)
+
+    assert _storage_endpoints() == frozenset()
+
+
+@pytest.mark.parametrize(
+    "address",
+    ["64:ff9b::7f00:1", "64:ff9b::a9fe:a9fe", "64:ff9b::a00:5", "64:ff9b:1::808:808", "::7f00:1", "2002:a9fe:a9fe::"],
+)
+def test_an_internal_ipv4_address_inside_ipv6_is_blocked(address):
+    assert _is_blocked_ip(address)
+
+
+@pytest.mark.parametrize("address", ["64:ff9b::808:808", "2002:808:808::", "2606:4700::1111", "8.8.8.8"])
+def test_a_public_address_is_not_blocked(address):
+    assert not _is_blocked_ip(address)

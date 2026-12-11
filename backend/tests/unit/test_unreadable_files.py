@@ -998,7 +998,7 @@ async def test_a_powerpoint_kept_on_s3_storage_is_read_by_its_uploaded_name(tmp_
         "original_file_name": "hours.pptx",
     }
 
-    async def download(url, target):
+    async def download(url, target, **_):
         with open(target, "wb") as handle:
             handle.write(deck_bytes)
 
