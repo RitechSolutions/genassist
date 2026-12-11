@@ -16,6 +16,31 @@ export const getAllMLModels = async (): Promise<MLModel[]> => {
   return await apiRequest<MLModel[]>("GET", `${BASE}`) ?? [];
 };
 
+/** One version of a model (ml_model_versions), as the API returns it. */
+export interface MLModelVersion {
+  id: string;
+  model_id: string;
+  version_number: number;
+  stage: "active" | "candidate" | "retired";
+  model_type: string;
+  features: string[];
+  target_variable: string;
+  training_metrics?: Record<string, unknown> | null;
+  source: "migration" | "training" | "upload" | "edit";
+  trained_by_workflow_id?: string | null;
+  trained_by_workflow_version?: string | null;
+  trained_by_node_id?: string | null;
+  pipeline_run_id?: string | null;
+  // How the version was trained (GEN-87); null when it wasn't trained or
+  // was made before recipes were recorded.
+  recipe?: Record<string, unknown> | null;
+  created_at: string;
+}
+
+/** A model's versions, newest first. */
+export const getMLModelVersions = async (modelId: string): Promise<MLModelVersion[]> =>
+  (await apiRequest<MLModelVersion[]>("GET", `${BASE}/${modelId}/versions`)) ?? [];
+
 export const getMLModel = async (id: string): Promise<MLModel | null> => {
    return await apiRequest<MLModel>("GET", `${BASE}/${id}`) ?? null;
 };

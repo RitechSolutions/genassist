@@ -444,6 +444,11 @@ class MLModelPipelineRunService:
                         trained_by=(run_workflow_id, None),
                         pipeline_run_id=run_id,
                         promoted_run=True,
+                        # The run's own recipe; a run whose model wasn't found
+                        # when it trained recorded no version to take it from.
+                        recipe=execution_output.get("recipe")
+                        if isinstance(execution_output.get("recipe"), dict)
+                        else None,
                     ),
                 )
                 if promotes_run_file:
