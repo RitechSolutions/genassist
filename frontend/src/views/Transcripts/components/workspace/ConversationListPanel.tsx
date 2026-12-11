@@ -13,6 +13,7 @@ import { PageListSkeleton } from "@/components/skeletons";
 import { cn } from "@/helpers/utils";
 import { Transcript } from "@/interfaces/transcript.interface";
 import { topicLabel } from "@/views/ReportedFeedback/helpers/triageDraft";
+import { replySortValue } from "@/views/Transcripts/helpers/replyFilters";
 
 import {
   formatRowTimestamp,
@@ -48,6 +49,7 @@ type ConversationListPanelProps = {
   hasNarrowingFilters?: boolean;
   /** Shown under the empty state when no filters are narrowing the list. */
   emptyDescription?: string;
+  sortedBy?: string;
   className?: string;
 };
 
@@ -67,6 +69,7 @@ export function ConversationListPanel({
   onPageChange,
   hasNarrowingFilters = false,
   emptyDescription = "Try a wider date range or different filters.",
+  sortedBy,
   className,
 }: ConversationListPanelProps) {
   const paged = Boolean(onPageChange) && pageSize > 0;
@@ -143,6 +146,11 @@ export function ConversationListPanel({
                       {topicLabel(transcript.metadata.topic, transcript.metadata.subtopic)}
                     </span>
                   ) : null}
+                  {replySortValue(transcript, sortedBy) && (
+                    <span className="mt-0.5 block text-xs tabular-nums text-foreground">
+                      {replySortValue(transcript, sortedBy)}
+                    </span>
+                  )}
                   {preview ? (
                     <span className="mt-1 block truncate text-xs text-muted-foreground/80">{preview}</span>
                   ) : null}

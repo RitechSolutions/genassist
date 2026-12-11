@@ -16,6 +16,10 @@ import {
   Zap,
   SlidersHorizontal,
   Tag,
+  ArrowDownWideNarrow,
+  ArrowUpNarrowWide,
+  CircleDollarSign,
+  Timer,
 } from "lucide-react";
 import { Card } from "@/components/card";
 import { Button } from "@/components/button";
@@ -49,6 +53,7 @@ import {
   activeReplyFilterCount,
   readReplyFilters,
   replyFilterParams,
+  replySortValue,
   type ReplyFilters,
 } from "../helpers/replyFilters";
 import { formatDuration, getEffectiveSentiment, isLiveTranscript, HOSTILITY_POSITIVE_MAX, HOSTILITY_NEUTRAL_MAX } from "../helpers/formatting";
@@ -610,21 +615,25 @@ const Transcripts = () => {
     updateUrlParams({ page: 1 });
   }, [updateUrlParams]);
 
-  const getSortLabel = (): { label: string; icon: ReactNode } | null => {
+  const getSortLabel = (): { label: string; icon: ReactNode; dir: string } | null => {
     if (!orderBy) return null;
-    const dirLabel = sortDirection === "desc" ? "High\u2192Low" : "Low\u2192High";
+    const dir = sortDirection === "desc" ? "high to low" : "low to high";
     const sortMap: Record<string, { label: string; icon: ReactNode }> = {
-      thumbs_down_count: { label: `Thumbs Down \u00b7 ${dirLabel}`, icon: <ThumbsDown className="h-4 w-4 text-red-600 dark:text-red-400 shrink-0" /> },
-      thumbs_up_count: { label: `Thumbs Up \u00b7 ${dirLabel}`, icon: <ThumbsUp className="h-4 w-4 text-green-600 dark:text-green-400 shrink-0" /> },
-      customer_satisfaction: { label: `Satisfaction \u00b7 ${dirLabel}`, icon: <SmileIcon className="h-4 w-4 shrink-0" style={{ color: METRIC_COLORS.satisfaction }} /> },
-      quality_of_service: { label: `Quality \u00b7 ${dirLabel}`, icon: <Award className="h-4 w-4 shrink-0" style={{ color: METRIC_COLORS.serviceQuality }} /> },
-      resolution_rate: { label: `Resolution \u00b7 ${dirLabel}`, icon: <CheckCircle className="h-4 w-4 shrink-0" style={{ color: METRIC_COLORS.resolutionRate }} /> },
-      efficiency: { label: `Efficiency \u00b7 ${dirLabel}`, icon: <Zap className="h-4 w-4 shrink-0" style={{ color: METRIC_COLORS.efficiency }} /> },
+      thumbs_down_count: { label: "Thumbs Down", icon: <ThumbsDown className="h-4 w-4 text-red-600 dark:text-red-400 shrink-0" /> },
+      thumbs_up_count: { label: "Thumbs Up", icon: <ThumbsUp className="h-4 w-4 text-green-600 dark:text-green-400 shrink-0" /> },
+      customer_satisfaction: { label: "Satisfaction", icon: <SmileIcon className="h-4 w-4 shrink-0" style={{ color: METRIC_COLORS.satisfaction }} /> },
+      quality_of_service: { label: "Quality", icon: <Award className="h-4 w-4 shrink-0" style={{ color: METRIC_COLORS.serviceQuality }} /> },
+      resolution_rate: { label: "Resolution", icon: <CheckCircle className="h-4 w-4 shrink-0" style={{ color: METRIC_COLORS.resolutionRate }} /> },
+      efficiency: { label: "Efficiency", icon: <Zap className="h-4 w-4 shrink-0" style={{ color: METRIC_COLORS.efficiency }} /> },
+      slowest_reply: { label: "Slowest reply", icon: <Timer className="h-4 w-4 shrink-0 text-amber-600 dark:text-amber-400" /> },
+      total_cost: { label: "Total cost", icon: <CircleDollarSign className="h-4 w-4 shrink-0 text-muted-foreground" /> },
     };
-    return sortMap[orderBy] ?? null;
+    return sortMap[orderBy] ? { ...sortMap[orderBy], dir } : null;
   };
 
   const activeSort = getSortLabel();
+  const DirIcon = sortDirection === "desc" ? ArrowDownWideNarrow : ArrowUpNarrowWide;
+  const sortName = activeSort ? `Sorted by ${activeSort.label}, ${activeSort.dir}` : undefined;
 
   const hasNarrowingFilters = useMemo(
     () =>
@@ -1067,28 +1076,39 @@ const Transcripts = () => {
 
                   {/* Sort dropdown */}
                   <DropdownMenu>
-                    <DropdownMenuTrigger asChild>
-                      <button
-                        type="button"
-                        className={`flex h-8 shrink-0 items-center gap-1.5 rounded-full border px-2.5 text-xs ring-offset-background focus:outline-none focus:ring-2 focus:ring-ring focus:ring-offset-1 transition-colors ${
-                          activeSort
-                            ? "border-primary/30 bg-primary/5 text-foreground"
-                            : "border-input bg-card text-muted-foreground hover:bg-muted"
-                        }`}
-                      >
-                        <span className="flex min-w-0 items-center gap-1.5">
-                          {activeSort ? (
-                            <>
-                              {activeSort.icon}
-                              <span className="truncate max-w-[140px]">{activeSort.label}</span>
-                            </>
-                          ) : (
-                            <span>Sort by</span>
-                          )}
-                        </span>
-                        <ChevronDown className="h-3 w-3 shrink-0 opacity-50" />
-                      </button>
-                    </DropdownMenuTrigger>
+                    <Tooltip>
+                      <TooltipTrigger asChild>
+                        <DropdownMenuTrigger asChild>
+                          <button
+                            type="button"
+                            aria-label={sortName}
+                            className={`flex h-8 shrink-0 items-center gap-1.5 rounded-full border px-2.5 text-xs ring-offset-background focus:outline-none focus:ring-2 focus:ring-ring focus:ring-offset-1 transition-colors ${
+                              activeSort
+                                ? "border-primary/30 bg-primary/5 text-foreground"
+                                : "border-input bg-card text-muted-foreground hover:bg-muted"
+                            }`}
+                          >
+                            <span className="flex min-w-0 items-center gap-1.5">
+                              {activeSort ? (
+                                <>
+                                  {activeSort.icon}
+                                  <span className="truncate max-w-[140px]">{activeSort.label}</span>
+                                  <DirIcon className="h-3.5 w-3.5 shrink-0" aria-hidden />
+                                </>
+                              ) : (
+                                <span>Sort by</span>
+                              )}
+                            </span>
+                            <ChevronDown className="h-3 w-3 shrink-0 opacity-50" />
+                          </button>
+                        </DropdownMenuTrigger>
+                      </TooltipTrigger>
+                      {sortName && (
+                        <TooltipContent>
+                          <p>{sortName}</p>
+                        </TooltipContent>
+                      )}
+                    </Tooltip>
                     <DropdownMenuContent align="end" className="min-w-[10rem]">
                       {activeSort && (
                         <DropdownMenuItem
@@ -1187,6 +1207,27 @@ const Transcripts = () => {
                           </DropdownMenuItem>
                         </DropdownMenuSubContent>
                       </DropdownMenuSub>
+                      {(
+                        [
+                          ["slowest_reply", "Slowest reply", <Timer key="icon" className="h-4 w-4 text-amber-600 dark:text-amber-400" />],
+                          ["total_cost", "Total cost", <CircleDollarSign key="icon" className="h-4 w-4 text-muted-foreground" />],
+                        ] as const
+                      ).map(([field, label, icon]) => (
+                        <DropdownMenuSub key={field}>
+                          <DropdownMenuSubTrigger className="flex items-center gap-2">
+                            {icon}
+                            {label}
+                          </DropdownMenuSubTrigger>
+                          <DropdownMenuSubContent>
+                            <DropdownMenuItem onClick={() => applySort(field, "desc")}>
+                              High to low
+                            </DropdownMenuItem>
+                            <DropdownMenuItem onClick={() => applySort(field, "asc")}>
+                              Low to high
+                            </DropdownMenuItem>
+                          </DropdownMenuSubContent>
+                        </DropdownMenuSub>
+                      ))}
                     </DropdownMenuContent>
                   </DropdownMenu>
                   <div className="ml-auto sm:ml-0 flex items-center gap-1.5">
@@ -1252,6 +1293,7 @@ const Transcripts = () => {
                   refetchConversations={refetch}
                   onTakeOver={handleTakeOver}
                   onConversationFinalized={handleConversationFinalized}
+                  sortedBy={orderBy}
                 />
               ) : (
                 <>
@@ -1299,6 +1341,14 @@ const Transcripts = () => {
                           </div>
                           <div className="mt-1 flex flex-wrap items-center gap-2 text-sm text-muted-foreground">
                             <span>Duration: {formatDuration(transcript?.metadata?.duration ?? 0)}</span>
+                            {replySortValue(transcript, orderBy) && (
+                              <>
+                                <span className="hidden sm:inline h-3 w-px bg-muted" aria-hidden />
+                                <span className="text-foreground tabular-nums">
+                                  {replySortValue(transcript, orderBy)}
+                                </span>
+                              </>
+                            )}
                             <span className="hidden sm:inline h-3 w-px bg-muted" aria-hidden />
                             <span>
                               {transcript?.timestamp

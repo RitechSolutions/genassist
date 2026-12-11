@@ -104,12 +104,12 @@ describe("fetchTranscripts", () => {
 
     await fetchTranscripts({
       limit: 1,
-      replyFilters: { failed_step: "1", slow_over: null, cost_over: "0.05", tool: null, tool_failed: null },
+      replyFilters: { failed_step: null, tool: "look_up_order", tool_failed: "1" },
     });
 
     expect(mockApiRequest).toHaveBeenCalledWith(
       "GET",
-      "conversations/?limit=1&failed_step=1&cost_over=0.05",
+      "conversations/?limit=1&tool=look_up_order&tool_failed=1",
       undefined,
     );
   });

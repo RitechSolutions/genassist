@@ -131,6 +131,31 @@ describe("transformTranscript - minimal input", () => {
   });
 });
 
+describe("transformTranscript - reply stats", () => {
+  it("keeps the stats a reply sort computed", () => {
+    const result = transformTranscript(
+      asBackend({
+        id: 2,
+        slowest_reply_ms: 31800,
+        total_cost_usd: 0.142,
+        cost_incomplete: false,
+      })
+    );
+    expect(result.replyStats).toEqual({
+      slowestReplyMs: 31800,
+      totalCostUsd: 0.142,
+      costIncomplete: false,
+    });
+  });
+
+  it.each([
+    ["null", { slowest_reply_ms: null, total_cost_usd: null, cost_incomplete: null }],
+    ["absent", {}],
+  ])("has no stats when they are %s", (_, fields) => {
+    expect(transformTranscript(asBackend({ id: 3, ...fields })).replyStats).toBeUndefined();
+  });
+});
+
 describe("transformTranscript - rich input with messages", () => {
   const result = transformTranscript(
     asBackend({
