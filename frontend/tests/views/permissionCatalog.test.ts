@@ -216,3 +216,13 @@ describe("summarizeCapabilities", () => {
     ).toEqual(["view conversations", "view workflows & agents"]);
   });
 });
+
+describe("the promote permission (GEN-91)", () => {
+  it("is offered as Promote on the ML models row", () => {
+    expect(verbLabel("promote")).toBe("Promote");
+    expect(parsePermissionName("promote:ml_model")).toEqual({ verb: "promote", resource: "ml_model" });
+    const areas = buildPermissionAreas([permission("update:ml_model"), permission("promote:ml_model")]);
+    const row = areas.flatMap((area) => area.rows).find((r) => r.key === "ml_model");
+    expect(row?.entries.map((entry) => entry.verbLabel)).toEqual(["Edit", "Promote"]);
+  });
+});

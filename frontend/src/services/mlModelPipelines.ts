@@ -118,14 +118,28 @@ export const createPipelineRun = async (
   }
 };
 
+/** Whether the signed-in user may put a model live by hand (GEN-91). */
+export interface PromoteAccessResult {
+  allowed: boolean;
+  /** The permission it takes: promote:ml_model, or update:ml_model with the switch off. */
+  requires: string;
+}
+
+export const getPromoteAccess = async (): Promise<PromoteAccessResult | null> =>
+  apiRequest<PromoteAccessResult>("GET", `${BASE}/permissions/promote`);
+
 export const promotePipelineRun = async (
   modelId: string,
   runId: string
 ): Promise<PipelineRunPromoteResult | null> => {
   try {
+    // A refused promote (GEN-91) must show as an error, not as success.
     return await apiRequest<PipelineRunPromoteResult>(
       "POST",
-      `${BASE}/${modelId}/pipeline-runs/${runId}/promote`
+      `${BASE}/${modelId}/pipeline-runs/${runId}/promote`,
+      undefined,
+      {},
+      { rethrowForbidden: true }
     );
   } catch (error) {
     console.error("Error promoting pipeline run:", error);

@@ -43,10 +43,14 @@ export const updateMLModel = async (
   modelData: Partial<MLModelFormData>,
 ): Promise<MLModel> => {
   try {
+    // A 403 can be the promote permission refusing a new file (GEN-91): the
+    // save has to fail, not come back empty as if it worked.
     return await apiRequest<MLModel>(
       "PUT",
       `${BASE}/${id}`,
       modelData as unknown as Record<string, unknown>,
+      {},
+      { rethrowForbidden: true },
     ).catch((error) => {
       console.error("Error updating ML model:", error);
       throw error;
