@@ -989,6 +989,26 @@ def test_test_result_flags_errors_that_nodes_return_as_output():
     assert "Response: none" in text and "No node failed" not in text
 
 
+def test_a_failed_code_step_still_points_the_builder_at_its_line():
+    from app.modules.workflow.builder.testing import format_test_result, test_found_code_error
+
+    draft = WorkflowDraft()
+    draft.add_node("chatInputNode", "Start")
+    draft.add_node("pythonCodeNode", "Check", {"code": "def executable_function(params):\n    return 1\n"},
+                   connect_from="n1")
+    node_id = draft.find("n2")["id"]
+    failure = {"result": None, "output": "", "errors": "", "script_error": "KeyError: 'x'"}
+    text = format_test_result(draft, "{}", {
+        "has_failures": True, "failed_nodes": [{"node_id": node_id, "name": "Check"}], "output": None,
+        "state": {"nodeExecutionStatus": {node_id: {
+            "type": "pythonCodeNode", "name": "Check", "status": "failed",
+            "error": "Python tool script failed: KeyError: 'x'", "output": failure}}},
+    })
+    assert 'n2 pythonCodeNode "Check": ERROR' in text
+    assert ": FAILED after " not in text
+    assert test_found_code_error(text)
+
+
 def test_the_persons_canvas_test_run_reaches_the_builder_condensed(monkeypatch):
     """They should not have to paste a 100 KB debug log into the chat."""
     from app.modules.workflow.builder import tools
