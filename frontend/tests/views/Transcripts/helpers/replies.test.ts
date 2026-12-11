@@ -4,7 +4,9 @@ import {
   isFailedReply,
   isPersonReply,
   isTakeoverMarker,
+  replyProblems,
   replyTotals,
+  replyTrace,
   type ReplyRow,
 } from "@/views/Transcripts/helpers/replies";
 import type { TranscriptEntry } from "@/interfaces/transcript.interface";
@@ -124,5 +126,56 @@ describe("replyTotals", () => {
     const rows = buildReplyRows([message("a1", "agent"), takeover, message("a2", "agent")], { a1: summary("a1", { response_time_ms: 1500 }) });
 
     expect(replyTotals(rows)).toEqual({ replies: 1, failed: 0, typicalWaitMs: 1500, slowestMs: 1500 });
+  });
+});
+
+describe("replyProblems", () => {
+  it("names each failed step and failed tool call once", () => {
+    const failed = summary("a", {
+      status: "failed",
+      failed_steps: ["lookup_order_code", "lookup_order"],
+      tool_calls: [
+        { name: "lookup_order", status: "failed" },
+        { name: "lookup_order", status: "failed" },
+        { name: "check_stock", status: "succeeded" },
+      ],
+    });
+
+    expect(replyProblems(failed)).toBe("Failed steps: lookup_order_code, lookup_order. Failed tool calls: lookup_order.");
+  });
+
+  it("names a failed tool call in a reply that succeeded", () => {
+    const reply = summary("a", { tool_calls: [{ name: "check_stock", status: "failed" }] });
+
+    expect(replyProblems(reply)).toBe("Failed tool calls: check_stock.");
+  });
+
+  it("says the reply failed when no step or tool is named", () => {
+    expect(replyProblems(summary("a", { status: "failed" }))).toBe("This reply failed.");
+  });
+
+  it("says nothing about a clean or unsummarised reply", () => {
+    expect(replyProblems(summary("a"))).toBeNull();
+    expect(replyProblems(summary("a", { status: null, failed_steps: null, tool_calls: null }))).toBeNull();
+  });
+});
+
+describe("replyTrace", () => {
+  it("hands over the run inside the stored reply and its workflow", () => {
+    const run = { state: { workflow_id: "wf-1", nodeExecutionStatus: {} } };
+
+    expect(replyTrace({ status: "success", row_agent_response: run })).toEqual({ response: run, workflowId: "wf-1" });
+  });
+
+  it("has no workflow when the run names none", () => {
+    const run = { state: { nodeExecutionStatus: {} } };
+
+    expect(replyTrace({ status: "success", row_agent_response: run })).toEqual({ response: run, workflowId: null });
+  });
+
+  it("has no run for a reply stored without one", () => {
+    expect(replyTrace({ status: "success" })).toEqual({ response: null, workflowId: null });
+    expect(replyTrace(null)).toEqual({ response: null, workflowId: null });
+    expect(replyTrace("not a trace")).toEqual({ response: null, workflowId: null });
   });
 });

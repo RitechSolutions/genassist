@@ -300,10 +300,16 @@ export const submitConversationFeedback = async (
   }
 };
 
-export interface AgentResponseLog {
-  // Shape is backend-defined; keep flexible on the frontend.
-  // eslint-disable-next-line @typescript-eslint/no-explicit-any
-  [key: string]: any;
+export interface AgentResponseLog
+  extends Pick<
+    AgentResponseLogSummary,
+    "input_tokens" | "output_tokens" | "total_tokens" | "cost_usd" | "status" | "failed_steps" | "tool_calls"
+  > {
+  id: string;
+  conversation_id: string;
+  transcript_message_id: string;
+  raw_response: string;
+  logged_at: string | null;
 }
 
 export const fetchAgentResponseLog = async (

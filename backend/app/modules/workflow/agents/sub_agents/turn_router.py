@@ -126,7 +126,7 @@ class SubAgentTurnRouter:
         child_status = child_state.node_execution_status.get(child_id)
         if child_status is not None:
             parent_resume["node_execution_status"].update(
-                _without_tool_references({child_id: {k: v for k, v in child_status.items() if k != "endTime"}})
+                _without_tool_references({child_id: child_status})
             )
         resume = {
             **parent_resume,
@@ -145,7 +145,11 @@ class SubAgentTurnRouter:
             usage_context=usage_context,
         )
         orchestrator.propagate_prompt_cache_diagnostics(child_state, state)
-        state.guardrail_events.extend(getattr(child_state, "guardrail_events", []))
+        state.absorb_tool_events(child_state)
+        state.llm_usage.extend(child_state.llm_usage)
+        if state.execution_end_time:
+            state.execution_start_time = child_state.execution_start_time
+            state.time_taken = state.execution_end_time - state.execution_start_time
         return self.finalize(state.format_state_as_response())
 
     def _child_timeout(self, child_node_id: str) -> float:

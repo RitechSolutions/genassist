@@ -8,7 +8,7 @@ from typing import Any, Dict
 from app.modules.workflow.utils import execute_python_code, script_error
 
 from ..base_node import BaseNode
-from ..node_result import node_failure
+from ..node_result import SCRIPT_FAILED, node_failure
 
 logger = logging.getLogger(__name__)
 
@@ -43,6 +43,7 @@ class DataMapperNode(BaseNode):
             if failure:
                 return node_failure(
                     f"Data mapper script failed: {failure}",
+                    code=SCRIPT_FAILED,
                     details={"input": python_script},
                     output=response,
                 )

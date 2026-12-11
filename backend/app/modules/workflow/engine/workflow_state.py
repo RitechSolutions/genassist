@@ -942,6 +942,17 @@ class WorkflowState:
                 blocking.append({**failed_node, "code": entry.get("failure_code")})
         return blocking
 
+    def failed_last_step(self) -> list[dict]:
+        last_step = self.execution_path[-1] if self.execution_path else None
+        entry = self.node_execution_status.get(last_step) or {}
+        if entry.get("status") != "failed":
+            return []
+        return [
+            {**failed_node, "code": entry.get("failure_code")}
+            for failed_node in self._collect_failed_nodes()
+            if failed_node["node_id"] == last_step
+        ]
+
     def finished_nodes(self) -> list[dict]:
         """Nodes whose latest run in this run succeeded."""
         keys = set(self.node_execution_status.keys())
