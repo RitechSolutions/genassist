@@ -1,9 +1,9 @@
 """add reply filter indexes
 
-Adds three partial indexes on ``agent_response_logs`` that serve the
-conversation list's reply filters: replies that failed, replies by how long
-the user waited, and replies by the tools they called. Each covers only
-non-deleted rows that carry the value the filter reads.
+Adds two partial indexes on ``agent_response_logs`` that serve the
+conversation list's reply filters: replies that failed, and replies by the
+tools they called. Each covers only non-deleted rows that carry the value the
+filter reads.
 
 Revision ID: 15c63a7817a2
 Revises: a07e302ae9b9
@@ -26,9 +26,6 @@ _TABLE = "agent_response_logs"
 _INDEXES = {
     "ix_agent_response_logs_failed_reply": (
         "(conversation_id) WHERE is_deleted = 0 AND (status = 'failed' OR failed_steps <> '[]'::jsonb)"
-    ),
-    "ix_agent_response_logs_response_time": (
-        "(response_time_ms, conversation_id) WHERE is_deleted = 0 AND response_time_ms IS NOT NULL"
     ),
     "ix_agent_response_logs_tool_calls": (
         "USING gin (tool_calls jsonb_path_ops) WHERE is_deleted = 0 AND tool_calls IS NOT NULL"

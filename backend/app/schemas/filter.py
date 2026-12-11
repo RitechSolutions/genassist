@@ -89,14 +89,10 @@ class ConversationFilter(BaseFilterModel):
         description='JSON-encoded custom attribute filters, e.g. {"region": "Germany"}',
     )
     failed_step: Optional[bool] = Field(None, description="Only conversations with a failed reply")
-    slow_over: Optional[int] = Field(
-        None, ge=1, le=86400, description="Only conversations with a reply the user waited longer than this many seconds for"
-    )
-    cost_over: Optional[float] = Field(
-        None, ge=0, allow_inf_nan=False, description="Only conversations whose total cost in dollars is over this"
-    )
     tool: Optional[str] = Field(None, max_length=255, description="Only conversations where this tool was called")
-    tool_failed: Optional[bool] = Field(None, description="With tool: only when that call failed")
+    tool_failed: Optional[bool] = Field(
+        None, description="Only conversations with a failed tool call; with tool, only when that tool's call failed"
+    )
 
     @property
     def custom_attributes_dict(self) -> dict[str, str] | None:

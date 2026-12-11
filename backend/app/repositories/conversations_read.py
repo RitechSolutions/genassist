@@ -17,6 +17,7 @@ from app.core.utils.bi_utils import (
 from app.core.utils.enums.conversation_status_enum import ConversationStatus
 from app.core.utils.enums.sentiment_enum import Sentiment
 from app.core.utils.enums.sort_direction_enum import SortDirection
+from app.core.utils.enums.sort_field_enum import SortField
 from app.core.utils.sql_alchemy_utils import add_dynamic_ordering, add_pagination
 from app.db.events.group_scope import get_group_scope_clause
 from app.db.models import AgentModel
@@ -50,6 +51,12 @@ def _replies_of_conversation(column, *conditions):
         _LIVE_REPLY,
         *conditions,
     )
+
+
+_REPLY_SORTS = {
+    SortField.SLOWEST_REPLY: func.max(AgentResponseLogModel.response_time_ms),
+    SortField.TOTAL_COST: func.sum(AgentResponseLogModel.cost_usd),
+}
 
 
 @inject
@@ -181,20 +188,14 @@ class ConversationReadRepository:
         if conversation_filter.failed_step:
             query = query.where(_replies_of_conversation(AgentResponseLogModel.id, _FAILED_REPLY).exists())
 
-        if conversation_filter.slow_over is not None:
-            slow_reply = AgentResponseLogModel.response_time_ms > conversation_filter.slow_over * 1000
-            query = query.where(_replies_of_conversation(AgentResponseLogModel.id, slow_reply).exists())
-
-        if conversation_filter.cost_over is not None:
-            total_cost = _replies_of_conversation(func.sum(AgentResponseLogModel.cost_usd)).scalar_subquery()
-            query = query.where(total_cost > conversation_filter.cost_over)
-
+        tool_call = {}
         if conversation_filter.tool:
-            tool_call = {"name": conversation_filter.tool}
-            if conversation_filter.tool_failed:
-                tool_call["status"] = "failed"
-            used_tool = AgentResponseLogModel.tool_calls.contains([tool_call])
-            query = query.where(_replies_of_conversation(AgentResponseLogModel.id, used_tool).exists())
+            tool_call["name"] = conversation_filter.tool
+        if conversation_filter.tool_failed:
+            tool_call["status"] = "failed"
+        if tool_call:
+            called = AgentResponseLogModel.tool_calls.contains([tool_call])
+            query = query.where(_replies_of_conversation(AgentResponseLogModel.id, called).exists())
 
         return query
 
@@ -280,7 +281,13 @@ class ConversationReadRepository:
             )
             query = filter_conversation_messages_create_time(conversation_filter, query)
         # ——— dynamic ordering ———
-        if (
+        if conversation_filter.order_by in _REPLY_SORTS:
+            value = _replies_of_conversation(_REPLY_SORTS[conversation_filter.order_by]).scalar_subquery()
+            direction = desc if conversation_filter.sort_direction == SortDirection.DESC else asc
+            query = query.order_by(
+                nulls_last(direction(value)), ConversationModel.created_at.desc(), ConversationModel.id.desc()
+            )
+        elif (
             conversation_filter.order_by
             and conversation_filter.order_by.value in ANALYSIS_SCORE_FIELDS
         ):
@@ -299,7 +306,32 @@ class ConversationReadRepository:
         # The analysis outerjoin (needs_join branch) can emit one row per
         # (conversation, analysis) pair when a conversation has more than one
         # analysis row, so collapse duplicate ConversationModel identities.
-        return result.unique().scalars().all()
+        conversations = result.unique().scalars().all()
+        if conversations and conversation_filter.order_by in _REPLY_SORTS:
+            await self._attach_reply_stats(conversations)
+        return conversations
+
+    async def _attach_reply_stats(self, conversations: List[ConversationModel]) -> None:
+        rows = await self.db.execute(
+            select(
+                AgentResponseLogModel.conversation_id,
+                _REPLY_SORTS[SortField.SLOWEST_REPLY],
+                _REPLY_SORTS[SortField.TOTAL_COST],
+                func.bool_or(AgentResponseLogModel.cost_usd.is_(None)),
+            )
+            .where(
+                AgentResponseLogModel.conversation_id.in_([conversation.id for conversation in conversations]),
+                _LIVE_REPLY,
+            )
+            .group_by(AgentResponseLogModel.conversation_id)
+        )
+        stats = {conversation_id: values for conversation_id, *values in rows}
+        for conversation in conversations:
+            (
+                conversation.slowest_reply_ms,
+                conversation.total_cost_usd,
+                conversation.cost_incomplete,
+            ) = stats.get(conversation.id, (None, None, False))
 
     @staticmethod
     def _sentiment_predicate(conversation_filter: ConversationFilter):

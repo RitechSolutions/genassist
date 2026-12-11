@@ -142,9 +142,8 @@ async def test_topic_filters_match_free_strings(repository_call):
 
 REPLY_FILTERS = [
     pytest.param({"failed_step": True}, "EXISTS (SELECT agent_response_logs.id", id="failed"),
-    pytest.param({"slow_over": 10}, "EXISTS (SELECT agent_response_logs.id", id="slow"),
     pytest.param({"tool": "look_up_order", "tool_failed": True}, "EXISTS (SELECT agent_response_logs.id", id="tool"),
-    pytest.param({"cost_over": 0.05}, "(SELECT sum(agent_response_logs.cost_usd)", id="cost"),
+    pytest.param({"tool_failed": True}, "EXISTS (SELECT agent_response_logs.id", id="any-failed-tool"),
 ]
 
 
@@ -183,3 +182,17 @@ async def test_no_reply_filter_leaves_reply_logs_out(repository_call):
     await repository_call(repo, _filter(tool=""))
 
     assert "agent_response_logs" not in _sql(db.statements[0])
+
+
+@pytest.mark.asyncio
+async def test_reply_sort_stays_out_of_the_count():
+    repo, db = _repo()
+    conversation_filter = _filter(order_by=SortField.SLOWEST_REPLY)
+
+    await _list(repo, conversation_filter)
+    await _count(repo, conversation_filter)
+
+    list_sql, count_sql = _sql(db.statements[0]), _sql(db.statements[1])
+    assert "ORDER BY (SELECT max(agent_response_logs.response_time_ms)" in list_sql
+    assert "NULLS LAST" in list_sql
+    assert "agent_response_logs" not in count_sql

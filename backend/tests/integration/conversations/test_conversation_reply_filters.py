@@ -13,12 +13,16 @@ from sqlalchemy.orm import sessionmaker
 from starlette_context import context, request_cycle_context
 
 from app.core.config.settings import settings
+from app.core.utils.enums.sort_direction_enum import SortDirection
+from app.core.utils.enums.sort_field_enum import SortField
 from app.db.models.agent import AgentModel
 from app.db.models.agent_response_log import AgentResponseLogModel
 from app.db.models.conversation import ConversationModel
 from app.db.models.message_model import TranscriptMessageModel
 from app.db.models.operator import OperatorModel
+from app.db.utils.sql_alchemy_utils import null_unloaded_attributes
 from app.repositories.conversations_read import ConversationReadRepository
+from app.schemas.conversation import ConversationRead
 from app.schemas.filter import ConversationFilter, ToolOptionsFilter
 
 
@@ -124,31 +128,6 @@ async def test_failed_step_matches_failed_status_or_failed_steps(db, operator_id
 
 
 @pytest.mark.asyncio
-async def test_slow_over_is_strictly_longer_than_the_seconds(db, operator_id):
-    customer = uuid4()
-    slow = await _conversation(db, operator_id, customer, {"response_time_ms": 10001})
-    await _conversation(db, operator_id, customer, {"response_time_ms": 10000})
-    await _conversation(db, operator_id, customer, {"response_time_ms": None})
-    await _conversation(db, operator_id, customer, {"response_time_ms": 12000, "is_deleted": 1})
-
-    assert await _matches(db, customer, slow_over=10) == ({slow}, 1)
-
-
-@pytest.mark.asyncio
-async def test_cost_over_sums_the_live_replies(db, operator_id):
-    customer = uuid4()
-    over = await _conversation(db, operator_id, customer, {"cost_usd": 0.03}, {"cost_usd": 0.03})
-    equal = await _conversation(db, operator_id, customer, {"cost_usd": 0.05})
-    with_deleted = await _conversation(
-        db, operator_id, customer, {"cost_usd": 0.03}, {"cost_usd": 0.03, "is_deleted": 1}
-    )
-    await _conversation(db, operator_id, customer, {"cost_usd": None}, {"cost_usd": None})
-
-    assert await _matches(db, customer, cost_over=0.05) == ({over}, 1)
-    assert await _matches(db, customer, cost_over=0) == ({over, equal, with_deleted}, 3)
-
-
-@pytest.mark.asyncio
 async def test_tool_failed_matches_the_same_call(db, operator_id):
     customer = uuid4()
     lookup_failed = await _conversation(
@@ -160,14 +139,12 @@ async def test_tool_failed_matches_the_same_call(db, operator_id):
         customer,
         {"tool_calls": [{"name": "look_up_order", "status": "success"}, {"name": "refund_order", "status": "failed"}]},
     )
-    refund_only = await _conversation(
-        db, operator_id, customer, {"tool_calls": [{"name": "refund_order", "status": "success"}]}
-    )
-    no_tools = await _conversation(db, operator_id, customer, {"tool_calls": None})
+    await _conversation(db, operator_id, customer, {"tool_calls": [{"name": "refund_order", "status": "success"}]})
+    await _conversation(db, operator_id, customer, {"tool_calls": None})
 
     assert await _matches(db, customer, tool="look_up_order") == ({lookup_failed, other_failed}, 2)
     assert await _matches(db, customer, tool="look_up_order", tool_failed=True) == ({lookup_failed}, 1)
-    assert await _matches(db, customer, tool_failed=True) == ({lookup_failed, other_failed, refund_only, no_tools}, 4)
+    assert await _matches(db, customer, tool_failed=True) == ({lookup_failed, other_failed}, 2)
 
 
 @pytest.mark.asyncio
@@ -177,12 +154,106 @@ async def test_two_reply_filters_can_match_different_replies(db, operator_id):
         db,
         operator_id,
         customer,
-        {"status": "failed", "failed_steps": [], "response_time_ms": 2000},
-        {"status": "success", "failed_steps": [], "response_time_ms": 15000},
+        {"status": "failed", "failed_steps": []},
+        {"status": "success", "failed_steps": [], "tool_calls": [{"name": "look_up_order", "status": "success"}]},
     )
-    await _conversation(db, operator_id, customer, {"status": "failed", "failed_steps": [], "response_time_ms": 2000})
+    await _conversation(db, operator_id, customer, {"status": "failed", "failed_steps": []})
 
-    assert await _matches(db, customer, failed_step=True, slow_over=10) == ({both}, 1)
+    assert await _matches(db, customer, failed_step=True, tool="look_up_order") == ({both}, 1)
+
+
+async def _sorted(db, customer_id: UUID, order_by: SortField, direction: SortDirection) -> list:
+    conversation_filter = ConversationFilter(
+        conversation_status=None,
+        conversation_topics=None,
+        conversation_subtopics=None,
+        customer_id=customer_id,
+        order_by=order_by,
+        sort_direction=direction,
+    )
+    with _admin_context():
+        return await ConversationReadRepository(db).fetch_conversations_with_relations(
+            conversation_filter, include_messages=False
+        )
+
+
+async def _sorted_ids(db, customer_id: UUID, order_by: SortField, direction: SortDirection) -> list[UUID]:
+    return [row.id for row in await _sorted(db, customer_id, order_by, direction)]
+
+
+@pytest.mark.asyncio
+async def test_slowest_reply_sort_puts_conversations_without_a_wait_last(db, operator_id):
+    customer = uuid4()
+    slow = await _conversation(db, operator_id, customer, {"response_time_ms": 2000}, {"response_time_ms": 15000})
+    fast = await _conversation(db, operator_id, customer, {"response_time_ms": 3000})
+    no_wait = await _conversation(db, operator_id, customer, {"response_time_ms": None})
+    deleted_only = await _conversation(db, operator_id, customer, {"response_time_ms": 99999, "is_deleted": 1})
+
+    descending = await _sorted_ids(db, customer, SortField.SLOWEST_REPLY, SortDirection.DESC)
+    ascending = await _sorted_ids(db, customer, SortField.SLOWEST_REPLY, SortDirection.ASC)
+
+    assert descending[:2] == [slow, fast]
+    assert ascending[:2] == [fast, slow]
+    assert set(descending[2:]) == set(ascending[2:]) == {no_wait, deleted_only}
+
+
+@pytest.mark.asyncio
+async def test_total_cost_sort_sums_live_replies(db, operator_id):
+    customer = uuid4()
+    big = await _conversation(db, operator_id, customer, {"cost_usd": 0.03}, {"cost_usd": 0.03})
+    small = await _conversation(db, operator_id, customer, {"cost_usd": 0.05})
+    with_deleted = await _conversation(
+        db, operator_id, customer, {"cost_usd": 0.03}, {"cost_usd": 0.03, "is_deleted": 1}
+    )
+    unpriced = await _conversation(db, operator_id, customer, {"cost_usd": None}, {"cost_usd": None})
+
+    assert await _sorted_ids(db, customer, SortField.TOTAL_COST, SortDirection.DESC) == [
+        big,
+        small,
+        with_deleted,
+        unpriced,
+    ]
+    assert await _sorted_ids(db, customer, SortField.TOTAL_COST, SortDirection.ASC) == [
+        with_deleted,
+        small,
+        big,
+        unpriced,
+    ]
+
+
+@pytest.mark.asyncio
+async def test_sorted_rows_carry_reply_stats(db, operator_id):
+    customer = uuid4()
+    partial = await _conversation(
+        db,
+        operator_id,
+        customer,
+        {"cost_usd": 0.03, "response_time_ms": 2000},
+        {"cost_usd": None, "response_time_ms": 15000},
+    )
+    full = await _conversation(db, operator_id, customer, {"cost_usd": 0.05, "response_time_ms": 3000})
+    bare = await _conversation(db, operator_id, customer)
+
+    unsorted = await _sorted(db, customer, SortField.CREATED_AT, SortDirection.DESC)
+    assert [getattr(row, "cost_incomplete", None) for row in unsorted] == [None, None, None]
+
+    rows = await _sorted(db, customer, SortField.TOTAL_COST, SortDirection.DESC)
+    null_unloaded_attributes(rows)
+    items = {row.id: ConversationRead.model_validate(row).model_dump(mode="json") for row in rows}
+    # The plain lists null_unloaded_attributes leaves behind break the fixture's rollback
+    db.expunge_all()
+
+    assert items[partial]["slowest_reply_ms"] == 15000
+    assert items[partial]["total_cost_usd"] == pytest.approx(0.03)
+    assert items[partial]["cost_incomplete"] is True
+    assert items[full]["slowest_reply_ms"] == 3000
+    assert items[full]["total_cost_usd"] == pytest.approx(0.05)
+    assert items[full]["cost_incomplete"] is False
+    assert (items[bare]["slowest_reply_ms"], items[bare]["total_cost_usd"], items[bare]["cost_incomplete"]) == (
+        None,
+        None,
+        False,
+    )
 
 
 @pytest.mark.asyncio
@@ -228,7 +299,7 @@ async def test_tool_names_follow_agent_and_dates(db):
         assert await repo.get_tool_names(ToolOptionsFilter(agent_id=uuid4(), **window)) == []
 
 
-REPLY_PARAMS = {"failed_step": "true", "slow_over": 10, "cost_over": 0.05, "tool": "look_up_order", "tool_failed": "true"}
+REPLY_PARAMS = {"failed_step": "true", "tool": "look_up_order", "tool_failed": "true"}
 
 
 def test_list_accepts_reply_filters(authorized_client):
@@ -245,10 +316,12 @@ def test_count_accepts_reply_filters(authorized_client):
     assert isinstance(response.json(), int)
 
 
-def test_slow_over_zero_is_rejected(authorized_client):
-    response = authorized_client.get("/api/conversations", params={"slow_over": 0})
+@pytest.mark.parametrize("order_by", ["slowest_reply", "total_cost"])
+def test_list_accepts_reply_sorts(authorized_client, order_by):
+    response = authorized_client.get("/api/conversations", params={"order_by": order_by, "sort_direction": "asc"})
 
-    assert response.status_code == 422, response.text
+    assert response.status_code == 200, response.text
+    assert isinstance(response.json()["items"], list)
 
 
 def test_tool_options_route_lists_tools(authorized_client):
