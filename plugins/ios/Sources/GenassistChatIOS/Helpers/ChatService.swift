@@ -277,7 +277,10 @@ public class ChatService {
     
 
     private var agentConfig: AgentConfiguration?
-    
+
+    /// Where the agent configuration is saved; it is kept out of UserDefaults, which is not encrypted.
+    private let keychain = KeychainStore()
+
     private var messageHandler: ((Message) -> Void)?
     private var messages: [Message] = []
     private var lastStartConversationTime: Date? // Track last startConversation time
@@ -406,7 +409,7 @@ public class ChatService {
         }
         
         // Load the saved agent configuration (includes the possible queries)
-        if let savedConfig = UserDefaults.standard.data(forKey: agentConfigKey) {
+        if let savedConfig = loadAgentConfigData() {
             do {
             let decodedConfig = try JSONDecoder().decode(AgentConfiguration.self, from: savedConfig)
             
@@ -437,14 +440,37 @@ public class ChatService {
         } catch {
             GenassistLog.debug("Failed to encode messages: \(GenassistLog.redact(error))")
         }
+    }
+
+    /// Returns the saved agent configuration from the Keychain. A copy that an earlier SDK
+    /// version left in UserDefaults is moved to the Keychain and removed from UserDefaults.
+    /// The UserDefaults copy is only removed once the Keychain holds the configuration,
+    /// so a failed Keychain write never loses it; the move is retried on the next launch.
+    private func loadAgentConfigData() -> Data? {
+        let defaults = UserDefaults.standard
+        guard let legacyData = defaults.data(forKey: agentConfigKey) else {
+            return keychain.data(forKey: agentConfigKey)
+        }
+        if let keychainData = keychain.data(forKey: agentConfigKey) {
+            defaults.removeObject(forKey: agentConfigKey)
+            return keychainData
+        }
+        if keychain.set(legacyData, forKey: agentConfigKey) {
+            defaults.removeObject(forKey: agentConfigKey)
+            GenassistLog.debug("Moved saved agent configuration to the Keychain")
+        }
+        return legacyData
+    }
+
+    private func saveAgentConfig() {
         do {
             let agentConfigData = try JSONEncoder().encode(agentConfig)
-            UserDefaults.standard.set(agentConfigData, forKey: agentConfigKey)
+            keychain.set(agentConfigData, forKey: agentConfigKey)
         } catch {
             GenassistLog.debug("Failed to encode agent configuration: \(GenassistLog.redact(error))")
         }
     }
-    
+
     public func resetConversation() {
         messageTask?.cancel()
         messageTask = nil
@@ -457,6 +483,7 @@ public class ChatService {
         UserDefaults.standard.removeObject(forKey: storageKey)
         UserDefaults.standard.removeObject(forKey: messagesKey) 
         UserDefaults.standard.removeObject(forKey: agentConfigKey)
+        keychain.removeValue(forKey: agentConfigKey)
         UserDefaults.standard.removeObject(forKey: lastStartTimeKey)
     }
     
@@ -520,12 +547,7 @@ public class ChatService {
             nil
         }
         self.agentConfig = AgentConfiguration(agentId: response.agentId, conversationId: response.conversationId, agentWelcomeMessage: response.agentWelcomeMessage, agentWelcomeTitle: response.agentWelcomeTitle, agentWelcomeImage: welcomeImage, agentPossibleQueries: response.agentPossibleQueries, agentThinkingPhrases: response.agentThinkingPhrases)
-        do{
-            let agentConfigData = try JSONEncoder().encode(agentConfig)
-            UserDefaults.standard.set(agentConfigData, forKey: agentConfigKey)
-        }catch{
-            GenassistLog.debug("Failed to encode agent configuration: \(GenassistLog.redact(error))")
-        }
+        saveAgentConfig()
 
         
 //        // Create welcome message object
