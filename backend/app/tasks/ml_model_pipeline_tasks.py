@@ -188,10 +188,27 @@ async def _scheduled_run_user(session, config) -> UUID | None:
     return next((u for u in candidates if u in active), None)
 
 
-async def execute_pipeline_run_async(run_id: UUID):
+async def _alert_if_scheduled(scheduled: bool, session, run_id: UUID) -> None:
+    """Tell the team when a scheduled run ends as kept, stopped or failed (GEN-95).
+
+    Never raises: the run's status is already saved, and an alert problem must
+    not turn a finished run into a failed one.
+    """
+    if not scheduled:
+        return
+    try:
+        from app.services.ml_run_alerts import alert_scheduled_run
+
+        await alert_scheduled_run(session, run_id)
+    except Exception:
+        logger.warning("Scheduled run alert for run %s failed", run_id, exc_info=True)
+
+
+async def execute_pipeline_run_async(run_id: UUID, scheduled: bool = False):
     """
     Async function to execute a pipeline run.
-    This is called from the Celery task.
+    This is called from the Celery task. ``scheduled`` is True for a run the
+    scheduler started, so its end can be alerted.
     """
     # Get tenant session factory based on current tenant context
     tenant_id = get_tenant_context()
@@ -229,6 +246,9 @@ async def execute_pipeline_run_async(run_id: UUID):
                 if not should_execute_run("Pipeline run", run_id, run.status):
                     if was_abandoned_by_worker(run.status):
                         await _fail_abandoned_run(run_repository, session, run_id, tenant_id)
+                        # A redelivered task keeps its kwargs, so a scheduled
+                        # run whose worker died is alerted too.
+                        await _alert_if_scheduled(scheduled, session, run_id)
                     return None
 
                 # Update status to running
@@ -322,6 +342,7 @@ async def execute_pipeline_run_async(run_id: UUID):
                     await session.commit()
                     _notify_run_failed(tenant_id, run_id)
                     logger.error(f"Pipeline run {run_id} failed: {error_message}")
+                    await _alert_if_scheduled(scheduled, session, run_id)
                 else:
                     # Update run status to completed
                     await run_repository.update_status(
@@ -334,6 +355,8 @@ async def execute_pipeline_run_async(run_id: UUID):
                     await session.commit()
 
                     logger.info(f"Pipeline run {run_id} completed successfully")
+                    # Kept when the quality gate left the live version live.
+                    await _alert_if_scheduled(scheduled, session, run_id)
 
             except Exception as e:
                 logger.error(
@@ -350,6 +373,7 @@ async def execute_pipeline_run_async(run_id: UUID):
                     )
                     await session.commit()
                     _notify_run_failed(tenant_id, run_id)
+                    await _alert_if_scheduled(scheduled, session, run_id)
                 except AppException as update_error:
                     if update_error.error_key == ErrorKey.NOT_FOUND:
                         logger.debug(
@@ -365,7 +389,7 @@ async def execute_pipeline_run_async(run_id: UUID):
             await session.close()
 
 
-async def execute_pipeline_run_async_with_scope(run_id: UUID):
+async def execute_pipeline_run_async_with_scope(run_id: UUID, scheduled: bool = False):
     """Wrapper to run pipeline execution for all tenants"""
     from app.tasks.base import create_task_wrapper, run_task_for_all_tenants
     
@@ -374,7 +398,7 @@ async def execute_pipeline_run_async_with_scope(run_id: UUID):
         task_run_id = kwargs.get("run_id", run_id)
         if isinstance(task_run_id, str):
             task_run_id = UUID(task_run_id)
-        return await execute_pipeline_run_async(task_run_id)
+        return await execute_pipeline_run_async(task_run_id, scheduled=scheduled)
     
     try:
         logger.info(f"Starting pipeline run execution task for all tenants: {run_id}")
@@ -397,18 +421,19 @@ async def execute_pipeline_run_async_with_scope(run_id: UUID):
 
 
 @shared_task(name="execute_pipeline_run")
-def execute_pipeline_run_task(run_id: str):
+def execute_pipeline_run_task(run_id: str, scheduled: bool = False):
     """
     Celery task to execute a pipeline run asynchronously.
 
     Args:
         run_id: UUID string of the pipeline run to execute
+        scheduled: True when the scheduler started it (GEN-95 alerts)
     """
     logger.info(f"Starting pipeline run execution: {run_id}")
 
     try:
         run_async_in_celery(
-            execute_pipeline_run_async_with_scope(UUID(run_id)),
+            execute_pipeline_run_async_with_scope(UUID(run_id), scheduled=scheduled),
             timeout=2 * 60 * 60,
             task_name=f"execute_pipeline_run_task[{run_id}]",
         )
@@ -524,7 +549,7 @@ async def check_and_execute_scheduled_pipelines_async():
                                 execute_pipeline_run_task,
                             )
 
-                            execute_pipeline_run_task.delay(str(run.id))
+                            execute_pipeline_run_task.delay(str(run.id), scheduled=True)
                             executed_count += 1
                             logger.info(
                                 f"Scheduled pipeline run created: {run.id} for config {config.id}"

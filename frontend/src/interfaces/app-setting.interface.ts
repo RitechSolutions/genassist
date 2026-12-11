@@ -13,6 +13,7 @@ export interface AppSetting {
     | "Jira"
     | "FileManagerSettings"
     | "Security"
+    | "MLRunAlerts"
     | "Other";
   values: Record<string, FieldValue>;
   description?: string;
