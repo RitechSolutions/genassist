@@ -736,8 +736,7 @@ async def import_salesforce_articles_to_kb_async(
                     article_id = f"KB:{str(kb.id)}#article_{article['id']}"
                     content, metadata = _build_content_and_metadata(article)
 
-                    # Delete and re-add to update
-                    await rag_manager.delete_document(kb, article_id)
+                    # Loading replaces the stored version only once the new one is ready
                     warning = await load_document(rag_manager, kb, article_id, content, metadata, metadata["name"])
                     if warning:
                         kb_errors.append(warning)
