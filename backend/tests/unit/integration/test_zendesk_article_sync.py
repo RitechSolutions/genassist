@@ -6,6 +6,7 @@ from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 
+from app.db.transaction_manager import TransactionManager
 from app.schemas.agent_knowledge import KBRead
 from app.services.agent_knowledge import KnowledgeBaseService
 from app.services.datasources import DataSourceService
@@ -40,12 +41,14 @@ class _FakeRagManager:
         self.existing = list(existing_ids or [])
         self.added = []
         self.deleted = []
+        self.contents = {}
 
     async def get_document_ids(self, kb):
         return list(self.existing)
 
     async def add_document(self, kb, doc_id, content, metadata, **_):
         self.added.append(doc_id)
+        self.contents[doc_id] = content
         return {"vector": True}
 
     async def delete_document(self, kb, doc_id):
@@ -53,33 +56,75 @@ class _FakeRagManager:
         return {"vector": True}
 
 
-def _make_kb(kb_id, extra_metadata=None):
+def _make_kb(kb_id, extra_metadata=None, sync_active=True):
     return KBRead(
         id=kb_id,
         name="ZD KB",
         type="zendesk",
-        sync_active=True,
+        sync_active=sync_active,
         sync_source_id=uuid.uuid4(),
+        sync_schedule="0 8 * * 1-5",
         extra_metadata=extra_metadata or {},
     )
 
 
-async def _run_sync(kb, rag, articles):
+_SAME_AS_STARTED = object()
+CONNECTION = {"subdomain": "acme", "email": "a@example.com", "api_token": "t"}
+
+
+def _stored_row(kb, **changes):
+    """The KB row as stored in the database."""
+    row = SimpleNamespace(**kb.model_dump())
+    row.extra_metadata = dict(kb.extra_metadata or {})
+    for name, value in changes.items():
+        setattr(row, name, value)
+    return row
+
+
+def _make_kb_service(kb, current_row=_SAME_AS_STARTED, row_at_start=None):
+    """The KB row read when its turn starts (unlocked) and when its result is written (locked)."""
+    start = row_at_start if row_at_start is not None else _stored_row(kb)
+    row = _stored_row(kb) if current_row is _SAME_AS_STARTED else current_row
+
+    async def _execute(stmt):
+        lookup = MagicMock()
+        lookup.scalars.return_value.first.return_value = row if stmt._for_update_arg is not None else start
+        return lookup
+
+    service = MagicMock()
+    service.get_by_id = AsyncMock(return_value=kb)
+    service.get_all = AsyncMock(return_value=[kb])
+    service.repository.db.execute = AsyncMock(side_effect=_execute)
+    service.repository.update = AsyncMock(side_effect=lambda written: written)
+    service.transactions.commit = AsyncMock()
+    service.transactions.rollback = AsyncMock()
+    return service
+
+
+def _written_row(kb_service):
+    return kb_service.repository.update.await_args.args[0]
+
+
+async def _run_sync(
+    kb,
+    rag,
+    articles,
+    current_row=_SAME_AS_STARTED,
+    row_at_start=None,
+    scheduled=False,
+    connection_data=CONNECTION,
+):
     from app.tasks.zendesk_article_sync_tasks import import_zendesk_articles_to_kb_async
 
-    kb_service = MagicMock()
-    kb_service.get_by_id = AsyncMock(return_value=kb)
-    kb_service.update = AsyncMock(return_value=kb)
+    kb_service = _make_kb_service(kb, current_row, row_at_start)
     ds_service = MagicMock()
     ds_service.get_by_id = AsyncMock(
-        return_value=SimpleNamespace(
-            name="ZD DS",
-            source_type="zendesk",
-            connection_data={"subdomain": "acme", "email": "a@example.com", "api_token": "t"},
-        )
+        return_value=SimpleNamespace(name="ZD DS", source_type="zendesk", connection_data=connection_data)
     )
 
     def _get(dependency):
+        if dependency is TransactionManager:
+            return kb_service.transactions
         if dependency is KnowledgeBaseService:
             return kb_service
         if dependency is DataSourceService:
@@ -94,7 +139,10 @@ async def _run_sync(kb, rag, articles):
         connector.fetch_articles = AsyncMock(return_value=articles)
     with patch(f"{TASK_MODULE}.injector") as fake_injector, patch(f"{TASK_MODULE}.ZendeskConnector", return_value=connector):
         fake_injector.get.side_effect = _get
-        result = await import_zendesk_articles_to_kb_async(kb_id=kb.id, sync_now=True)
+        if scheduled:
+            result = await import_zendesk_articles_to_kb_async()
+        else:
+            result = await import_zendesk_articles_to_kb_async(kb_id=kb.id, sync_now=True)
     return result, kb_service
 
 
@@ -162,7 +210,7 @@ async def test_empty_reply_from_zendesk_keeps_existing_copies():
     result, kb_service = await _run_sync(_make_kb(kb_id), rag, [])
 
     assert rag.deleted == []
-    assert kb_service.update.await_args.args[1].last_sync_status == "success"
+    assert _written_row(kb_service).last_sync_status == "success"
 
 
 @pytest.mark.asyncio
@@ -173,7 +221,7 @@ async def test_failed_fetch_keeps_existing_copies():
     _, kb_service = await _run_sync(_make_kb(kb_id), rag, RuntimeError("Zendesk API error 503"))
 
     assert rag.deleted == []
-    assert kb_service.update.await_args.args[1].last_sync_status == "error"
+    assert _written_row(kb_service).last_sync_status == "error"
 
 
 class _FailingLoadRagManager(_FakeRagManager):
@@ -197,7 +245,7 @@ async def test_failed_load_is_an_error_not_an_added_article():
     result, kb_service = await _run_sync(kb, rag, [PUBLIC, second])
 
     assert result["articles_added"] == 1
-    saved = kb_service.update.await_args.args[1]
+    saved = _written_row(kb_service)
     assert saved.last_sync_status == "success_with_warnings"
     assert saved.last_sync_error.startswith("1 of 2 articles could not be copied")
     assert set(saved.extra_metadata["zendesk_article_updated_at"]) == {str(PUBLIC["id"])}
@@ -211,7 +259,7 @@ async def test_sync_where_every_load_fails_ends_in_error():
     result, kb_service = await _run_sync(kb, rag, [PUBLIC])
 
     assert result["articles_added"] == 0
-    saved = kb_service.update.await_args.args[1]
+    saved = _written_row(kb_service)
     assert saved.last_sync_status == "error"
     assert saved.extra_metadata["zendesk_article_updated_at"] == {}
 
@@ -231,7 +279,7 @@ async def test_partly_loaded_article_is_counted_and_reported_as_a_warning():
     result, kb_service = await _run_sync(kb, _PartlyLoadingRagManager(), [PUBLIC])
 
     assert result["articles_added"] == 1
-    saved = kb_service.update.await_args.args[1]
+    saved = _written_row(kb_service)
     assert saved.last_sync_status == "success_with_warnings"
     assert "was loaded but is missing from: legra" in saved.last_sync_error
     assert "could not be copied" not in saved.last_sync_error
@@ -242,7 +290,7 @@ async def test_partly_loaded_article_is_counted_and_reported_as_a_warning():
 async def test_partly_loaded_article_is_not_copied_again_on_the_next_sync():
     kb_id = uuid.uuid4()
     _, kb_service = await _run_sync(_make_kb(kb_id), _PartlyLoadingRagManager(), [PUBLIC])
-    saved_dates = kb_service.update.await_args.args[1].extra_metadata["zendesk_article_updated_at"]
+    saved_dates = _written_row(kb_service).extra_metadata["zendesk_article_updated_at"]
     kb = _make_kb(kb_id, extra_metadata={"zendesk_article_updated_at": saved_dates})
     rag = _PartlyLoadingRagManager(existing_ids=[_doc(kb_id, PUBLIC)])
 
@@ -262,7 +310,7 @@ async def test_failed_update_keeps_the_old_copy_date_so_it_is_retried():
     result, kb_service = await _run_sync(kb, rag, [PUBLIC])
 
     assert result["articles_updated"] == 0
-    saved = kb_service.update.await_args.args[1]
+    saved = _written_row(kb_service)
     assert saved.last_sync_status == "success_with_warnings"
     assert saved.last_sync_error.startswith("1 of 1 articles could not be copied")
     assert saved.extra_metadata["zendesk_article_updated_at"] == {str(PUBLIC["id"]): "2025-12-01T00:00:00Z"}
@@ -293,7 +341,7 @@ async def test_unreachable_stores_end_in_error_and_nothing_is_counted():
     result, kb_service = await _run_sync(kb, _UnreachableRagManager(), [PUBLIC])
 
     assert result["articles_added"] == 0
-    saved = kb_service.update.await_args.args[1]
+    saved = _written_row(kb_service)
     assert saved.last_sync_status == "error"
     assert "no store reached" in saved.last_sync_error
     assert saved.extra_metadata["zendesk_article_updated_at"] == {}
@@ -310,7 +358,7 @@ async def test_failed_new_article_on_a_filled_knowledge_base_is_a_warning_not_an
 
     assert result["articles_added"] == 0
     assert rag.deleted == []
-    saved = kb_service.update.await_args.args[1]
+    saved = _written_row(kb_service)
     assert saved.last_sync_status == "success_with_warnings"
     assert saved.last_sync_error.startswith("1 of 1 articles could not be copied")
     assert set(saved.extra_metadata["zendesk_article_updated_at"]) == {"7"}
@@ -320,7 +368,7 @@ async def test_failed_new_article_on_a_filled_knowledge_base_is_a_warning_not_an
 async def test_successful_sync_records_its_time_as_the_last_successful_sync():
     result, kb_service = await _run_sync(_make_kb(uuid.uuid4()), _FakeRagManager(), [PUBLIC])
 
-    saved = kb_service.update.await_args.args[1]
+    saved = _written_row(kb_service)
     assert saved.last_sync_status == "success"
     assert saved.last_successful_sync is not None
     assert saved.last_successful_sync == saved.last_synced
@@ -331,7 +379,7 @@ async def test_successful_sync_records_its_time_as_the_last_successful_sync():
 async def test_failed_sync_keeps_the_last_successful_sync():
     result, kb_service = await _run_sync(_make_kb(uuid.uuid4()), _FakeRagManager(), RuntimeError("Zendesk is down"))
 
-    saved = kb_service.update.await_args.args[1]
+    saved = _written_row(kb_service)
     assert saved.last_sync_status == "error"
     assert saved.last_synced is not None  # still moves: it schedules the next run
     assert saved.last_successful_sync is None
@@ -407,7 +455,7 @@ async def test_after_a_chunking_change_the_next_sync_copies_every_article_again(
 
     kb_id = uuid.uuid4()
     _, kb_service = await _run_sync(_stored_kb(kb_id, {}, rag_config=BY_SIZE), _FakeRagManager(), [PUBLIC])
-    after_first_sync = kb_service.update.await_args.args[1].extra_metadata
+    after_first_sync = _written_row(kb_service).extra_metadata
     page = _saved_page(dict(after_first_sync), rag_config=BY_SECTIONS)
     clear_copy_dates_on_content_change(_stored_kb(kb_id, after_first_sync, rag_config=BY_SIZE), page)
     rag = _FakeRagManager(existing_ids=[_doc(kb_id, PUBLIC)])
@@ -447,3 +495,136 @@ async def test_updated_article_is_stored_with_its_title_as_the_document_title():
     await _run_sync(kb, rag, [PUBLIC])
 
     assert rag.metadata[_doc(kb_id, PUBLIC)]["document_title"] == PUBLIC["title"]
+
+
+FORM_RAG_CONFIG = {
+    "vector": {
+        "enabled": True,
+        "vector_db_type": "pgvector",
+        "chunk_strategy": "recursive",
+        "chunk_size": 1000,
+        "chunk_overlap": 200,
+        "chunk_separators": "\\n\\n,\\n, ,",
+        "chunk_keep_separator": True,
+        "embedding_type": "bedrock",
+        "embedding_model_id": "amazon.titan-embed-text-v2:0",
+    },
+    "legra": {"enabled": False},
+}
+MARKDOWN_COPIED = {"content_format": "markdown", "zendesk_article_updated_at": {str(PUBLIC["id"]): PUBLIC["updated_at"]}}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("scheduled", [False, True])
+async def test_copied_knowledge_base_with_unchanged_settings_copies_nothing_again(scheduled):
+    kb_id = uuid.uuid4()
+    kb = _stored_kb(kb_id, dict(MARKDOWN_COPIED), rag_config=FORM_RAG_CONFIG)
+    rag = _FakeRagManager(existing_ids=[_doc(kb_id, PUBLIC)])
+
+    result, kb_service = await _run_sync(kb, rag, [PUBLIC], scheduled=scheduled)
+
+    assert (rag.added, rag.deleted) == ([], [])
+    assert (result["articles_added"], result["articles_updated"]) == (0, 0)
+    written = _written_row(kb_service)
+    assert written.extra_metadata == MARKDOWN_COPIED
+    assert written.rag_config == FORM_RAG_CONFIG
+    assert written.last_sync_status == "success"
+
+
+@pytest.mark.asyncio
+async def test_settings_saved_during_a_sync_are_kept():
+    kb = _make_kb(uuid.uuid4())
+    saved_meanwhile = _stored_row(
+        kb, name="Renamed KB", sync_schedule="0 9 * * 1-5", extra_metadata={"include_restricted_articles": True}
+    )
+
+    _, kb_service = await _run_sync(kb, _FakeRagManager(), [PUBLIC], current_row=saved_meanwhile)
+
+    written = _written_row(kb_service)
+    assert (written.name, written.sync_schedule) == ("Renamed KB", "0 9 * * 1-5")
+    assert written.extra_metadata == {
+        "include_restricted_articles": True,
+        "zendesk_article_updated_at": {str(PUBLIC["id"]): PUBLIC["updated_at"]},
+    }
+    assert written.last_sync_status == "success"
+
+
+@pytest.mark.asyncio
+async def test_scheduled_sync_uses_the_settings_saved_before_the_knowledge_base_turn():
+    kb_id = uuid.uuid4()
+    listed = _make_kb(kb_id, extra_metadata={"content_format": "text"})
+    saved_before_turn = _stored_row(listed, extra_metadata={"content_format": "markdown"})
+    bold = {**_article(8), "body": "<p><strong>Bold</strong></p>"}
+    rag = _FakeRagManager()
+
+    _, kb_service = await _run_sync(
+        listed, rag, [bold], current_row=saved_before_turn, row_at_start=saved_before_turn, scheduled=True
+    )
+
+    assert "**Bold**" in rag.contents[_doc(kb_id, bold)]
+    assert _written_row(kb_service).extra_metadata["zendesk_article_updated_at"] == {"8": bold["updated_at"]}
+
+
+@pytest.mark.asyncio
+async def test_scheduled_sync_skips_a_knowledge_base_with_its_schedule_off():
+    kb = _make_kb(uuid.uuid4(), sync_active=False)
+    rag = _FakeRagManager()
+
+    result, kb_service = await _run_sync(kb, rag, [PUBLIC], scheduled=True)
+
+    assert result["per_kb"][0]["reason"] == "sync_inactive_or_no_source"
+    assert rag.added == []
+    kb_service.repository.update.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_failed_fetch_rolls_back_and_keeps_settings_saved_meanwhile():
+    kb = _make_kb(uuid.uuid4())
+    saved_meanwhile = _stored_row(kb, name="Renamed KB")
+
+    _, kb_service = await _run_sync(
+        kb, _FakeRagManager(), RuntimeError("Zendesk API error 503"), current_row=saved_meanwhile
+    )
+
+    kb_service.transactions.rollback.assert_awaited_once()
+    written = _written_row(kb_service)
+    assert (written.name, written.last_sync_status, written.last_sync_error) == (
+        "Renamed KB",
+        "error",
+        "Zendesk API error 503",
+    )
+
+
+@pytest.mark.asyncio
+async def test_incomplete_connection_is_saved_as_an_error_on_the_current_row():
+    kb = _make_kb(uuid.uuid4())
+    saved_meanwhile = _stored_row(kb, name="Renamed KB")
+
+    result, kb_service = await _run_sync(
+        kb, _FakeRagManager(), [PUBLIC], current_row=saved_meanwhile, connection_data={"email": "a@example.com"}
+    )
+
+    written = _written_row(kb_service)
+    assert written.name == "Renamed KB"
+    assert written.last_sync_status == "error"
+    assert written.last_sync_error.startswith("Incomplete Zendesk connection")
+    assert result["kbs_failed"] == 1
+
+
+@pytest.mark.asyncio
+async def test_knowledge_base_deleted_during_a_sync_is_not_written():
+    _, kb_service = await _run_sync(_make_kb(uuid.uuid4()), _FakeRagManager(), [PUBLIC], current_row=None)
+
+    kb_service.repository.update.assert_not_awaited()
+    kb_service.transactions.commit.assert_awaited()
+
+
+@pytest.mark.asyncio
+async def test_result_is_written_onto_a_fresh_locked_row():
+    from sqlalchemy.dialects import postgresql
+
+    _, kb_service = await _run_sync(_make_kb(uuid.uuid4()), _FakeRagManager(), [PUBLIC])
+
+    lookup = kb_service.repository.db.execute.await_args.args[0]
+    assert "FOR NO KEY UPDATE" in str(lookup.compile(dialect=postgresql.dialect()))
+    assert lookup.get_execution_options()["populate_existing"] is True
