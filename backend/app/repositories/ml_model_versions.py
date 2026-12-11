@@ -2,7 +2,7 @@ from typing import List, Optional
 from uuid import UUID
 
 from injector import inject
-from sqlalchemy import func
+from sqlalchemy import func, update
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.future import select
 
@@ -106,3 +106,32 @@ class MLModelVersionsRepository(DbRepository[MLModelVersion]):
             )
         )
         return result.first() is not None
+
+    async def get_for_run(self, model_id: UUID, pipeline_run_id: UUID) -> Optional[MLModelVersion]:
+        """The newest version a pipeline run registered for this model, if any."""
+        result = await self.db.execute(
+            select(MLModelVersion)
+            .where(
+                MLModelVersion.model_id == model_id,
+                MLModelVersion.pipeline_run_id == pipeline_run_id,
+                MLModelVersion.is_deleted == 0,
+            )
+            .order_by(MLModelVersion.version_number.desc())
+            .limit(1)
+        )
+        return result.scalars().first()
+
+    async def retire_run_candidates(self, pipeline_run_id: UUID) -> int:
+        """Retire a run's candidates, leaving any version that is Active."""
+        active_ids = select(MLModel.active_version_id).where(MLModel.active_version_id.is_not(None))
+        result = await self.db.execute(
+            update(MLModelVersion)
+            .where(
+                MLModelVersion.pipeline_run_id == pipeline_run_id,
+                MLModelVersion.stage == "candidate",
+                MLModelVersion.id.not_in(active_ids),
+            )
+            .values(stage="retired")
+            .execution_options(synchronize_session="fetch")
+        )
+        return result.rowcount or 0

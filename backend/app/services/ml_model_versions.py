@@ -12,6 +12,7 @@ import os
 import shutil
 import uuid
 from dataclasses import dataclass
+from types import SimpleNamespace
 from typing import Any, List, Optional
 from uuid import UUID
 
@@ -206,8 +207,48 @@ class MLModelVersionsService:
         values = versioned_values(model)
         if not values["pkl_file"] and not values["pkl_file_id"]:
             return None
-        active = await self._active(model)
+        version, copied = await self._new_version(model, values, origin)
+        if copied:
+            model.pkl_file = copied
+        await self._make_active(model, version)
+        return version
 
+    async def record_candidate(self, model_id: UUID, changes: dict, origin: VersionOrigin) -> MLModelVersion:
+        """Keep a training result as a new candidate version of the model.
+
+        ``changes`` are the versioned columns the result differs in from the model
+        row (the rest are taken from the row). Neither the row nor its Active
+        version changes, so Inference keeps serving the Active version until the
+        candidate is activated. Call in the caller's transaction.
+
+        Only Promote on its pipeline run activates a candidate, so ``origin`` must
+        name a run of this model; otherwise nothing is stored.
+        """
+        run_id = origin.pipeline_run_id
+        if run_id is None or not await self.repository.is_run_of_model(run_id, model_id):
+            raise AppException(
+                error_key=ErrorKey.ML_PIPELINE_RUN_NOT_PROMOTABLE,
+                status_code=400,
+                error_detail="A candidate version needs a pipeline run of this model, so it can be promoted.",
+            )
+        model = await self.repository.lock_model(model_id)
+        current = {field: getattr(model, field, None) for field in VERSIONED_FIELDS}
+        current.update({field: value for field, value in changes.items() if field in VERSIONED_FIELDS})
+        version, _ = await self._new_version(model, versioned_values(SimpleNamespace(**current)), origin)
+        await self.repository.flush()
+        return version
+
+    async def retire_run_candidates(self, pipeline_run_id: UUID) -> int:
+        """Retire the candidates a pipeline run registered, when the run failed.
+        An Active version is never retired. Returns how many were retired."""
+        return await self.repository.retire_run_candidates(pipeline_run_id)
+
+    async def _new_version(
+        self, model: MLModel, values: dict, origin: VersionOrigin
+    ) -> tuple[MLModelVersion, Optional[str]]:
+        """Add a candidate version with ``values`` (the model row locked), and
+        return it with the local copy made of its file, if one was made."""
+        active = await self._active(model)
         copied = source_pkl_file = None
         file_sha256 = origin.file_sha256
         if _same_file(values, active):
@@ -259,11 +300,7 @@ class MLModelVersionsService:
         except BaseException:
             _remove_quietly(copied)
             raise
-
-        if copied:
-            model.pkl_file = copied
-        await self._make_active(model, version)
-        return version
+        return version, copied
 
     async def activate(self, model_id: UUID, version_id: UUID) -> MLModelVersion:
         """Make one of the model's versions Active: the row takes its file and inputs."""
