@@ -147,10 +147,15 @@ async def fetch_training_data(
     if any(ml_utils._csv_path_inside(candidate, directories) for candidate in candidates):
         return  # resolve_csv_file_path can read it here
     # Only node outputs: CSVs under DATA_VOLUME/train (their column types come with them)
+    from app.services.ml_pipeline_run_files import is_reserved_train_path
+
     missing = [
         candidate
         for candidate in candidates
-        if str(candidate).lower().endswith(".csv") and _train_relative_path(candidate) is not None
+        if str(candidate).lower().endswith(".csv")
+        and _train_relative_path(candidate) is not None
+        # Never written into another pipeline run's folder (GEN-88).
+        and not is_reserved_train_path(candidate)
     ]
     if not missing:
         return

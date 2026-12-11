@@ -3,11 +3,9 @@ Celery tasks for ML model pipeline execution.
 """
 
 import logging
-import os
 from contextlib import ExitStack
 from uuid import UUID
 from typing import Dict, Any
-from pathlib import Path
 
 from celery import shared_task
 from app.auth.utils import run_as_user
@@ -19,13 +17,19 @@ from app.repositories.ml_model_pipeline import (
     MLModelPipelineArtifactRepository,
 )
 from app.core.utils.uuid_utils import coerce_uuid
-from app.db.models.ml_model_pipeline import PipelineRunStatus, ArtifactType
+from app.db.models.ml_model_pipeline import PipelineRunStatus
 from app.modules.workflow import training_jobs
 from app.modules.workflow.usage_context import WorkflowUsageContext
 from app.repositories.workflow import WorkflowRepository
 from app.repositories.ml_models import MLModelsRepository
-from app.core.project_path import DATA_VOLUME
-from app.schemas.ml_model_pipeline import MLModelPipelineArtifactCreate
+from app.services.ml_pipeline_run_files import (  # noqa: F401  (re-exported for callers)
+    allow_run_thread,
+    detect_artifact_type,
+    record_run_files,
+    reset_run_thread,
+    run_thread_id,
+    scan_for_artifacts,
+)
 from app.tasks.base import (
     ABANDONED_RUN_ERROR,
     run_async_in_celery,
@@ -86,58 +90,6 @@ def _summarize_run_failure(execution_output: Dict[str, Any]) -> str:
         f"{node.get('name', node.get('node_id', 'unknown node'))}: {node.get('error', 'unknown error')}"
         for node in failed_nodes
     )
-
-
-def detect_artifact_type(file_path: str) -> ArtifactType:
-    """Detect artifact type based on file extension."""
-    ext = Path(file_path).suffix.lower()
-
-    if ext in [".pkl", ".joblib", ".h5", ".onnx"]:
-        return ArtifactType.MODEL_FILE
-    elif ext in [".json", ".csv"]:
-        return ArtifactType.METRICS
-    elif ext in [".log", ".txt"]:
-        return ArtifactType.LOGS
-    elif ext in [".csv", ".parquet", ".json"]:
-        return ArtifactType.DATA
-    else:
-        return ArtifactType.OTHER
-
-
-def scan_for_artifacts(output_dir: str, run_id: UUID) -> list[Dict[str, Any]]:
-    """
-    Scan a directory for artifacts and return artifact metadata.
-
-    Returns list of dicts with keys: artifact_path, artifact_name, artifact_type, file_size
-    """
-    artifacts = []
-
-    if not os.path.exists(output_dir):
-        logger.warning(f"Output directory does not exist: {output_dir}")
-        return artifacts
-
-    for root, dirs, files in os.walk(output_dir):
-        for file in files:
-            file_path = os.path.join(root, file)
-            try:
-                file_size = os.path.getsize(file_path)
-                artifact_type = detect_artifact_type(file_path)
-
-                # Create a relative name for display
-                artifact_name = os.path.relpath(file_path, output_dir)
-
-                artifacts.append(
-                    {
-                        "artifact_path": file_path,
-                        "artifact_name": artifact_name,
-                        "artifact_type": artifact_type,
-                        "file_size": file_size,
-                    }
-                )
-            except Exception as e:
-                logger.error(f"Error processing artifact {file_path}: {str(e)}")
-
-    return artifacts
 
 
 def _notify_run_failed(tenant_id: str, run_id: UUID) -> None:
@@ -272,34 +224,34 @@ async def execute_pipeline_run_async(run_id: UUID):
                 }
 
                 # Execute workflow
-                thread_id = f"pipeline_run_{run_id}"
-                state = await workflow_engine.execute_from_node(
-                    input_data=input_data,
-                    thread_id=thread_id,
-                    usage_context=WorkflowUsageContext(
-                        source="ml", workflow_id=coerce_uuid(workflow_engine.workflow_id)
-                    ),
-                )
+                thread_id = run_thread_id(run_id)
+                # The run's nested executions (Tool Builder, Workflow
+                # Executor) may use its thread id too.
+                run_thread_token = allow_run_thread(run_id)
+                try:
+                    state = await workflow_engine.execute_from_node(
+                        input_data=input_data,
+                        thread_id=thread_id,
+                        pipeline_run_id=run_id,
+                        usage_context=WorkflowUsageContext(
+                            source="ml", workflow_id=coerce_uuid(workflow_engine.workflow_id)
+                        ),
+                    )
+                finally:
+                    reset_run_thread(run_thread_token)
 
                 # Extract execution results
                 execution_output = state.format_state_as_response()
 
-                # Determine output directory (typically in datavolume/train/{run_id}/)
-                output_dir = str(DATA_VOLUME / "train" / str(run_id))
-
-                # Scan for artifacts
-                artifacts = scan_for_artifacts(output_dir, run_id)
-
-                # Create artifact records
-                for artifact_data in artifacts:
-                    artifact_create = MLModelPipelineArtifactCreate(
-                        pipeline_run_id=run_id,
-                        artifact_type=artifact_data["artifact_type"],
-                        artifact_path=artifact_data["artifact_path"],
-                        artifact_name=artifact_data["artifact_name"],
-                        file_size=artifact_data["file_size"],
-                    )
-                    await artifact_repository.create(artifact_create)
+                # The files the run saved, from the folders its nodes write to
+                # under its thread id (GEN-88): the model and the data files.
+                try:
+                    # In a savepoint, so a database error here (a lock wait, a
+                    # timeout) is undone alone and the run's status still saves.
+                    async with session.begin_nested():
+                        await record_run_files(run_id, artifact_repository)
+                except Exception as files_error:  # the run's result doesn't depend on its file list
+                    logger.warning(f"Could not record the files of run {run_id}: {files_error}", exc_info=True)
 
                 # A workflow can fail node-by-node without raising - the engine
                 # catches per-node errors and reports them in the returned state

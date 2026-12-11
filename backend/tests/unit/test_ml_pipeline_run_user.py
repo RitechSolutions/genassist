@@ -77,7 +77,7 @@ def _patch_run_dependencies(module, run, engine):
         patch.object(module, "MLModelPipelineArtifactRepository", return_value=MagicMock()),
         patch.object(module, "WorkflowRepository", return_value=workflow_repository),
         patch.object(module, "MLModelsRepository", return_value=model_repository),
-        patch.object(module, "scan_for_artifacts", return_value=[]),
+        patch.object(module, "record_run_files", AsyncMock(return_value=[])),
         patch.object(module, "_training_succeeded", return_value=True),
         patch.object(module, "_notify_run_failed"),
         patch("app.modules.workflow.engine.workflow_engine.WorkflowEngine", return_value=engine),
