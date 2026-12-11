@@ -25,6 +25,16 @@ class FileTooLargeToReadError(DocumentNotLoadedError):
         super().__init__(message)
 
 
+FILE_LINK_NOT_ALLOWED = "the file link points to an address that is not allowed"
+
+
+class FileLinkNotAllowedError(DocumentNotLoadedError):
+    """The file link points to an internal or otherwise blocked address, so the file was not downloaded."""
+
+    def __init__(self, message: str = FILE_LINK_NOT_ALLOWED):
+        super().__init__(message)
+
+
 class KnowledgeBaseUnavailableError(Exception):
     """The stores of the knowledge base could not be reached."""
 
