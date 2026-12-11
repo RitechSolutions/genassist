@@ -20,11 +20,20 @@ import {
   MLTaskType,
   RegressionMetrics,
 } from "@/views/TestSuites/helpers/mlModelEvaluation";
+import {
+  BaselineComparison,
+  BaselineGradeLabel,
+  BaselineMetrics,
+  compareToBaseline,
+} from "@/views/TestSuites/helpers/baselineGrade";
+import { useFeatureFlagVisible } from "@/components/featureFlag";
+import { FeatureFlags } from "@/config/featureFlags";
 
 interface EvaluationResult {
   model: MLModel;
   taskType: MLTaskType | null;
   metrics: RegressionMetrics & ClassificationMetrics;
+  baseline?: BaselineMetrics;
 }
 
 function formatMetric(value: number | undefined): string {
@@ -69,6 +78,40 @@ function QualityBadge({ label }: { label: QualityLabel }) {
   return <Badge className={styles[label]}>{label}</Badge>;
 }
 
+function BaselineGradeBadge({
+  comparison,
+  hasBaseline = false,
+}: {
+  comparison: BaselineComparison | null | undefined;
+  hasBaseline?: boolean;
+}) {
+  if (!comparison && hasBaseline) {
+    return (
+      <Badge variant="secondary" title="The model and its baseline have no score to compare (e.g. no RMSE or accuracy on one of them, or a baseline RMSE of 0).">
+        Not comparable
+      </Badge>
+    );
+  }
+  if (!comparison) {
+    return (
+      <Badge variant="secondary" title="Trained before baselines were scored. Retrain to compare.">
+        No baseline yet
+      </Badge>
+    );
+  }
+  const styles: Record<BaselineGradeLabel, string> = {
+    "Much better than baseline": "border-transparent bg-green-600 text-white hover:bg-green-600/80",
+    "Better than baseline": "border-transparent bg-blue-600 text-white hover:bg-blue-600/80",
+    "About the same as baseline": "border-transparent bg-amber-500 text-white hover:bg-amber-500/80",
+    "Worse than baseline": "border-transparent bg-destructive text-destructive-foreground hover:bg-destructive/80",
+  };
+  return (
+    <Badge className={styles[comparison.grade]} title={`${comparison.text} (${comparison.baselineLabel})`}>
+      {comparison.grade}
+    </Badge>
+  );
+}
+
 interface RankedModel {
   model: MLModel;
   taskType: MLTaskType;
@@ -76,9 +119,22 @@ interface RankedModel {
   quality: QualityLabel;
   score: number;
   rankInGroup: number;
+  comparison: BaselineComparison | null;
+  hasBaseline: boolean;
+}
+
+/** The grade a model shows: against its baseline with the ML redesign on, else the fixed bands. */
+function ModelGrade({ byBaseline, entry }: { byBaseline: boolean; entry: RankedModel }) {
+  return byBaseline ? (
+    <BaselineGradeBadge comparison={entry.comparison} hasBaseline={entry.hasBaseline} />
+  ) : (
+    <QualityBadge label={entry.quality} />
+  );
 }
 
 const MLModelEvaluationsPage: React.FC = () => {
+  // GEN-81: grade against a baseline instead of fixed R² bands.
+  const gradeByBaseline = useFeatureFlagVisible(FeatureFlags.WORKFLOW.ML_REDESIGN);
   const [models, setModels] = useState<MLModel[]>([]);
   const [isLoading, setIsLoading] = useState(true);
   const [hasError, setHasError] = useState(false);
@@ -124,11 +180,20 @@ const MLModelEvaluationsPage: React.FC = () => {
       try {
         const perModel = await Promise.all(
           models.map(async (model) => {
-            const { taskType, metrics } = await getModelEvaluationMetrics(model);
+            const { taskType, metrics, baseline } = await getModelEvaluationMetrics(model);
             if (!taskType) return null;
             const rating = getQualityRating(taskType, metrics);
             if (!rating) return null;
-            return { model, taskType, metrics, quality: rating.label, score: rating.score };
+            const comparison = compareToBaseline(taskType, metrics, baseline);
+            return {
+              model,
+              taskType,
+              metrics,
+              quality: rating.label,
+              score: rating.score,
+              comparison,
+              hasBaseline: !!baseline,
+            };
           })
         );
         if (cancelled) return;
@@ -137,6 +202,13 @@ const MLModelEvaluationsPage: React.FC = () => {
           .filter((r): r is Omit<RankedModel, "rankInGroup"> => r !== null)
           .sort((a, b) => {
             if (a.taskType !== b.taskType) return a.taskType.localeCompare(b.taskType);
+            if (gradeByBaseline) {
+              // Improvement over each model's own baseline compares across
+              // datasets; models without one come last.
+              const ai = a.comparison?.improvement ?? Number.NEGATIVE_INFINITY;
+              const bi = b.comparison?.improvement ?? Number.NEGATIVE_INFINITY;
+              if (ai !== bi) return bi - ai;
+            }
             return b.score - a.score;
           });
 
@@ -158,7 +230,7 @@ const MLModelEvaluationsPage: React.FC = () => {
     return () => {
       cancelled = true;
     };
-  }, [models]);
+  }, [models, gradeByBaseline]);
 
   const filteredModels = useMemo(() => {
     const query = searchQuery.trim().toLowerCase();
@@ -200,8 +272,8 @@ const MLModelEvaluationsPage: React.FC = () => {
       // The list is loaded with the page; re-read the model so a retrain or
       // promotion since then shows its current metrics.
       const model = (await getMLModel(listed.id)) ?? listed;
-      const { taskType, metrics } = await getModelEvaluationMetrics(model);
-      setResult({ model, taskType, metrics });
+      const { taskType, metrics, baseline } = await getModelEvaluationMetrics(model);
+      setResult({ model, taskType, metrics, baseline });
     } catch (error) {
       setEvaluateError(error instanceof Error ? error.message : "Failed to fetch pipeline runs for this model.");
     } finally {
@@ -258,9 +330,12 @@ const MLModelEvaluationsPage: React.FC = () => {
                         {entry.taskType === "regression"
                           ? `R² = ${formatMetric(entry.metrics.r2_score)}`
                           : `F1 = ${formatMetric(entry.metrics.f1_score ?? entry.metrics.accuracy)}`}
+                        {gradeByBaseline && entry.comparison && (
+                          <div className="text-xs">{entry.comparison.text}</div>
+                        )}
                       </td>
                       <td className="px-6 py-4">
-                        <QualityBadge label={entry.quality} />
+                        <ModelGrade byBaseline={gradeByBaseline} entry={entry} />
                       </td>
                     </tr>
                   );
@@ -381,10 +456,32 @@ const MLModelEvaluationsPage: React.FC = () => {
             {result.model.name}
             <Badge variant="secondary">{getModelTypeLabel(result.model.model_type)}</Badge>
             {(() => {
+              if (gradeByBaseline) {
+                return result.taskType ? (
+                  <BaselineGradeBadge
+                    comparison={compareToBaseline(result.taskType, result.metrics, result.baseline)}
+                    hasBaseline={!!result.baseline}
+                  />
+                ) : null;
+              }
               const rating = getQualityRating(result.taskType, result.metrics);
               return rating ? <QualityBadge label={rating.label} /> : null;
             })()}
           </div>
+
+          {gradeByBaseline && result.baseline && (() => {
+            const comparison = compareToBaseline(result.taskType, result.metrics, result.baseline);
+            const baselineScore =
+              result.taskType === "regression"
+                ? `RMSE ${formatMetric(result.baseline.rmse)}, R² ${formatMetric(result.baseline.r2_score)}`
+                : `Accuracy ${formatMetric(result.baseline.accuracy)}, F1 ${formatMetric(result.baseline.f1_score)}`;
+            return (
+              <div className="px-6 py-3 border-b text-sm text-muted-foreground" data-testid="baseline-comparison">
+                Baseline ({result.baseline.label ?? "naive forecast"}, same validation rows): {baselineScore}.
+                {comparison && <span className="font-medium text-foreground"> {comparison.text}.</span>}
+              </div>
+            );
+          })()}
 
           {result.taskType === "regression" && (
             <div className="grid grid-cols-2 sm:grid-cols-4 divide-x divide-border">
@@ -428,6 +525,7 @@ const MLModelEvaluationsPage: React.FC = () => {
         onOpenChange={setIsCompareOpen}
         models={models.filter((m) => selectedIds.includes(m.id))}
         rankings={rankings}
+        gradeByBaseline={gradeByBaseline}
       />
     </PageLayout>
   );
@@ -438,11 +536,13 @@ function CompareModelsDialog({
   onOpenChange,
   models,
   rankings,
+  gradeByBaseline,
 }: {
   isOpen: boolean;
   onOpenChange: (open: boolean) => void;
   models: MLModel[];
   rankings: RankedModel[];
+  gradeByBaseline: boolean;
 }) {
   const rows: Array<{ label: string; get: (m: RegressionMetrics & ClassificationMetrics) => string }> = [
     { label: "RMSE", get: (m) => formatMetric(m.rmse) },
@@ -472,7 +572,11 @@ function CompareModelsDialog({
                       <span className="text-foreground">{model.name}</span>
                       {(() => {
                         const entry = rankings.find((r) => r.model.id === model.id);
-                        return entry ? <QualityBadge label={entry.quality} /> : <Badge variant="secondary">No data</Badge>;
+                        return entry ? (
+                          <ModelGrade byBaseline={gradeByBaseline} entry={entry} />
+                        ) : (
+                          <Badge variant="secondary">No data</Badge>
+                        );
                       })()}
                     </div>
                   </th>

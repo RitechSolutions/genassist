@@ -48,6 +48,9 @@ export const FeatureFlags = {
       PROMPT_EDITOR: 'workflow.promptEditor',
       // Webhook Trigger node: hidden from the palette until an admin enables it.
       WEBHOOK_TRIGGER: 'workflow.webhookTrigger',
+      // ML redesign (GEN-81): Train Model in five sections, its Type/Model/
+      // Target card, and the other new ML screens. Off until an admin enables it.
+      ML_REDESIGN: 'workflow.mlRedesign',
     },
 
     // Specific UI components within features
