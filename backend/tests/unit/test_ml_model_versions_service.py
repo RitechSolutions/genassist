@@ -418,6 +418,26 @@ class TestPipelineRuns:
         assert promoted.recipe == recipe  # the run's recipe, from the version it trained
 
     @pytest.mark.asyncio
+    async def test_an_edit_that_keeps_the_file_keeps_its_recipe(self, sessions):
+        recipe = {"schema_version": 1, "random_seed": {"split": 42}}
+        async with sessions() as session:
+            service, _ = _services(session)
+            model = await service.create(_create())
+            trained_file = str(uuid.uuid4())
+            await service.update(
+                model.id,
+                MLModelUpdate(pkl_file_id=trained_file),
+                version_origin=VersionOrigin(source="training", file_sha256=SHA, recipe=recipe),
+            )
+            await service.update(model.id, MLModelUpdate(inference_params={"feature_defaults": {"a": 2}}))
+            await service.update(model.id, MLModelUpdate(pkl_file_id=str(uuid.uuid4())))
+            await session.commit()
+            _, trained, edited, uploaded = await _versions(session, model.id)
+        assert (edited.source, edited.pkl_file_id) == ("edit", trained_file)
+        assert edited.recipe == recipe  # same file, so the same training
+        assert uploaded.recipe is None  # a new file says nothing of how it was trained
+
+    @pytest.mark.asyncio
     async def test_a_promoted_run_with_no_recorded_version_keeps_its_own_recipe(self, sessions):
         recipe = {"schema_version": 1, "random_seed": {"split": 42}}
         async with sessions() as session:

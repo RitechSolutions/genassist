@@ -193,6 +193,23 @@ async def test_tuning_keeps_the_given_parameters_apart_from_the_found_ones(tmp_p
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "model_type, parameters",
+    [("linear_regression", {}), ("decision_tree", {"max_depth": 3, "min_samples_split": 2, "min_samples_leaf": 1, "max_features": None})],
+)
+async def test_a_search_with_nothing_to_tune_is_recorded_as_none(tmp_path, model_type, parameters):
+    # Nothing left to tune: a plain fit, so no search method and no tuning seed.
+    recipe = (
+        await _train(
+            tmp_path, _daily(), modelType=model_type, modelParameters=parameters,
+            hyperparameterOptimization="grid_search", optimizationConfig={"cvFolds": 3, "gridPoints": 3},
+        )
+    )["recipe"]
+    assert recipe["tuning"] == {"method": "none", "settings": {}, "best_parameters": None}
+    assert "tuning" not in recipe["random_seed"]
+
+
+@pytest.mark.asyncio
 async def test_no_action_columns_that_were_filled_count_as_automatic_fills(tmp_path):
     df = _daily()
     df.loc[[1, 2], "x"] = np.nan

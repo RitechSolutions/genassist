@@ -246,6 +246,10 @@ class MLModelVersionsService:
                     recipe = trained.recipe
             else:
                 workflow_version = await self.repository.workflow_version_label(trained_by_workflow_id)
+            if recipe is None and _same_file(values, active):
+                # Same file as the Active version (e.g. an inference settings
+                # edit): it was trained the same way, as its checksum is kept.
+                recipe = active.recipe
 
             version = MLModelVersion(
                 model_id=model.id,

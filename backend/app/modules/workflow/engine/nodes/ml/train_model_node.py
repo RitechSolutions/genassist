@@ -1191,9 +1191,11 @@ class TrainModelNode(BaseNode):
                     task_type="classification" if is_classification else "regression",
                     parameters_given=parameters_given,
                     model=model,
+                    # A search asked for but skipped (nothing left to tune) is
+                    # recorded as none: the model was a plain fit.
                     tuning={
-                        "method": hyperparameter_optimization,
-                        "settings": optimization_config if hyperparameter_optimization != "none" else {},
+                        "method": hyperparameter_optimization if search_metadata is not None else "none",
+                        "settings": optimization_config if search_metadata is not None else {},
                         "best_parameters": (search_metadata or {}).get("best_params"),
                     },
                     random_seed=_SPLIT_RANDOM_SEED if random_split else None,
