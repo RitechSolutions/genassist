@@ -11,19 +11,23 @@ import contextvars
 import functools
 import logging
 import os
+import socket
 import tempfile
 import urllib.parse
-import urllib.request
 from concurrent.futures import ThreadPoolExecutor
 from typing import Any, Dict, List, Optional
 
+import httpcore
+import httpx
+
 from app.core.config.settings import file_storage_settings
+from app.core.utils.web_scraping_utils import _is_blocked_ip
 from app.db.models import StorageProvider
 from app.modules.data.utils import FileTextExtractor
 from app.modules.data.utils.file_extractor import reads_extension
 from app.schemas.agent_knowledge import KBBase, KBRead
 
-from .load_result import FileTooLargeToReadError, has_text
+from .load_result import FileLinkNotAllowedError, FileTooLargeToReadError, has_text
 from .providers import KnowledgeSearchError, SearchResult
 from .providers.models import StoredDocument
 from .service import AgentRAGService, search_failure_reason
@@ -33,6 +37,8 @@ logger = logging.getLogger(__name__)
 
 # Knowledge base files are read off the request loop, two at a time, so saves cannot stack up large reads
 _FILE_READERS = ThreadPoolExecutor(max_workers=2, thread_name_prefix="kb-file-reader")
+_FILE_LINK_TIMEOUT = 30.0  # seconds
+_FILE_LINK_MAX_REDIRECTS = 5
 
 ARTICLE_SYNC_KB_TYPES = ("zendesk", "salesforce")
 FILE_SYNC_KB_TYPES = ("s3", "sharepoint", "smb_share_folder", "azure_blob", "google_bucket")
@@ -513,7 +519,7 @@ class AgentRAGServiceManager:
         try:
             suffix = self._reading_suffix(location, is_web_link, name)
             content = await self._file_text(location, is_web_link, extractor, suffix)
-        except FileTooLargeToReadError as e:
+        except (FileTooLargeToReadError, FileLinkNotAllowedError) as e:
             logger.warning(f"File {_without_query(location)} not read: {e}")
             return _not_indexed(document_id, str(e), name)
         except Exception as e:
@@ -622,7 +628,7 @@ class AgentRAGServiceManager:
                 suffix=suffix,
             ) as tmp:
                 tmp_path = tmp.name
-            await asyncio.to_thread(urllib.request.urlretrieve, url, tmp_path)
+            await _download_checked_link(url, tmp_path)
 
             return await _read_off_loop(extractor, tmp_path)
         finally:
@@ -631,6 +637,82 @@ class AgentRAGServiceManager:
                     os.unlink(tmp_path)
                 except OSError:
                     pass
+
+
+class _CheckedAddressBackend(httpcore.AsyncNetworkBackend):
+    """Connects only to an address that passed the check: the name is resolved once, here, and that address is used.
+
+    Checking a name and then letting the client resolve it again would let a host answer a public
+    address to the check and an internal one to the connect. TLS still checks the certificate
+    against the host name, since httpcore passes the name, not the address, to the TLS handshake.
+    """
+
+    def __init__(self) -> None:
+        self._backend = httpcore.AnyIOBackend()
+
+    async def connect_tcp(self, host, port, timeout=None, local_address=None, socket_options=None):
+        last_error: Optional[Exception] = None
+        for address in await _checked_addresses(host, port):
+            try:
+                return await self._backend.connect_tcp(
+                    address, port, timeout=timeout, local_address=local_address, socket_options=socket_options
+                )
+            except httpcore.ConnectError as e:
+                last_error = e
+        raise last_error or httpcore.ConnectError(f"Could not connect to {host!r}")
+
+    async def connect_unix_socket(self, path, timeout=None, socket_options=None):
+        raise FileLinkNotAllowedError()
+
+    async def sleep(self, seconds: float) -> None:
+        await self._backend.sleep(seconds)
+
+
+async def _checked_addresses(host: str, port: int) -> List[str]:
+    """The addresses a host resolves to; refused when any of them is internal or otherwise blocked."""
+    loop = asyncio.get_running_loop()
+    try:
+        results = await loop.run_in_executor(None, socket.getaddrinfo, host, port, 0, socket.SOCK_STREAM)
+    except socket.gaierror as e:
+        raise httpcore.ConnectError(f"DNS resolution failed for {host!r}: {e}") from e
+    addresses = list(dict.fromkeys(sockaddr[0] for *_, sockaddr in results))
+    blocked = [address for address in addresses if _is_blocked_ip(address)]
+    if blocked or not addresses:
+        logger.warning(f"Refused to download a file link from {host!r}: resolves to blocked address {blocked}")
+        raise FileLinkNotAllowedError()
+    return addresses
+
+
+def _checked_address_transport() -> httpx.AsyncHTTPTransport:
+    """An httpx transport that connects only to checked addresses and ignores proxy settings from the environment."""
+    transport = httpx.AsyncHTTPTransport(trust_env=False)
+    # httpx (pinned in requirements-main.txt) takes no network backend, so its connection pool is built with ours
+    transport._pool = httpcore.AsyncConnectionPool(
+        ssl_context=httpx.create_ssl_context(), network_backend=_CheckedAddressBackend()
+    )
+    return transport
+
+
+async def _download_checked_link(url: str, path: str) -> None:
+    """Download a file link to a path; every address it or its redirects connect to is checked first."""
+    current_url = url
+    async with httpx.AsyncClient(
+        transport=_checked_address_transport(), timeout=_FILE_LINK_TIMEOUT, follow_redirects=False, trust_env=False
+    ) as client:
+        for _ in range(_FILE_LINK_MAX_REDIRECTS + 1):
+            if urllib.parse.urlparse(current_url).scheme not in ("http", "https"):
+                logger.warning(f"Refused to download file link {_without_query(current_url)}: not http or https")
+                raise FileLinkNotAllowedError()
+            async with client.stream("GET", current_url) as response:
+                if response.is_redirect:
+                    current_url = urllib.parse.urljoin(current_url, response.headers["location"])
+                    continue
+                response.raise_for_status()
+                with open(path, "wb") as f:
+                    async for chunk in response.aiter_bytes():
+                        await asyncio.to_thread(f.write, chunk)
+                return
+    raise httpx.TooManyRedirects(f"More than {_FILE_LINK_MAX_REDIRECTS} redirects", request=None)
 
 
 async def _read_off_loop(extractor: FileTextExtractor, path: str) -> str:
