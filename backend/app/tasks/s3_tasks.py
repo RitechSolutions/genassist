@@ -11,6 +11,7 @@ from croniter import croniter
 
 from app.core.observability.datadog_observability import datadog_observability
 from app.core.utils.s3_utils import S3Client, S3KeysNotUsableError, s3_data_source_keys
+from app.db.transaction_manager import TransactionManager
 from app.dependencies.injector import injector
 from app.modules.data.load_result import (
     SUCCESSFUL_SYNC_STATUSES,
@@ -19,6 +20,13 @@ from app.modules.data.load_result import (
     load_document,
 )
 from app.modules.data.manager import AgentRAGServiceManager
+from app.modules.data.s3_loaded_files import LOADED_FILES_KEY, document_id
+from app.modules.data.scheduled_sync_files import (
+    S3_LOADED_VERSIONS_KEY,
+    SAVE_EVERY_LOADED_FILES,
+    LoadedVersions,
+    save_loaded_versions,
+)
 from app.modules.data.utils import FileTextExtractor
 from app.schemas.agent_knowledge import KBCreate
 from app.services.agent_knowledge import KnowledgeBaseService
@@ -26,6 +34,39 @@ from app.services.datasources import DataSourceService
 from app.tasks.base import run_async_in_celery
 
 logger = logging.getLogger(__name__)
+
+
+def _list_all_files(s3_client: S3Client, prefix: str) -> list:
+    """Every file under the prefix, across all pages of the S3 listing."""
+    files = []
+    next_token = None
+    while True:
+        page_params = {"prefix": prefix}
+        if next_token:
+            page_params["continuation_token"] = next_token
+        page = s3_client.list_files(**page_params)
+        files.extend(page["files"])
+        next_token = page.get("next_token")
+        if not page.get("is_truncated") or not next_token:
+            return files
+
+
+def _s3_file_version(file_info: dict) -> Optional[str]:
+    """What a listed file looked like; None when S3 gave no modified date."""
+    last_modified = file_info.get("last_modified")
+    if not last_modified:
+        return None
+    try:
+        last_modified = datetime.strptime(last_modified, "%Y-%m-%dT%H:%M:%S%z").isoformat()
+    except ValueError:
+        pass
+    return f"{last_modified}|{file_info.get('size')}|{file_info.get('etag')}"
+
+
+def _versions_loaded_by_sync_now(extra_metadata: Optional[dict]) -> dict:
+    """The versions Sync Now loaded, without the processing mode it adds at the end."""
+    sync_now_versions = (extra_metadata or {}).get(LOADED_FILES_KEY) or {}
+    return {key: version.rsplit("|", 1)[0] for key, version in sync_now_versions.items() if version}
 
 
 @shared_task
@@ -140,12 +181,16 @@ async def import_s3_files_to_kb_async(kb_id: Optional[UUID] = None):
             region_name=region,
         )
 
-        # Get list of files from S3
-        result = s3_client.list_files(
-            prefix=prefix,
-        )
+        try:
+            listed_files = _list_all_files(s3_client, prefix)
+        except Exception as e:
+            error_msg = f"{kb.name}: could not list the files in bucket {bucket}: {e}"
+            logger.error(error_msg)
+            kb_errors.append(error_msg)
+            kbs_failed += 1
+            continue
 
-        if not result["files"]:
+        if not listed_files:
             logger.debug(
                 f"No files found in S3 with prefix: {prefix} in datasource {ds.name}"
             )
@@ -166,29 +211,27 @@ async def import_s3_files_to_kb_async(kb_id: Optional[UUID] = None):
         )
         logger.debug(f"Existing files: {existing_files}")
 
+        loaded_versions = LoadedVersions(
+            kb.extra_metadata,
+            S3_LOADED_VERSIONS_KEY,
+            existing_files,
+            loaded_by_another_sync=_versions_loaded_by_sync_now(kb.extra_metadata),
+        )
+        listed_keys = [file_info["key"] for file_info in listed_files]
+        listed_document_ids = {document_id(kb.id, key) for key in listed_keys}
         s3_new_files = [
             file_info
-            for file_info in result["files"]
-            # if file_info["key"] not in existing_files
-            if not any(
-                existing_file.startswith(f"KB:{str(kb.id)}#{file_info['key']}")
-                for existing_file in existing_files
+            for file_info in listed_files
+            if loaded_versions.needs_loading(
+                file_info["key"], document_id(kb.id, file_info["key"]), _s3_file_version(file_info)
             )
         ]
         logger.debug(
-            f"Found {len(s3_new_files)} new files in S3 to process for knowledge base {kb.id}"
+            f"Found {len(s3_new_files)} new or changed files in S3 to process for knowledge base {kb.id}"
         )
-        logger.debug(f"New files: {s3_new_files}")
+        logger.debug(f"New or changed files: {s3_new_files}")
 
-        s3_deleted_files = [
-            ex_file
-            for ex_file in existing_files
-            # if ex_file not in [f"KB:{str(kb.id)}#{f['key']}" for f in result["files"]]
-            if not any(
-                ex_file.startswith(f"KB:{str(kb.id)}#{f['key']}")
-                for f in result["files"]
-            )
-        ]
+        s3_deleted_files = [ex_file for ex_file in existing_files if ex_file not in listed_document_ids]
         logger.debug(
             f"Found {len(s3_deleted_files)} deleted files in S3 to process for knowledge base {kb.id}"
         )
@@ -215,6 +258,7 @@ async def import_s3_files_to_kb_async(kb_id: Optional[UUID] = None):
             try:
                 current_file += 1
                 logger.debug(f"Processing file {current_file} of {len(s3_new_files)}")
+                loaded_versions.forget(file_info["key"])
 
                 # Download to disk and extract from path to avoid reading large objects into memory.
                 tmp_path: str | None = None
@@ -256,7 +300,14 @@ async def import_s3_files_to_kb_async(kb_id: Optional[UUID] = None):
                 warning = await load_document(rag_manager, kb, doc_id, extracted_text, metadata, file_name)
                 if warning:
                     kb_errors.append(warning)
+                else:
+                    loaded_versions.remember(file_info["key"], _s3_file_version(file_info))
                 files_added += 1
+                if files_added % SAVE_EVERY_LOADED_FILES == 0:
+                    await save_loaded_versions(
+                        kb_service, injector.get(TransactionManager), kb, S3_LOADED_VERSIONS_KEY,
+                        loaded_versions.versions_of(listed_keys),
+                    )
 
             except Exception as e:
                 error_msg = f"Error processing file {file_info['key']}: {str(e)}"
@@ -269,6 +320,7 @@ async def import_s3_files_to_kb_async(kb_id: Optional[UUID] = None):
         kb_update = json.loads(kb.model_dump_json())
         kb_update["last_synced"] = datetime.now()
         kb_update["last_file_date"] = last_file_date
+        kb_update["extra_metadata"] = loaded_versions.metadata_with_versions(kb_update.get("extra_metadata"), listed_keys)
         sync_status, _ = article_sync_outcome(
             sum(1 for file_info in s3_new_files if file_info.get("size", 0) != 0),
             files_added,

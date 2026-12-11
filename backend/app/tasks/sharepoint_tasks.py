@@ -9,6 +9,7 @@ from croniter import CroniterBadCronError, croniter
 
 from app.core.observability.datadog_observability import datadog_observability
 from app.core.utils.encryption_utils import decrypt_key
+from app.db.transaction_manager import TransactionManager
 from app.dependencies.injector import injector
 from app.modules.data.load_result import (
     SUCCESSFUL_SYNC_STATUSES,
@@ -17,6 +18,12 @@ from app.modules.data.load_result import (
     load_document,
 )
 from app.modules.data.manager import AgentRAGServiceManager
+from app.modules.data.scheduled_sync_files import (
+    SAVE_EVERY_LOADED_FILES,
+    SHAREPOINT_LOADED_VERSIONS_KEY,
+    LoadedVersions,
+    save_loaded_versions,
+)
 from app.modules.data.utils import FileTextExtractor
 from app.modules.integration.office365_connector import Office365Connector
 from app.schemas.agent_knowledge import KBCreate
@@ -48,6 +55,18 @@ def _compute_next_run(cron_expr: Optional[str], last_synced: Optional[datetime])
     except Exception as e:
         logger.error(f"Cron invalid -> {expr!r}: {e}")
         return None
+
+
+def _document_id(kb_id, file_path: str) -> str:
+    return f"KB:{kb_id}#{file_path}"
+
+
+def _sharepoint_file_version(file_info: dict) -> Optional[str]:
+    """What a listed file looked like; None when SharePoint gave no modified date."""
+    last_modified = file_info.get("last_modified")
+    if not last_modified:
+        return None
+    return f"{last_modified}|{file_info.get('size')}|{file_info.get('ctag')}"
 
 # ------------------------------ Task entrypoints --------------------------------- #
 
@@ -180,17 +199,17 @@ async def import_sharepoint_files_to_kb_async(kb_id: Optional[UUID] = None):
             existing_files = await rag_manager.get_document_ids(kb)
             errors_before, files_added_before = len(errors), files_added_tot
 
+            listed_files = result.get("files", [])
+            loaded_versions = LoadedVersions(kb.extra_metadata, SHAREPOINT_LOADED_VERSIONS_KEY, existing_files)
+            listed_paths = [f["path"] for f in listed_files]
+            listed_document_ids = {_document_id(kb.id, path) for path in listed_paths}
             new_files = [
                 f
-                for f in result.get("files", [])
-                if not any(existing.startswith(f"KB:{kb.id}#{f['path']}") for existing in existing_files)
+                for f in listed_files
+                if loaded_versions.needs_loading(f["path"], _document_id(kb.id, f["path"]), _sharepoint_file_version(f))
             ]
 
-            deleted_files = [
-                existing
-                for existing in existing_files
-                if not any(existing.startswith(f"KB:{kb.id}#{f['path']}") for f in result.get("files", []))
-            ]
+            deleted_files = [existing for existing in existing_files if existing not in listed_document_ids]
 
             # ---- delete removed files ----
             for filename in deleted_files:
@@ -204,6 +223,7 @@ async def import_sharepoint_files_to_kb_async(kb_id: Optional[UUID] = None):
             # ---- add new files ----
             for file_info in new_files:
                 try:
+                    loaded_versions.forget(file_info["path"])
                     file_content = await sp_client.get_file_content(
                         file_info["download_url"])
                     if len(file_content) == 0:
@@ -218,7 +238,7 @@ async def import_sharepoint_files_to_kb_async(kb_id: Optional[UUID] = None):
                     )
 
                     # add doc to RAG
-                    doc_id = f"KB:{kb.id}#{file_info['path']}"
+                    doc_id = _document_id(kb.id, file_info["path"])
                     metadata = {
                         "name": file_info.get("name", ""),
                         "description": f"Imported from SharePoint: {file_info.get('path', '')}",
@@ -230,7 +250,14 @@ async def import_sharepoint_files_to_kb_async(kb_id: Optional[UUID] = None):
                     warning = await load_document(rag_manager, kb, doc_id, extracted_text, metadata, document_name)
                     if warning:
                         errors.append(warning)
+                    else:
+                        loaded_versions.remember(file_info["path"], _sharepoint_file_version(file_info))
                     files_added_tot += 1
+                    if (files_added_tot - files_added_before) % SAVE_EVERY_LOADED_FILES == 0:
+                        await save_loaded_versions(
+                            kb_service, injector.get(TransactionManager), kb, SHAREPOINT_LOADED_VERSIONS_KEY,
+                            loaded_versions.versions_of(listed_paths),
+                        )
 
                 except Exception as e:
                     logger.error(
@@ -242,6 +269,9 @@ async def import_sharepoint_files_to_kb_async(kb_id: Optional[UUID] = None):
             kb_update = json.loads(kb.model_dump_json())
             kb_update["last_synced"] = datetime.now(timezone.utc)
             kb_update["last_file_date"] = datetime.now(timezone.utc)
+            kb_update["extra_metadata"] = loaded_versions.metadata_with_versions(
+                kb_update.get("extra_metadata"), listed_paths
+            )
             sync_status, _ = article_sync_outcome(
                 len(new_files),
                 files_added_tot - files_added_before,
