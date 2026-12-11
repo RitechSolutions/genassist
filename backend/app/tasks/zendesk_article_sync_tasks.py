@@ -1,4 +1,3 @@
-import json
 import logging
 from datetime import datetime
 from typing import Any, List, Optional
@@ -9,12 +8,12 @@ from croniter import croniter
 
 from app.core.observability.datadog_observability import datadog_observability
 from app.core.utils.html_utils import html2markdown, html2plaintext
+from app.db.transaction_manager import TransactionManager
 from app.dependencies.injector import injector
 from app.modules.data.load_result import article_sync_outcome, load_document, sync_result_fields
 from app.modules.data.manager import AgentRAGServiceManager
 from app.modules.data.providers.models import DOCUMENT_TITLE_KEY
 from app.modules.integration.zendesk import ZendeskConnector
-from app.schemas.agent_knowledge import KBCreate
 from app.services.agent_knowledge import KnowledgeBaseService
 from app.services.datasources import DataSourceService
 from app.tasks.base import run_async_in_celery
@@ -24,9 +23,44 @@ logger = logging.getLogger(__name__)
 ARTICLE_UPDATED_AT_KEY = "zendesk_article_updated_at"
 
 
-def _kb_update_dict(kb: Any) -> dict[str, Any]:
-    """ORM/Pydantic KB row to a dict suitable for KBCreate(**payload)."""
-    return json.loads(kb.model_dump_json())
+async def _save_sync_result(
+    kb_service: KnowledgeBaseService,
+    started_kb: Any,
+    fields: dict[str, Any],
+    copy_dates: Optional[dict] = None,
+) -> dict[str, Any]:
+    """Write only the sync's own fields onto the current KB row and commit, so changes saved during the sync are kept."""
+    from app.tasks.salesforce_article_sync_tasks import _current_kb_row
+
+    row = await _current_kb_row(kb_service, started_kb.id)
+    if row is None:
+        logger.warning(f"Knowledge base {started_kb.id} was deleted during the sync; its result is not saved")
+    else:
+        fields = await _write_sync_fields(kb_service, row, started_kb, fields, copy_dates)
+    await injector.get(TransactionManager).commit()
+    return fields
+
+
+async def _write_sync_fields(
+    kb_service: KnowledgeBaseService,
+    row: Any,
+    started_kb: Any,
+    fields: dict[str, Any],
+    copy_dates: Optional[dict],
+) -> dict[str, Any]:
+    """Keep the copy dates only while the format and RAG settings are the ones the articles were copied with; otherwise clear them, so the next sync copies every article again."""
+    from app.tasks.salesforce_article_sync_tasks import _settings_unchanged, _with_settings_warning
+
+    if copy_dates is not None:
+        settings_changed = not _settings_unchanged(row, started_kb)
+        if settings_changed:
+            copy_dates = {}
+            fields = _with_settings_warning(fields)
+        row.extra_metadata = {**(row.extra_metadata or {}), ARTICLE_UPDATED_AT_KEY: dict(copy_dates)}
+    for name, value in fields.items():
+        setattr(row, name, value)
+    await kb_service.repository.update(row)
+    return fields
 
 
 def _parse_zendesk_category_ids(conn_data: dict[str, Any]) -> Optional[List[int]]:
@@ -194,7 +228,15 @@ async def import_zendesk_articles_to_kb_async(
     articles_updated_tot = 0
     last_file_date = None
 
-    for kb in kbList:
+    from app.tasks.salesforce_article_sync_tasks import _kb_as_it_is_now
+
+    for listed_kb in kbList:
+        kb = await _kb_as_it_is_now(kb_service, listed_kb.id)
+        if kb is None:
+            per_kb.append(
+                {"kb_id": str(listed_kb.id), "name": listed_kb.name, "status": "skipped", "reason": "not_found"}
+            )
+            continue
         logger.debug(f"Processing knowledge base {kb.name}")
 
         if not sync_now and (kb.sync_active == 0 or not kb.sync_source_id):
@@ -229,9 +271,9 @@ async def import_zendesk_articles_to_kb_async(
                 f"Knowledge base {kb.id} has a sync source that is not Zendesk ({ds.source_type})"
             )
             if sync_now or kb_id is not None:
-                ku = _kb_update_dict(kb)
-                ku.update(sync_result_fields("error", f"Sync source is not Zendesk (type={ds.source_type})"))
-                await kb_service.update(kb.id, KBCreate(**ku))
+                await _save_sync_result(
+                    kb_service, kb, sync_result_fields("error", f"Sync source is not Zendesk (type={ds.source_type})")
+                )
                 kbs_failed += 1
             per_kb.append(
                 {
@@ -289,9 +331,9 @@ async def import_zendesk_articles_to_kb_async(
                 f"Knowledge base {kb.id} has no connection data for sync source {ds.name}"
             )
             if sync_now or kb_id is not None:
-                ku = _kb_update_dict(kb)
-                ku.update(sync_result_fields("error", "Zendesk datasource has no connection data"))
-                await kb_service.update(kb.id, KBCreate(**ku))
+                await _save_sync_result(
+                    kb_service, kb, sync_result_fields("error", "Zendesk datasource has no connection data")
+                )
                 kbs_failed += 1
             per_kb.append(
                 {
@@ -332,9 +374,7 @@ async def import_zendesk_articles_to_kb_async(
 
         if not creds_ok:
             logger.error(f"Knowledge base {kb.id}: {err}")
-            ku = _kb_update_dict(kb)
-            ku.update(sync_result_fields("error", err))
-            await kb_service.update(kb.id, KBCreate(**ku))
+            await _save_sync_result(kb_service, kb, sync_result_fields("error", err))
             kbs_failed += 1
             per_kb.append(
                 {
@@ -376,9 +416,7 @@ async def import_zendesk_articles_to_kb_async(
                     f"No articles found in Zendesk for datasource {ds.name}"
                 )
                 processed_ds += 1
-                ku = _kb_update_dict(kb)
-                ku.update(sync_result_fields("success"))
-                await kb_service.update(kb.id, KBCreate(**ku))
+                await _save_sync_result(kb_service, kb, sync_result_fields("success"))
                 per_kb.append(
                     {
                         "kb_id": str(kb.id),
@@ -583,21 +621,19 @@ async def import_zendesk_articles_to_kb_async(
 
             # Update last synced time and persist article updated_at map (skip unchanged next run)
             logger.debug(f"Updating knowledge base {kb.id} last synced time...")
-            kb_update = _kb_update_dict(kb)
             sync_status, sync_message = article_sync_outcome(
                 len(new_articles) + len(updated_articles),
                 articles_added + articles_updated,
                 kb_errors,
                 had_articles=bool(existing_articles),
             )
-            kb_update.update(sync_result_fields(sync_status, sync_message))
+            final_fields = sync_result_fields(sync_status, sync_message)
             if last_file_date:
-                kb_update["last_file_date"] = last_file_date
-            extra = dict(kb_update.get("extra_metadata") or {})
-            extra[article_updated_at_key] = article_updated_at_map
-            kb_update["extra_metadata"] = extra
-            await kb_service.update(kb.id, KBCreate(**kb_update))
-            if sync_status == "error":
+                final_fields["last_file_date"] = last_file_date
+            saved_fields = await _save_sync_result(
+                kb_service, kb, final_fields, copy_dates=article_updated_at_map
+            )
+            if saved_fields["last_sync_status"] == "error":
                 kbs_failed += 1
 
             articles_added_tot += articles_added
@@ -607,7 +643,7 @@ async def import_zendesk_articles_to_kb_async(
             entry: dict[str, Any] = {
                 "kb_id": str(kb.id),
                 "name": kb.name,
-                "status": kb_update["last_sync_status"],
+                "status": saved_fields["last_sync_status"],
                 "articles_added": articles_added,
                 "articles_updated": articles_updated,
                 "articles_deleted": articles_deleted,
@@ -619,10 +655,8 @@ async def import_zendesk_articles_to_kb_async(
         except Exception as e:
             error_msg = f"Error processing Zendesk datasource {ds.name}: {str(e)}"
             logger.error(error_msg)
-            # Update KB with error status
-            kb_update = _kb_update_dict(kb)
-            kb_update.update(sync_result_fields("error", str(e)))
-            await kb_service.update(kb.id, KBCreate(**kb_update))
+            await injector.get(TransactionManager).rollback()
+            await _save_sync_result(kb_service, kb, sync_result_fields("error", str(e)))
             kbs_failed += 1
             per_kb.append(
                 {
