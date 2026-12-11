@@ -1,0 +1,241 @@
+"""
+GEN-95 (scope item 1.14): a scheduled run that ends as kept, stopped or
+failed sends a Slack or email alert naming the model and the outcome.
+"""
+
+from types import SimpleNamespace
+from unittest.mock import AsyncMock, MagicMock, patch
+from uuid import uuid4
+
+import pytest
+
+from app.services import ml_run_alerts as alerts
+
+
+class TestOutcome:
+    @pytest.mark.parametrize(
+        "status, output, outcome",
+        [
+            ("failed", None, alerts.FAILED),
+            ("cancelled", None, alerts.STOPPED),
+            ("completed", {"output": {"quality_gate": {"decision": "kept_live", "reason": "worse"}}}, alerts.KEPT),
+            ("completed", {"output": {"quality_gate": {"decision": "promoted"}}}, None),
+            ("completed", {"output": {"metrics": {}}}, None),
+            ("running", None, None),
+        ],
+    )
+    def test_only_runs_that_did_not_go_live_are_alerted(self, status, output, outcome):
+        assert alerts.run_outcome(status, output) == outcome
+
+    def test_an_enum_status_reads_the_same(self):
+        from app.db.models.ml_model_pipeline import PipelineRunStatus
+
+        assert alerts.run_outcome(PipelineRunStatus.FAILED, None) == alerts.FAILED
+
+    def test_secrets_and_links_in_an_error_never_leave_the_app(self):
+        error = (
+            "OperationalError: could not connect to postgresql://svc:S3cret@db.internal/core\n"
+            "Traceback (most recent call last): ..."
+        )
+        reason = alerts.run_reason(alerts.FAILED, error, None)
+        assert reason == "OperationalError: could not connect to [link]"
+        assert "S3cret" not in reason and "Traceback" not in reason
+        for secret in ["xoxb-123-abc", "sk-abcdefghijkl", "api_key=abc123", "Bearer eyJhbGciOi", "A" * 40]:
+            assert secret not in alerts.safe_reason(f"failed with {secret} here")
+        assert len(alerts.safe_reason("x " * 400)) == alerts.MAX_REASON
+
+    def test_the_reason_is_the_error_or_the_gate_decision(self):
+        kept = {"output": {"quality_gate": {"decision": "kept_live", "reason": "RMSE 9.1 is worse than live 8.0"}}}
+        assert alerts.run_reason(alerts.KEPT, None, kept) == "RMSE 9.1 is worse than live 8.0"
+        assert alerts.run_reason(alerts.FAILED, "  Train Model failed: no rows  ", None) == "Train Model failed: no rows"
+        assert alerts.run_reason(alerts.STOPPED, None, None) is None
+
+
+def test_the_alert_names_the_model_and_the_outcome():
+    alert = alerts.RunAlert(
+        model_name="Churn <model>", outcome=alerts.FAILED, run_id="r-1", reason="no rows", url="http://app/ml-models/1"
+    )
+    assert alert.subject == "Scheduled run of Churn <model> failed"
+    assert "Model: Churn <model>" in alert.text and "Outcome: failed" in alert.text
+    assert "Why: no rows" in alert.text and "http://app/ml-models/1" in alert.text
+    assert "Churn &lt;model&gt;" in alert.html and "<model>" not in alert.html
+
+
+def test_slack_mentions_and_links_in_a_model_name_are_shown_as_text():
+    alert = alerts.RunAlert(
+        model_name="Churn <!channel> <https://phish.example|Log in>", outcome=alerts.FAILED,
+        run_id="r", reason=None, url=None,
+    )
+    assert "<!channel>" not in alert.slack_text and "<https://" not in alert.slack_text
+    assert "&lt;!channel&gt;" in alert.slack_text
+
+
+def test_the_email_subject_is_one_line():
+    alert = alerts.RunAlert(model_name="Churn\r\nBcc: x@evil.io", outcome=alerts.FAILED, run_id="r", reason=None, url=None)
+    assert "\n" not in alert.subject and "\r" not in alert.subject
+
+
+def test_the_newest_active_setting_is_used():
+    old = SimpleNamespace(values={"slack_channel": "#old"}, is_active=1, updated_at="2026-01-01")
+    new = SimpleNamespace(values={"slack_channel": "#new"}, is_active=1, updated_at="2026-06-01")
+    assert alerts._active_values([new, old]) == {"slack_channel": "#new"}
+    assert alerts._active_values([old, new]) == {"slack_channel": "#new"}
+
+
+def test_the_model_link_needs_a_web_address():
+    assert alerts.model_page_url("https://ga.example.com/", "m1") == "https://ga.example.com/ml-models/m1"
+    assert alerts.model_page_url(None, "m1") is None
+    assert alerts.model_page_url("javascript:alert(1)", "m1") is None
+    no_link = alerts.RunAlert(model_name="Churn", outcome=alerts.FAILED, run_id="r", reason=None, url=None)
+    assert "Open the model" not in no_link.text
+
+
+def test_email_recipients_are_split_and_cleaned():
+    assert alerts.parse_emails("a@x.io; b@x.io,\n a@x.io, not-an-email ,") == ["a@x.io", "b@x.io"]
+    assert alerts.parse_emails(["c@x.io", "d@x.io"]) == ["c@x.io", "d@x.io"]
+    assert alerts.parse_emails(None) == []
+
+
+def _row(values, active=1):
+    return SimpleNamespace(values=values, is_active=active)
+
+
+def _repo(by_type):
+    return SimpleNamespace(get_by_type=AsyncMock(side_effect=lambda t: by_type.get(t, [])))
+
+
+class TestRecipients:
+    @pytest.mark.asyncio
+    async def test_emails_and_slack_come_from_the_active_settings(self):
+        repo = _repo({
+            alerts.ALERT_SETTINGS_TYPE: [_row({"email_recipients": "old@x.io"}, active=0),
+                                         _row({"email_recipients": "o@x.io", "slack_channel": "#ml",
+                                               "app_link": "https://ga.example.com"})],
+            alerts.SLACK_SETTINGS_TYPE: [_row({"slack_bot_token": "xoxb-1"})],
+        })
+        got = await alerts.load_recipients(repo)
+        assert got == alerts.AlertRecipients(
+            emails=["o@x.io"], slack_channel="#ml", slack_token="xoxb-1", app_link="https://ga.example.com"
+        )
+        assert got.any
+
+    @pytest.mark.asyncio
+    async def test_nothing_set_means_no_one_to_tell(self):
+        got = await alerts.load_recipients(_repo({}))
+        assert got.emails == [] and got.slack_channel is None and not got.any
+
+    @pytest.mark.asyncio
+    async def test_a_broken_slack_setting_still_leaves_the_emails(self):
+        repo = SimpleNamespace(get_by_type=AsyncMock(side_effect=lambda t: (
+            [_row({"email_recipients": "o@x.io", "slack_channel": "#ml"})] if t == alerts.ALERT_SETTINGS_TYPE
+            else (_ for _ in ()).throw(RuntimeError("db hiccup"))
+        )))
+        got = await alerts.load_recipients(repo)
+        assert got.emails == ["o@x.io"] and got.slack_token is None and got.any
+
+    @pytest.mark.asyncio
+    async def test_a_channel_without_a_slack_token_is_not_a_recipient(self):
+        got = await alerts.load_recipients(_repo({alerts.ALERT_SETTINGS_TYPE: [_row({"slack_channel": "#ml"})]}))
+        assert got.slack_token is None and not got.any
+
+
+ALERT = alerts.RunAlert(model_name="Churn", outcome=alerts.KEPT, run_id="r", reason=None, url="u")
+
+
+class TestSend:
+    @pytest.mark.asyncio
+    async def test_it_sends_by_email_and_slack(self):
+        email = SimpleNamespace(send=AsyncMock(return_value={"sent": True}))
+        connector = SimpleNamespace(sanitize_channel=AsyncMock(), send_slack_message=AsyncMock())
+        factory = MagicMock(return_value=connector)
+        recipients = alerts.AlertRecipients(emails=["o@x.io"], slack_channel="#ml", slack_token="t")
+
+        assert await alerts.send_alert(ALERT, recipients, email, factory) == {"email": True, "slack": True}
+        assert email.send.await_args.kwargs["to"] == ["o@x.io"]
+        assert email.send.await_args.kwargs["subject"].startswith("Scheduled run of Churn was kept")
+        factory.assert_called_once_with("t", "#ml")
+        assert "Model: Churn" in connector.send_slack_message.await_args.args[0]
+        assert connector.send_slack_message.await_args.args[0] == ALERT.slack_text
+
+    @pytest.mark.asyncio
+    async def test_one_channel_failing_does_not_stop_the_other(self):
+        email = SimpleNamespace(send=AsyncMock(side_effect=RuntimeError("smtp down")))
+        connector = SimpleNamespace(sanitize_channel=AsyncMock(), send_slack_message=AsyncMock())
+        recipients = alerts.AlertRecipients(emails=["o@x.io"], slack_channel="#ml", slack_token="t")
+
+        assert await alerts.send_alert(ALERT, recipients, email, MagicMock(return_value=connector)) == {
+            "email": False, "slack": True,
+        }
+
+
+class TestAlertScheduledRun:
+    def _session(self, run, model):
+        async def get(model_cls, _id, **_kw):
+            return run if model_cls.__name__ == "MLModelPipelineRun" else model
+        return SimpleNamespace(get=get)
+
+    def _run(self, status="failed", output=None):
+        return SimpleNamespace(id=uuid4(), model_id=uuid4(), status=status, execution_output=output, error_message="boom")
+
+    @pytest.mark.asyncio
+    async def test_switch_off_sends_nothing(self):
+        flags = SimpleNamespace(is_enabled=AsyncMock(return_value=False))
+        with patch("app.services.feature_flag.FeatureFlagService", return_value=flags), \
+                patch.object(alerts, "send_alert", AsyncMock()) as send:
+            assert await alerts.alert_scheduled_run(self._session(self._run(), None), uuid4()) is None
+        send.assert_not_awaited()
+
+    @pytest.mark.asyncio
+    async def test_switch_on_a_failed_run_alerts_with_the_model_name(self):
+        flags = SimpleNamespace(is_enabled=AsyncMock(return_value=True))
+        recipients = alerts.AlertRecipients(
+            emails=["o@x.io"], slack_channel=None, slack_token=None, app_link="https://ga.example.com/"
+        )
+        run = self._run()
+        with patch("app.services.feature_flag.FeatureFlagService", return_value=flags), \
+                patch.object(alerts, "load_recipients", AsyncMock(return_value=recipients)), \
+                patch.object(alerts, "send_alert", AsyncMock(return_value={"email": True})) as send:
+            await alerts.alert_scheduled_run(self._session(run, SimpleNamespace(name="Churn")), run.id)
+        alert = send.await_args.args[0]
+        assert (alert.model_name, alert.outcome, alert.reason) == ("Churn", alerts.FAILED, "boom")
+        assert alert.url == f"https://ga.example.com/ml-models/{run.model_id}"
+
+    @pytest.mark.asyncio
+    async def test_a_run_that_went_live_sends_nothing(self):
+        flags = SimpleNamespace(is_enabled=AsyncMock(return_value=True))
+        with patch("app.services.feature_flag.FeatureFlagService", return_value=flags), \
+                patch.object(alerts, "send_alert", AsyncMock()) as send:
+            await alerts.alert_scheduled_run(self._session(self._run("completed"), None), uuid4())
+        send.assert_not_awaited()
+
+    @pytest.mark.asyncio
+    async def test_a_broken_alert_never_raises(self):
+        flags = SimpleNamespace(is_enabled=AsyncMock(side_effect=RuntimeError("db gone")))
+        with patch("app.services.feature_flag.FeatureFlagService", return_value=flags):
+            assert await alerts.alert_scheduled_run(self._session(None, None), uuid4()) is None
+
+
+class TestTaskWiring:
+    @pytest.mark.asyncio
+    async def test_an_alert_problem_never_fails_the_run(self):
+        from app.tasks import ml_model_pipeline_tasks as tasks
+
+        with patch("app.services.ml_run_alerts.alert_scheduled_run", AsyncMock(side_effect=ImportError("x"))):
+            await tasks._alert_if_scheduled(True, "session", "run")  # no exception
+
+    @pytest.mark.asyncio
+    async def test_only_scheduled_runs_are_alerted(self):
+        from app.tasks import ml_model_pipeline_tasks as tasks
+
+        with patch("app.services.ml_run_alerts.alert_scheduled_run", AsyncMock()) as alert:
+            await tasks._alert_if_scheduled(False, object(), uuid4())
+            alert.assert_not_awaited()
+            await tasks._alert_if_scheduled(True, "session", "run")
+            alert.assert_awaited_once_with("session", "run")
+
+    def test_the_alerts_settings_type_is_offered(self):
+        from app.schemas.dynamic_form_schemas.app_settings_schemas import get_schema_for_type
+
+        schema = get_schema_for_type(alerts.ALERT_SETTINGS_TYPE)
+        assert [f.name for f in schema.fields] == ["email_recipients", "slack_channel", "app_link"]
+        assert not any(f.required for f in schema.fields)

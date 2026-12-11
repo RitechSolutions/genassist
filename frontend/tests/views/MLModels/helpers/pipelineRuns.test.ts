@@ -13,6 +13,8 @@ import {
   runModelFileId,
   runModelFilePath,
   runStatusMeta,
+  isForbidden,
+  promoteAccess,
 } from "@/views/MLModels/helpers/pipelineRuns";
 import { PipelineRun } from "@/interfaces/ml-model-pipeline.interface";
 
@@ -249,5 +251,28 @@ describe("promotion state", () => {
     const noFile = makeRun("c1");
     expect(isRunFullyPromoted(noFile, null, "c1")).toBe(true);
     expect(isRunFullyPromoted(noFile, null, "c2")).toBe(false);
+  });
+});
+
+describe("promoteAccess (GEN-91)", () => {
+  it("keeps Promote on until the server answers, or if it can't", () => {
+    expect(promoteAccess(undefined)).toEqual({ allowed: true });
+    expect(promoteAccess(null)).toEqual({ allowed: true });
+  });
+
+  it("follows the server's answer", () => {
+    expect(promoteAccess({ allowed: true, requires: "promote:ml_model" }).allowed).toBe(true);
+    const refused = promoteAccess({ allowed: false, requires: "promote:ml_model" });
+    expect(refused.allowed).toBe(false);
+    expect(refused.reason).toMatch(/Promote permission/);
+    expect(promoteAccess({ allowed: false, requires: "update:ml_model" }).reason).toMatch(/edit ML models/);
+  });
+});
+
+describe("isForbidden (GEN-91)", () => {
+  it("is true only for a 403", () => {
+    expect(isForbidden({ response: { status: 403 } })).toBe(true);
+    expect(isForbidden({ response: { status: 400 } })).toBe(false);
+    expect(isForbidden(new Error("network"))).toBe(false);
   });
 });

@@ -64,6 +64,7 @@ const VERB_LABELS: Record<string, string> = {
   install: "Install",
   publish: "Publish",
   approve: "Approve",
+  promote: "Promote",
   takeover: "Take over",
 };
 

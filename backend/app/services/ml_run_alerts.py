@@ -1,0 +1,263 @@
+"""Alerts when a scheduled ML pipeline run ends as kept, stopped or failed (GEN-95).
+
+Scope item 1.14. Nobody watches scheduled retrains, so a run that doesn't go
+live tells the team by email and/or Slack. A run that went live sends nothing.
+
+- Behind the ML redesign switch (``workflow.mlRedesign``), off by default.
+- Recipients come from the tenant's "ML Run Alerts" App Setting: email
+  addresses and a Slack channel. Slack uses the bot token of the tenant's
+  active Slack App Setting.
+- Outcomes: failed (the run failed, or its worker died), stopped (the run was
+  cancelled; nothing cancels a pipeline run yet, so this is ready for when
+  something does) and kept
+  (the run finished but the live version stayed live, as the quality gate of
+  item 1.5 decides; read from the run's output, so it applies once the gate
+  records its decision there).
+
+Sending never fails or changes the run: every problem is logged and skipped.
+"""
+
+import html
+import logging
+import re
+from dataclasses import dataclass
+from typing import Any, Optional
+
+from app.core.utils.encryption_utils import decrypt_key
+from app.schemas.dynamic_form_schemas.app_settings_schemas import get_encrypted_fields_for_type
+from app.services.feature_flag import ML_REDESIGN_FLAG
+
+logger = logging.getLogger(__name__)
+
+ALERT_SETTINGS_TYPE = "MLRunAlerts"
+SLACK_SETTINGS_TYPE = "Slack"
+
+FAILED = "failed"
+STOPPED = "stopped"
+KEPT = "kept"
+
+_URL = re.compile(r"\b[a-z][a-z0-9+.-]*://\S+", re.IGNORECASE)
+# Things that look like credentials: Slack/OpenAI/AWS-style keys, bearer
+# tokens, key=value secrets and long opaque strings.
+_SECRET = re.compile(
+    r"(xox[a-z]-[\w-]+|sk-[\w-]{8,}|AKIA[0-9A-Z]{12,}|bearer\s+\S+"
+    r"|(?:password|passwd|pwd|secret|token|api[_-]?key|key)\s*[=:]\s*\S+|[A-Za-z0-9_\-/+=]{32,})",
+    re.IGNORECASE,
+)
+MAX_REASON = 200
+
+_OUTCOME_LABELS = {
+    FAILED: "failed",
+    STOPPED: "was stopped",
+    KEPT: "was kept as a candidate; the live version stays live",
+}
+
+
+@dataclass(frozen=True)
+class AlertRecipients:
+    emails: list[str]
+    slack_channel: Optional[str]
+    slack_token: Optional[str]
+    app_link: Optional[str] = None
+
+    @property
+    def any(self) -> bool:
+        return bool(self.emails) or bool(self.slack_channel and self.slack_token)
+
+
+@dataclass(frozen=True)
+class RunAlert:
+    model_name: str
+    outcome: str
+    run_id: str
+    reason: Optional[str]
+    url: Optional[str]
+
+    @property
+    def subject(self) -> str:
+        # One line: a header with a line break is refused by the mail library.
+        name = " ".join(self.model_name.split())
+        return f"Scheduled run of {name} {_OUTCOME_LABELS[self.outcome]}"
+
+    @property
+    def text(self) -> str:
+        lines = [
+            f"Model: {self.model_name}",
+            f"Outcome: {self.outcome}",
+            f"Run: {self.run_id}",
+        ]
+        if self.reason:
+            lines.append(f"Why: {self.reason}")
+        if self.url:
+            lines.append(f"Open the model: {self.url}")
+        return f"{self.subject}.\n" + "\n".join(lines)
+
+    @property
+    def slack_text(self) -> str:
+        """The text for Slack, where <, > and & make mentions and links."""
+        return slack_escape(self.text)
+
+    @property
+    def html(self) -> str:
+        rows = "".join(f"<p>{html.escape(line)}</p>" for line in self.text.splitlines())
+        return f"<div>{rows}</div>"
+
+
+def _output(execution_output: Any) -> dict:
+    if not isinstance(execution_output, dict):
+        return {}
+    inner = execution_output.get("output")
+    return inner if isinstance(inner, dict) else execution_output
+
+
+def run_outcome(status: Any, execution_output: Any) -> Optional[str]:
+    """The outcome to alert for, or None for a run that went live (or is still going)."""
+    status = getattr(status, "value", status)
+    if status == "failed":
+        return FAILED
+    if status == "cancelled":
+        return STOPPED
+    if status == "completed":
+        gate = _output(execution_output).get("quality_gate")
+        if isinstance(gate, dict) and gate.get("decision") == "kept_live":
+            return KEPT
+    return None
+
+
+def slack_escape(text: str) -> str:
+    return text.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
+
+
+def safe_reason(text: Any) -> Optional[str]:
+    """A short, redacted reason for a message that leaves the app.
+
+    An error can carry connection strings, signed links, keys or data values,
+    so only its first line goes out, with links and secret-looking values
+    replaced; the full error stays on the run, behind the model's page.
+    """
+    first = next((line.strip() for line in str(text or "").splitlines() if line.strip()), "")
+    if not first:
+        return None
+    cleaned = _SECRET.sub("[hidden]", _URL.sub("[link]", first))
+    return cleaned if len(cleaned) <= MAX_REASON else cleaned[: MAX_REASON - 1] + "…"
+
+
+def run_reason(outcome: str, error_message: Optional[str], execution_output: Any) -> Optional[str]:
+    if outcome == KEPT:
+        gate = _output(execution_output).get("quality_gate") or {}
+        return safe_reason(gate.get("reason"))
+    return safe_reason(error_message)
+
+
+def model_page_url(app_link: Optional[str], model_id: Any) -> Optional[str]:
+    """The model's page in the web app, if its address is set (http or https only)."""
+    base = (app_link or "").strip().rstrip("/")
+    if not base.lower().startswith(("http://", "https://")):
+        return None
+    return f"{base}/ml-models/{model_id}"
+
+
+def parse_emails(raw: Any) -> list[str]:
+    if isinstance(raw, (list, tuple)):
+        raw = ",".join(str(item) for item in raw)
+    parts = str(raw or "").replace(";", ",").replace("\n", ",").split(",")
+    return sorted({p.strip() for p in parts if "@" in p.strip()})
+
+
+def _active_values(rows: Any) -> dict:
+    """The values of the most recently changed active setting."""
+    active = [r for r in (rows or []) if getattr(r, "is_active", 0) == 1]
+    if not active:
+        return {}
+    newest = max(active, key=lambda r: str(getattr(r, "updated_at", None) or getattr(r, "created_at", None) or ""))
+    return newest.values if isinstance(newest.values, dict) else {}
+
+
+async def _slack_token(app_settings_repo: Any) -> Optional[str]:
+    """The active Slack setting's bot token; a problem here never stops email."""
+    try:
+        slack = _active_values(await app_settings_repo.get_by_type(SLACK_SETTINGS_TYPE))
+        token = str(slack.get("slack_bot_token") or "").strip() or None
+        if token and "slack_bot_token" in get_encrypted_fields_for_type(SLACK_SETTINGS_TYPE):
+            token = decrypt_key(token)
+        return token
+    except Exception:
+        logger.warning("Scheduled run alert: could not read the Slack bot token", exc_info=True)
+        return None
+
+
+async def load_recipients(app_settings_repo: Any) -> AlertRecipients:
+    values = _active_values(await app_settings_repo.get_by_type(ALERT_SETTINGS_TYPE))
+    channel = str(values.get("slack_channel") or "").strip() or None
+    token = await _slack_token(app_settings_repo) if channel else None
+    return AlertRecipients(
+        emails=parse_emails(values.get("email_recipients")),
+        slack_channel=channel,
+        slack_token=token,
+        app_link=str(values.get("app_link") or "").strip() or None,
+    )
+
+
+async def send_alert(alert: RunAlert, recipients: AlertRecipients, email_service: Any, slack_factory: Any) -> dict:
+    """Send by every configured channel; one failing doesn't stop the other."""
+    sent = {"email": False, "slack": False}
+    if recipients.emails:
+        try:
+            result = await email_service.send(
+                to=recipients.emails, subject=alert.subject, html_body=alert.html, text_body=alert.text
+            )
+            sent["email"] = bool((result or {}).get("sent"))
+        except Exception:
+            logger.warning("Scheduled run alert: email to %d recipient(s) failed", len(recipients.emails), exc_info=True)
+    if recipients.slack_channel:
+        if not recipients.slack_token:
+            logger.warning("Scheduled run alert: a Slack channel is set but no active Slack App Setting has a bot token")
+        else:
+            try:
+                connector = slack_factory(recipients.slack_token, recipients.slack_channel)
+                await connector.sanitize_channel()
+                await connector.send_slack_message(alert.slack_text)
+                sent["slack"] = True
+            except Exception:
+                logger.warning("Scheduled run alert: Slack message failed", exc_info=True)
+    return sent
+
+
+async def alert_scheduled_run(session: Any, run_id: Any) -> Optional[dict]:
+    """Alert for a scheduled run that just ended, if its outcome calls for one."""
+    try:
+        from app.db.models.ml_model import MLModel
+        from app.db.models.ml_model_pipeline import MLModelPipelineRun
+        from app.modules.integration.slack import SlackConnector
+        from app.repositories.app_settings import AppSettingsRepository
+        from app.repositories.feature_flag import FeatureFlagRepository
+        from app.services.app_settings import AppSettingsService
+        from app.services.email import EmailService
+        from app.services.feature_flag import FeatureFlagService
+
+        if not await FeatureFlagService(FeatureFlagRepository(session)).is_enabled(ML_REDESIGN_FLAG):
+            return None
+        run = await session.get(MLModelPipelineRun, run_id, populate_existing=True)
+        if run is None:
+            return None
+        outcome = run_outcome(run.status, run.execution_output)
+        if outcome is None:
+            return None
+        app_settings_repo = AppSettingsRepository(session)
+        recipients = await load_recipients(app_settings_repo)
+        if not recipients.any:
+            logger.info("Scheduled run %s %s, but no ML Run Alerts recipients are set", run_id, outcome)
+            return None
+        model = await session.get(MLModel, run.model_id)
+        alert = RunAlert(
+            model_name=getattr(model, "name", None) or str(run.model_id),
+            outcome=outcome,
+            run_id=str(run.id),
+            reason=run_reason(outcome, run.error_message, run.execution_output),
+            url=model_page_url(recipients.app_link, run.model_id),
+        )
+        email_service = EmailService(AppSettingsService(app_settings_repo))
+        return await send_alert(alert, recipients, email_service, SlackConnector)
+    except Exception:
+        logger.warning("Scheduled run alert for run %s failed", run_id, exc_info=True)
+        return None

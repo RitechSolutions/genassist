@@ -21,6 +21,9 @@ import { ConnectionTestPanel } from '@/components/ConnectionTestPanel';
 import { CollapsibleSection } from '@/components/CollapsibleSection';
 import { CRUDDialog } from '@/components/ui/crud-dialog';
 import { CredentialSetupGuidePanel } from './CredentialSetupGuidePanel';
+import { offeredSettingTypes } from './appSettingTypes';
+import { useFeatureFlagVisible } from '@/components/featureFlag';
+import { FeatureFlags } from '@/config/featureFlags';
 import { CREDENTIAL_SETUP_GUIDES } from './credentialSetupGuides';
 import type { ConnectionStatus } from '@/interfaces/connectionStatus.interface';
 import type { FieldSchema, FieldValue } from '@/interfaces/dynamicFormSchemas.interface';
@@ -47,6 +50,8 @@ export function AppSettingDialog({
 }: AppSettingDialogProps) {
   const [name, setName] = useState('');
   const [type, setType] = useState<AppSetting['type']>('Other');
+  // ML Run Alerts (GEN-95) is offered with the ML redesign switch on; a saved one still shows.
+  const mlRedesign = useFeatureFlagVisible(FeatureFlags.WORKFLOW.ML_REDESIGN);
   const [values, setValues] = useState<Record<string, FieldValue>>({});
   const [description, setDescription] = useState('');
   const [isActive, setIsActive] = useState(true);
@@ -332,8 +337,7 @@ export function AppSettingDialog({
               <SelectValue placeholder="Select Type" />
             </SelectTrigger>
             <SelectContent>
-              {Object.keys(appSettingSchemas)
-                .filter((key) => key !== 'FileManagerSettings' && key !== 'Security')
+              {offeredSettingTypes(Object.keys(appSettingSchemas), mlRedesign || type === 'MLRunAlerts')
                 .map((key) => (
                   <SelectItem key={key} value={key}>
                     {appSettingSchemas[key].name}
