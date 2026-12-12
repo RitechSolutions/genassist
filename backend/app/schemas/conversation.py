@@ -128,6 +128,9 @@ class ConversationRead(ConversationBase):
     agent_id: Optional[UUID] = None
     agent_name: Optional[str] = None
     read_state: Optional[ConversationReadReceiptState] = None
+    slowest_reply_ms: Optional[int] = None
+    total_cost_usd: Optional[float] = None
+    cost_incomplete: Optional[bool] = None
 
     model_config = ConfigDict(
         from_attributes = True

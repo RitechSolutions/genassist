@@ -99,6 +99,21 @@ describe("fetchTranscripts", () => {
     );
   });
 
+  it("sends only the reply filters that are set", async () => {
+    mockApiRequest.mockResolvedValue({ items: [] } as never);
+
+    await fetchTranscripts({
+      limit: 1,
+      replyFilters: { failed_step: null, tool: "look_up_order", tool_failed: "1" },
+    });
+
+    expect(mockApiRequest).toHaveBeenCalledWith(
+      "GET",
+      "conversations/?limit=1&tool=look_up_order&tool_failed=1",
+      undefined,
+    );
+  });
+
   it("scopes the query to a single operator when operator_id is given", async () => {
     mockApiRequest.mockResolvedValue({ items: [] } as never);
 

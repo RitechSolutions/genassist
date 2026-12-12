@@ -88,6 +88,11 @@ class ConversationFilter(BaseFilterModel):
         None,
         description='JSON-encoded custom attribute filters, e.g. {"region": "Germany"}',
     )
+    failed_step: Optional[bool] = Field(None, description="Only conversations with a failed reply")
+    tool: Optional[str] = Field(None, max_length=255, description="Only conversations where this tool was called")
+    tool_failed: Optional[bool] = Field(
+        None, description="Only conversations with a failed tool call; with tool, only when that tool's call failed"
+    )
 
     @property
     def custom_attributes_dict(self) -> dict[str, str] | None:
@@ -110,6 +115,12 @@ class MessageIssueSummaryFilter(BaseModel):
         None,
         description="Case-insensitive match on the comment or any of its notes",
     )
+
+
+class ToolOptionsFilter(BaseModel):
+    from_date: Optional[date] = Field(None, description="Start date (YYYY-MM-DD)")
+    to_date: Optional[datetime] = Field(None, description="End datetime (YYYY-MM-DD 23:59)")
+    agent_id: Optional[UUID] = Field(None, description="Filter by agent ID")
 
 
 class MessageIssueFilter(BaseFilterModel, MessageIssueSummaryFilter):

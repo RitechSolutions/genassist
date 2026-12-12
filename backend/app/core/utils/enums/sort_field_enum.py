@@ -11,3 +11,5 @@ class SortField(Enum):
     QUALITY_OF_SERVICE = "quality_of_service"
     RESOLUTION_RATE = "resolution_rate"
     EFFICIENCY = "efficiency"
+    SLOWEST_REPLY = "slowest_reply"
+    TOTAL_COST = "total_cost"

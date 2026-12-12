@@ -31,13 +31,15 @@ interface UseTranscriptDataOptions {
   exclude_empty?: boolean;
   custom_attributes?: Record<string, string>;
   search?: string;
+  replyFilters?: Record<string, string | null>;
 }
 
 export const useTranscriptData = (options: UseTranscriptDataOptions = {}) => {
-  const { id, limit, skip, sentiment, hostility_neutral_max, hostility_positive_max, include_feedback, sortNewestFirst = true, conversation_status, conversation_topics, conversation_subtopics, order_by, sort_direction, agent_id, scoreFilters, from_date, to_date, exclude_empty, custom_attributes, search } = options;
+  const { id, limit, skip, sentiment, hostility_neutral_max, hostility_positive_max, include_feedback, sortNewestFirst = true, conversation_status, conversation_topics, conversation_subtopics, order_by, sort_direction, agent_id, scoreFilters, from_date, to_date, exclude_empty, custom_attributes, search, replyFilters } = options;
   // Stabilize score filters for dependency tracking
   const scoreFiltersKey = scoreFilters ? JSON.stringify(scoreFilters) : "";
   const customAttrsKey = custom_attributes ? JSON.stringify(custom_attributes) : "";
+  const replyFiltersKey = replyFilters ? JSON.stringify(replyFilters) : "";
   // Stabilize array reference for useCallback dependency
   const statusKey = conversation_status?.join(",") ?? "";
   const topicsKey = conversation_topics?.join(",") ?? "";
@@ -84,7 +86,7 @@ export const useTranscriptData = (options: UseTranscriptDataOptions = {}) => {
         const params = {
           limit, skip, sentiment, hostility_neutral_max, hostility_positive_max,
           include_feedback, conversation_status, conversation_topics, conversation_subtopics, order_by, sort_direction,
-          agent_id, scoreFilters, from_date, to_date, exclude_empty, custom_attributes, search,
+          agent_id, scoreFilters, from_date, to_date, exclude_empty, custom_attributes, search, replyFilters,
         };
 
         const { items: backendData, total: backendTotal } = await fetchTranscripts(params);
@@ -141,7 +143,7 @@ export const useTranscriptData = (options: UseTranscriptDataOptions = {}) => {
       }
     }
   // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [id, limit, skip, sentiment, hostility_neutral_max, hostility_positive_max, include_feedback, sortNewestFirst, statusKey, topicsKey, subtopicsKey, order_by, sort_direction, agent_id, scoreFiltersKey, from_date, to_date, exclude_empty, customAttrsKey, search]);
+  }, [id, limit, skip, sentiment, hostility_neutral_max, hostility_positive_max, include_feedback, sortNewestFirst, statusKey, topicsKey, subtopicsKey, order_by, sort_direction, agent_id, scoreFiltersKey, from_date, to_date, exclude_empty, customAttrsKey, search, replyFiltersKey]);
 
   const permissions = usePermissions();
 

@@ -486,7 +486,7 @@ async def process_conversation_update_with_agent(
                     response_time_ms=response_time_ms,
                 )
                 # Fire incremental analytics update in background
-                spawn(update_stats_incrementally(agent_response), name=f"analytics:turn:{conversation_id}")
+                spawn(update_stats_incrementally(agent_response, response_time_ms=response_time_ms), name=f"analytics:turn:{conversation_id}")
         except Exception as e:
             logger.warning(f"Failed to persist AgentResponseLog after update: {e}", exc_info=True)
 

@@ -27,3 +27,16 @@ def test_every_unattributed_log_is_named_in_a_warning(caplog):
     for log in logs:
         assert str(log.id) in caplog.text, "the operator alert is only actionable if each log is named"
     assert str(logs[2].conversation_id) in caplog.text, "an unresolvable agent points at the conversation"
+
+
+def test_the_rebuild_reads_the_measured_wait_and_falls_back_to_run_time():
+    agent_id = uuid4()
+    raw = f'{{"agent_id": "{agent_id}", "status": "success", "row_agent_response": {{"performance_metrics": {{"totalExecutionTime": 900}}}}}}'
+    logs = [_log(raw), _log(raw)]
+    logs[0].response_time_ms = 2500
+    logs[1].response_time_ms = None
+    service = AnalyticsAggregationService(None, None)
+
+    agent_buckets, _, _ = service._build_buckets_from_logs(logs, STAT_DATE, {})
+
+    assert agent_buckets[(agent_id, STAT_DATE)]["response_ms_values"] == [2500.0, 900.0]

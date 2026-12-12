@@ -30,6 +30,7 @@ type ConversationsWorkspaceProps = {
   onTakeOver: (transcriptId: string) => Promise<boolean>;
   /** Awaited after a live conversation is finalized, so the owner can swap in the finalized view. */
   onConversationFinalized?: (transcriptId: string) => void | Promise<void>;
+  sortedBy?: string;
   className?: string;
 };
 
@@ -57,6 +58,7 @@ export function ConversationsWorkspace({
   refetchConversations,
   onTakeOver,
   onConversationFinalized,
+  sortedBy,
   className,
 }: ConversationsWorkspaceProps) {
   const [showStats, setShowStats] = useState(true);
@@ -90,6 +92,7 @@ export function ConversationsWorkspace({
           onPageChange={onPageChange}
           hasNarrowingFilters={hasNarrowingFilters}
           emptyDescription={emptyDescription}
+          sortedBy={sortedBy}
           className="flex-1"
         />
       </Card>
