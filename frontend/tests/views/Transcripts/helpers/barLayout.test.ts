@@ -10,8 +10,8 @@ describe("barLayout", () => {
     expect(bar(1158)).toBe("rows");
   });
 
-  it("uses two rows while the tabs and the actions fit row one with both grid gaps", () => {
-    expect(bar(567)).toBe("rows");
-    expect(bar(566)).toBe("stack");
+  it("uses two rows while the filters and the actions fit the second row", () => {
+    expect(bar(841)).toBe("rows");
+    expect(bar(840)).toBe("stack");
   });
 });

@@ -1,13 +1,24 @@
-import { useLayoutEffect, useRef, useState } from "react";
-import { flushSync } from "react-dom";
-import { BarLayout, barLayout } from "@/views/Transcripts/helpers/barLayout";
+import { useLayoutEffect, useRef } from "react";
+import { barLayout } from "@/views/Transcripts/helpers/barLayout";
 
-const TIMING = { duration: 420, easing: "cubic-bezier(0.4, 0, 0.2, 1)" };
+const TIMING: KeyframeAnimationOptions = {
+  duration: 250,
+  easing: "cubic-bezier(0.33, 1, 0.68, 1)",
+  fill: "backwards",
+};
 
 const px = (value: string) => parseFloat(value) || 0;
 const padding = (el: Element) => {
   const style = getComputedStyle(el);
   return px(style.paddingLeft) + px(style.paddingRight);
+};
+const contentRight = (el: Element) => {
+  const style = getComputedStyle(el);
+  return (
+    el.getBoundingClientRect().right -
+    px(style.borderRightWidth) -
+    px(style.paddingRight)
+  );
 };
 const gap = (el: Element) => px(getComputedStyle(el).columnGap);
 const inFlow = (el: Element) =>
@@ -23,25 +34,11 @@ const naturalWidth = (el: Element) => {
   );
 };
 
-interface Snapshot {
-  rects: Map<Element, DOMRect>;
-  height: number;
-}
-
 export function useReflowingBar() {
   const bar = useRef<HTMLDivElement>(null);
   const lead = useRef<HTMLDivElement>(null);
   const items = useRef<HTMLDivElement>(null);
   const actions = useRef<HTMLDivElement>(null);
-  const [layout, setLayout] = useState<BarLayout>("row");
-  const shown = useRef(layout);
-  const before = useRef<Snapshot | null>(null);
-
-  const moving = () => [
-    lead.current,
-    ...items.current.children,
-    ...actions.current.children,
-  ];
 
   useLayoutEffect(() => {
     const barEl = bar.current;
@@ -58,16 +55,67 @@ export function useReflowingBar() {
       });
     const reflow = () => {
       const next = fit();
-      if (next === shown.current) return;
+      if (next === barEl.dataset.layout) return;
       // A switch under an open menu would slide it from under the pointer
       if (barEl.querySelector('[aria-expanded="true"]')) return;
-      before.current = {
-        rects: new Map(moving().map((el) => [el, el.getBoundingClientRect()])),
-        height: barEl.getBoundingClientRect().height,
-      };
-      flushSync(() => setLayout(next));
+      const els = [leadEl, ...itemsEl.children, ...actionsEl.children];
+      const from = new Map(els.map((el) => [el, el.getBoundingClientRect()]));
+      const fromHeight = barEl.getBoundingClientRect().height;
+      // One row overflows at the new width, so the filters start from the edge they last sat at
+      const spill =
+        barEl.dataset.layout === "row"
+          ? Math.max(
+              0,
+              actionsEl.getBoundingClientRect().right - contentRight(barEl),
+            )
+          : 0;
+      [barEl, ...els].forEach((el) =>
+        el.getAnimations().forEach((animation) => animation.cancel()),
+      );
+      barEl.style.overflow = "";
+      barEl.dataset.layout = next;
+      if (window.matchMedia("(prefers-reduced-motion: reduce)").matches) return;
+      const height = barEl.getBoundingClientRect().height;
+      const moves: Animation[] = [];
+      els.forEach((el) => {
+        const was = from.get(el);
+        const to = el.getBoundingClientRect();
+        const dx = was.left - (el === leadEl ? 0 : spill) - to.left;
+        const dy = was.top - to.top;
+        if (!dx && !dy) return;
+        moves.push(
+          el.animate(
+            [
+              { transform: `translate(${dx}px, ${dy}px)` },
+              { transform: "translate(0, 0)" },
+            ],
+            TIMING,
+          ),
+        );
+      });
+      if (fromHeight !== height) {
+        moves.push(
+          barEl.animate(
+            [{ height: `${fromHeight}px` }, { height: `${height}px` }],
+            TIMING,
+          ),
+        );
+      }
+      if (!moves.length) return;
+      // Safari would count the frame's work before this point and skip the start
+      const start = performance.now();
+      moves.forEach((move) => {
+        move.startTime = start;
+      });
+      barEl.style.overflow = "hidden";
+      Promise.all(moves.map((move) => move.finished)).then(
+        () => {
+          barEl.style.overflow = "";
+        },
+        () => {},
+      );
     };
-    setLayout(fit());
+    barEl.dataset.layout = fit();
     const sizes = new ResizeObserver(reflow);
     const watch = () =>
       [
@@ -94,67 +142,5 @@ export function useReflowingBar() {
     };
   }, []);
 
-  useLayoutEffect(() => {
-    shown.current = layout;
-    const was = before.current;
-    before.current = null;
-    const barEl = bar.current;
-    if (!was || window.matchMedia("(prefers-reduced-motion: reduce)").matches) {
-      return;
-    }
-    const els = moving();
-    [barEl, ...els].forEach((el) =>
-      el.getAnimations().forEach((animation) => animation.cancel()),
-    );
-    barEl.style.overflow = "";
-    const height = barEl.getBoundingClientRect().height;
-    const growing = height > was.height;
-    let moved = 0;
-    els.forEach((el) => {
-      const from = was.rects.get(el);
-      if (!from) return;
-      const to = el.getBoundingClientRect();
-      const dx = from.left - to.left;
-      const dy = from.top - to.top;
-      if (!dx && !dy) return;
-      if (el === lead.current) {
-        // Sliding the lead would cross the items moving the other way
-        el.animate(
-          [
-            { opacity: 0, transform: "translateY(-4px)" },
-            { opacity: 1, transform: "translateY(0)" },
-          ],
-          {
-            ...TIMING,
-            duration: growing ? 320 : 240,
-            delay: growing ? 140 : 320,
-            fill: "backwards",
-          },
-        );
-        return;
-      }
-      el.animate(
-        [
-          { transform: `translate(${dx}px, ${dy}px)` },
-          { transform: "translate(0, 0)" },
-        ],
-        {
-          ...TIMING,
-          delay: growing && dy ? Math.min(moved++, 6) * 18 : 0,
-          fill: "backwards",
-        },
-      );
-    });
-    if (was.height !== height) {
-      if (growing) barEl.style.overflow = "hidden";
-      barEl.animate(
-        [{ height: `${was.height}px` }, { height: `${height}px` }],
-        TIMING,
-      ).onfinish = () => {
-        barEl.style.overflow = "";
-      };
-    }
-  }, [layout]);
-
-  return { bar, lead, items, actions, layout };
+  return { bar, lead, items, actions };
 }

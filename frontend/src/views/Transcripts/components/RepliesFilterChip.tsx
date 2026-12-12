@@ -46,6 +46,8 @@ const stepFocus = (input: HTMLElement, step: 1 | -1) => {
   items[items.indexOf(row as HTMLElement) + step]?.focus();
 };
 const keepMenuOpen = (event: Event) => event.preventDefault();
+const checkOnRight =
+  "pl-2 pr-8 [&>span:first-child]:left-auto [&>span:first-child]:right-2";
 const breakable = (name: string) =>
   name.split(/(?<=[_-])/).map((part, i) => (
     <Fragment key={i}>
@@ -77,7 +79,7 @@ function ReplyMenuItems({
         onCheckedChange={(checked) =>
           onChange({ ...filters, failed: checked === true })
         }
-        className="gap-2"
+        className={`gap-2 ${checkOnRight}`}
       >
         <AlertTriangle className="h-3.5 w-3.5 text-red-600 dark:text-red-400" />
         Failed replies
@@ -103,6 +105,7 @@ function ReplyMenuItems({
             onCheckedChange={(checked) =>
               onChange({ ...filters, toolFailed: checked === true })
             }
+            className={checkOnRight}
           >
             Failed calls only
           </DropdownMenuCheckboxItem>

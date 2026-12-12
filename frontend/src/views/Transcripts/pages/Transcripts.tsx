@@ -50,7 +50,6 @@ import { enrichConversationItem } from "@/views/ActiveConversations/pages/Active
 import { useWebSocketDashboardContext } from "@/context/WebSocketDashboardContext";
 import { useTranscriptData } from "../hooks/useTranscriptData";
 import { useReflowingBar } from "../hooks/useReflowingBar";
-import type { BarLayout } from "../helpers/barLayout";
 import {
   activeReplyFilterCount,
   readReplyFilters,
@@ -132,28 +131,13 @@ type StatusFilter = "all" | "live" | "finalized";
 const formatScorePercentage = (value: number) =>
   value > 0 ? `${Math.round((value / 10) * 100)}%` : "—";
 
-const BAR_LAYOUT: Record<
-  BarLayout,
-  Record<"bar" | "lead" | "items" | "actions", string>
-> = {
-  row: {
-    bar: "flex gap-2",
-    lead: "shrink-0",
-    items: "shrink-0",
-    actions: "ml-auto",
-  },
-  rows: {
-    bar: "grid grid-cols-[1fr_auto_1fr] gap-2",
-    lead: "col-start-2 row-start-1",
-    items: "col-span-3 row-start-2 min-w-0 flex-wrap",
-    actions: "col-start-3 row-start-1 justify-self-end",
-  },
-  stack: {
-    bar: "flex flex-wrap gap-2",
-    lead: "basis-full",
-    items: "basis-full flex-wrap",
-    actions: "ml-auto",
-  },
+// useReflowingBar sets data-layout to row, rows or stack; row is the default
+const BAR_CLASSES = {
+  bar: "group/bar grid grid-cols-[max-content_1fr_max-content] gap-x-1.5 data-[layout=rows]:flex data-[layout=rows]:flex-wrap data-[layout=rows]:justify-end data-[layout=rows]:gap-y-2 data-[layout=stack]:flex data-[layout=stack]:flex-wrap data-[layout=stack]:gap-2",
+  lead: "basis-full",
+  items:
+    "justify-end justify-self-end group-data-[layout=rows]/bar:flex-wrap group-data-[layout=stack]/bar:flex-wrap group-data-[layout=stack]/bar:basis-full group-data-[layout=stack]/bar:justify-start",
+  actions: "group-data-[layout=stack]/bar:ml-auto",
 };
 
 const Transcripts = () => {
@@ -661,7 +645,6 @@ const Transcripts = () => {
   const activeSort = getSortLabel();
   const DirIcon = sortDirection === "desc" ? ArrowDownWideNarrow : ArrowUpNarrowWide;
   const sortName = activeSort ? `Sorted by ${activeSort.label}, ${activeSort.dir}` : undefined;
-  const barClasses = BAR_LAYOUT[reflow.layout];
 
   const hasNarrowingFilters = useMemo(
     () =>
@@ -874,9 +857,9 @@ const Transcripts = () => {
               {/* Filter bar */}
               <div
                 ref={reflow.bar}
-                className={`w-full items-center rounded-3xl bg-card dark:bg-zinc-900 border border-border px-3 py-2 sm:py-1.5 shadow-sm ${barClasses.bar}`}
+                className={`w-full content-start items-center rounded-3xl bg-card dark:bg-zinc-900 border border-border px-3 py-2 sm:py-1.5 shadow-sm ${BAR_CLASSES.bar}`}
               >
-                <div className={barClasses.lead}>
+                <div className={BAR_CLASSES.lead}>
                   <Tabs
                     value={activeTab}
                     className="min-w-0"
@@ -905,7 +888,7 @@ const Transcripts = () => {
 
                 <div
                   ref={reflow.items}
-                  className={`flex items-center gap-1.5 ${barClasses.items}`}
+                  className={`flex items-center gap-1.5 ${BAR_CLASSES.items}`}
                 >
                   <Select value={statusFilter} onValueChange={handleStatusFilterChange}>
                     <SelectTrigger className="w-[120px] bg-card h-8 rounded-full text-xs">
@@ -1113,7 +1096,7 @@ const Transcripts = () => {
 
                 <div
                   ref={reflow.actions}
-                  className={`flex shrink-0 items-center gap-1.5 whitespace-nowrap ${barClasses.actions}`}
+                  className={`flex shrink-0 items-center gap-1.5 whitespace-nowrap ${BAR_CLASSES.actions}`}
                 >
                   {/* Sort dropdown */}
                   <DropdownMenu>

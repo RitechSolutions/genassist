@@ -16,5 +16,5 @@ export function barLayout({
   gap,
 }: BarWidths): BarLayout {
   if (lead + gap + items + gap + actions <= inner) return "row";
-  return lead + gap * 2 + actions <= inner ? "rows" : "stack";
+  return items + gap + actions <= inner ? "rows" : "stack";
 }
