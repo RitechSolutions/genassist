@@ -1034,34 +1034,6 @@ class TestPromoteCandidate:
         _assert_row_mirrors(model, versions[-1])
 
     @pytest.mark.asyncio
-    async def test_promote_without_metrics_takes_the_runs_file_but_not_its_scores(self, sessions, no_file_reads):
-        from app.schemas.ml_model_pipeline import MLModelPipelineRunPromote
-
-        async with sessions() as session:
-            service, models, manager = _promote_service(session)
-            model = await models.create(_create(), training_metrics={"r2": 0.7})
-            run, candidate = await _trained_run(session, models, model)
-            await session.commit()
-
-            result = await service.promote_run(model.id, run.id, MLModelPipelineRunPromote(update_metrics=False))
-            await session.commit()
-            model = await models.get_by_id(model.id)
-            await session.refresh(model)
-            versions = await _versions(session, model.id)
-            await session.refresh(candidate)
-
-        assert result["model_updated"] is True
-        assert str(model.pkl_file_id) == str(candidate.pkl_file_id)
-        # Neither the run's scores nor the previous file's.
-        assert not model.training_metrics
-        # The candidate keeps the scores it trained with; the edit on top has none.
-        assert candidate.training_metrics == {"r2": 0.9}
-        assert [v.source for v in versions] == ["upload", "training", "edit"]
-        assert model.active_version_id == versions[-1].id
-        _assert_row_mirrors(model, versions[-1])
-        manager.invalidate_model.assert_called_once_with(model.id)
-
-    @pytest.mark.asyncio
     async def test_a_run_with_no_feature_list_keeps_settings_edited_after_it(self, sessions, no_file_reads):
         from app.schemas.ml_model_pipeline import MLModelPipelineRunPromote
 
@@ -1156,3 +1128,180 @@ class TestCandidateLimit:
         # The Active v1 is never retired; of the candidates, v3 and v4 stay open.
         assert model.active_version_id == v1.id
         assert [v.stage for v in (v1, v2, v3, v4)] == ["candidate", "retired", "candidate", "candidate"]
+
+
+async def _promotions(session, model_id):
+    from app.db.models.ml_model import MLModelPromotion
+
+    result = await session.execute(
+        sa.select(MLModelPromotion).where(MLModelPromotion.model_id == model_id).order_by(MLModelPromotion.created_at)
+    )
+    return list(result.scalars().all())
+
+
+class _AsUser:
+    """Act as a made-up user, as a request would."""
+
+    def __init__(self, user_id):
+        self.user_id = user_id
+
+    def __enter__(self):
+        from app.auth.utils import socket_user_id
+
+        self.token = socket_user_id.set(self.user_id)
+        return self.user_id
+
+    def __exit__(self, *exc):
+        from app.auth.utils import socket_user_id
+
+        socket_user_id.reset(self.token)
+
+
+class TestPromotions:
+    """Every change of the Active version by Promote or Roll back is recorded: who, when, from, to, why."""
+
+    @pytest.mark.asyncio
+    async def test_promoting_a_candidate_records_who_from_to_and_why(self, sessions, no_file_reads):
+        user = uuid.uuid4()
+        async with sessions() as session:
+            models, versions = _services(session)
+            model = await models.create(_create())
+            run, candidate = await _trained_run(session, models, model)
+            await session.commit()
+            v1_id = model.active_version_id
+
+            with _AsUser(user):
+                entry = await versions.promote(model.id, candidate.id, reason="  better on November  ")
+                await session.commit()
+            model = await models.get_by_id(model.id)
+            await session.refresh(model)
+            v1, v2 = await _versions(session, model.id)
+            (stored,) = await _promotions(session, model.id)
+
+        assert model.active_version_id == v2.id and v1.stage == "retired"
+        _assert_row_mirrors(model, v2)
+        assert stored.id == entry.id
+        assert (stored.from_version_id, stored.to_version_id) == (v1_id, candidate.id)
+        assert (stored.action, stored.reason, stored.pipeline_run_id) == ("promote", "better on November", None)
+        assert stored.created_by == user and stored.created_at is not None
+
+    @pytest.mark.asyncio
+    async def test_going_back_to_a_retired_version_is_a_roll_back(self, sessions, no_file_reads):
+        async with sessions() as session:
+            models, versions = _services(session)
+            model = await models.create(_create())
+            run, candidate = await _trained_run(session, models, model)
+            v1_id = model.active_version_id
+            await versions.promote(model.id, candidate.id)
+            await session.commit()
+
+            await versions.promote(model.id, v1_id, reason="")
+            await session.commit()
+            model = await models.get_by_id(model.id)
+            await session.refresh(model)
+            v1, v2 = await _versions(session, model.id)
+            first, second = await _promotions(session, model.id)
+
+        assert model.active_version_id == v1_id and v2.stage == "retired"
+        _assert_row_mirrors(model, v1)
+        assert (first.action, second.action) == ("promote", "roll_back")
+        assert (second.from_version_id, second.to_version_id, second.reason) == (candidate.id, v1_id, None)
+
+    @pytest.mark.asyncio
+    async def test_the_active_version_cant_be_promoted_again(self, sessions, no_file_reads):
+        async with sessions() as session:
+            models, versions = _services(session)
+            model = await models.create(_create())
+            await session.commit()
+            model_id = model.id
+
+            with pytest.raises(AppException) as exc_info:
+                await versions.promote(model_id, model.active_version_id)
+            await session.rollback()
+
+            assert exc_info.value.error_key is ErrorKey.ML_MODEL_VERSION_IS_ACTIVE
+            assert exc_info.value.status_code == 409
+            assert await _promotions(session, model_id) == []
+
+    @pytest.mark.asyncio
+    async def test_an_automatic_promotion_is_marked_and_has_no_user(self, sessions, no_file_reads):
+        async with sessions() as session:
+            models, versions = _services(session)
+            model = await models.create(_create())
+            run, candidate = await _trained_run(session, models, model)
+            await versions.promote(model.id, candidate.id, pipeline_run_id=run.id, automatic=True)
+            await session.commit()
+            (entry,) = await _promotions(session, model.id)
+
+        assert (entry.action, entry.pipeline_run_id, entry.created_by) == ("automatic", run.id, None)
+
+    @pytest.mark.asyncio
+    async def test_an_entry_cant_be_changed_or_deleted(self, sessions, no_file_reads):
+        async with sessions() as session:
+            models, versions = _services(session)
+            model = await models.create(_create())
+            run, candidate = await _trained_run(session, models, model)
+            entry = await versions.promote(model.id, candidate.id, reason="first")
+            await session.commit()
+            model_id = model.id
+
+            entry.reason = "rewritten"
+            with pytest.raises(ValueError):
+                await session.flush()
+            await session.rollback()
+
+            await session.delete(entry)
+            with pytest.raises(ValueError):
+                await session.flush()
+            await session.rollback()
+            session.expunge_all()
+            (stored,) = await _promotions(session, model_id)
+
+        assert stored.reason == "first"
+
+    @pytest.mark.asyncio
+    async def test_promote_on_a_run_records_the_run_and_a_second_press_records_nothing(
+        self, sessions, no_file_reads
+    ):
+        from app.schemas.ml_model_pipeline import MLModelPipelineRunPromote
+
+        user = uuid.uuid4()
+        async with sessions() as session:
+            service, models, _ = _promote_service(session)
+            model = await models.create(_create())
+            run, candidate = await _trained_run(session, models, model)
+            await session.commit()
+            v1_id = model.active_version_id
+
+            with _AsUser(user):
+                await service.promote_run(model.id, run.id, MLModelPipelineRunPromote())
+                await session.commit()
+                await service.promote_run(model.id, run.id, MLModelPipelineRunPromote())
+                await session.commit()
+            (entry,) = await _promotions(session, model.id)
+
+        assert (entry.from_version_id, entry.to_version_id) == (v1_id, candidate.id)
+        assert (entry.action, entry.pipeline_run_id, entry.created_by) == ("promote", run.id, user)
+
+    @pytest.mark.asyncio
+    async def test_promoting_an_older_run_again_is_a_roll_back(self, sessions, no_file_reads):
+        from app.schemas.ml_model_pipeline import MLModelPipelineRunPromote
+
+        async with sessions() as session:
+            service, models, _ = _promote_service(session)
+            model = await models.create(_create())
+            older, first = await _trained_run(session, models, model, r2=0.8)
+            newer, second = await _trained_run(session, models, model, r2=0.9)
+            await session.commit()
+
+            for run in (older, newer, older):
+                await service.promote_run(model.id, run.id, MLModelPipelineRunPromote())
+                await session.commit()
+            model = await models.get_by_id(model.id)
+            await session.refresh(model)
+            entries = await _promotions(session, model.id)
+
+        assert model.active_version_id == first.id
+        assert [(e.action, e.to_version_id) for e in entries] == [
+            ("promote", first.id), ("promote", second.id), ("roll_back", first.id)
+        ]

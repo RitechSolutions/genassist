@@ -3,6 +3,7 @@ import uuid
 from typing import Optional
 
 from sqlalchemy import Enum as SQLEnum
+from sqlalchemy import event
 from sqlalchemy import CheckConstraint, ForeignKey, Index, Integer, String, Text, UniqueConstraint
 from sqlalchemy.dialects.postgresql import ARRAY, JSONB, UUID
 from sqlalchemy.orm import Mapped, mapped_column, relationship
@@ -116,3 +117,43 @@ class MLModelVersion(Base):
     recipe: Mapped[Optional[dict]] = mapped_column(JSONB, nullable=True)
 
     model = relationship("MLModel", back_populates="versions", foreign_keys=[model_id])
+
+
+PROMOTION_ACTIONS = ("promote", "roll_back", "automatic")
+
+
+class MLModelPromotion(Base):
+    """One change of a model's Active version: from which version to which, and why.
+
+    created_by and created_at say who made the change and when. Rows are only
+    added: nothing in the app updates or deletes one, and the ORM refuses to.
+    """
+
+    __tablename__ = "ml_model_promotions"
+    __table_args__ = (
+        CheckConstraint(f"action IN {PROMOTION_ACTIONS}", name="ck_ml_model_promotions_action"),
+        Index("ix_ml_model_promotions_model_created", "model_id", "created_at"),
+    )
+
+    model_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("ml_models.id", ondelete="CASCADE"), nullable=False
+    )
+    from_version_id: Mapped[Optional[uuid.UUID]] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("ml_model_versions.id", ondelete="SET NULL"), nullable=True
+    )
+    to_version_id: Mapped[Optional[uuid.UUID]] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("ml_model_versions.id", ondelete="SET NULL"), nullable=True
+    )
+    action: Mapped[str] = mapped_column(String(16), nullable=False)
+    reason: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
+    pipeline_run_id: Mapped[Optional[uuid.UUID]] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("ml_model_pipeline_runs.id", ondelete="SET NULL"), nullable=True
+    )
+
+
+def _refuse_change(mapper, connection, target):
+    raise ValueError("A promotion entry can't be changed or deleted.")
+
+
+event.listen(MLModelPromotion, "before_update", _refuse_change)
+event.listen(MLModelPromotion, "before_delete", _refuse_change)

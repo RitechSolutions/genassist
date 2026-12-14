@@ -8,7 +8,7 @@ from sqlalchemy.future import select
 
 from app.core.exceptions.error_messages import ErrorKey
 from app.core.exceptions.exception_classes import AppException
-from app.db.models.ml_model import MLModel, MLModelVersion
+from app.db.models.ml_model import MLModel, MLModelPromotion, MLModelVersion
 from app.db.models.ml_model_pipeline import MLModelPipelineRun
 from app.db.models.workflow import WorkflowModel
 from app.repositories.db_repository import DbRepository
@@ -177,3 +177,18 @@ class MLModelVersionsRepository(DbRepository[MLModelVersion]):
             .execution_options(synchronize_session="fetch")
         )
         return result.rowcount or 0
+
+    async def add_promotion(self, promotion: MLModelPromotion) -> MLModelPromotion:
+        async with self.db.begin_nested():
+            self.db.add(promotion)
+            await self.db.flush()
+        return promotion
+
+    async def list_promotions(self, model_id: UUID) -> List[MLModelPromotion]:
+        """The model's promotions and roll backs, newest first."""
+        result = await self.db.execute(
+            select(MLModelPromotion)
+            .where(MLModelPromotion.model_id == model_id)
+            .order_by(MLModelPromotion.created_at.desc(), MLModelPromotion.id.desc())
+        )
+        return list(result.scalars().all())

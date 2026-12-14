@@ -23,7 +23,7 @@ from sqlalchemy.orm import Session
 from app.core.exceptions.error_messages import ErrorKey
 from app.core.exceptions.exception_classes import AppException
 from app.core.utils.model_validator import ML_MODELS_DIR, resolve_model_path
-from app.db.models.ml_model import MLModel, MLModelVersion
+from app.db.models.ml_model import MLModel, MLModelPromotion, MLModelVersion
 from app.repositories.ml_model_versions import MLModelVersionsRepository
 
 logger = logging.getLogger(__name__)
@@ -337,6 +337,68 @@ class MLModelVersionsService:
             setattr(model, field, value)
         await self._make_active(model, version)
         return version
+
+    async def promote(
+        self,
+        model_id: UUID,
+        version_id: UUID,
+        *,
+        reason: Optional[str] = None,
+        pipeline_run_id: Optional[UUID] = None,
+        automatic: bool = False,
+    ) -> MLModelPromotion:
+        """Make a version Active and record who did it, when, from which version and why.
+
+        Promote, Roll back, Promote on a pipeline run and automatic promotions all
+        come here. A retired version going Active again is a roll back; a
+        candidate is a promotion. The Active version can't be promoted again.
+        Call in the caller's transaction; the caller clears the model cache.
+        """
+        model = await self.repository.lock_model(model_id)
+        version = await self.repository.get_for_model(model_id, version_id)
+        if model.active_version_id == version.id:
+            raise AppException(
+                error_key=ErrorKey.ML_MODEL_VERSION_IS_ACTIVE,
+                status_code=409,
+                error_detail="This version is already Active.",
+            )
+        if automatic:
+            action = "automatic"
+        else:
+            action = "roll_back" if version.stage == "retired" else "promote"
+        from_version_id = model.active_version_id
+        await self.activate(model_id, version.id)
+        # A newer model is live: older candidates are no longer on offer.
+        await self.retire_candidates_before(model_id, version)
+        return await self.record_promotion(
+            model_id, from_version_id, version.id, action, reason=reason, pipeline_run_id=pipeline_run_id
+        )
+
+    async def record_promotion(
+        self,
+        model_id: UUID,
+        from_version_id: Optional[UUID],
+        to_version_id: UUID,
+        action: str,
+        *,
+        reason: Optional[str] = None,
+        pipeline_run_id: Optional[UUID] = None,
+    ) -> MLModelPromotion:
+        """Write the entry for a change of the Active version that has been made."""
+        reason = (reason or "").strip() or None
+        return await self.repository.add_promotion(
+            MLModelPromotion(
+                model_id=model_id,
+                from_version_id=from_version_id,
+                to_version_id=to_version_id,
+                action=action,
+                reason=reason,
+                pipeline_run_id=pipeline_run_id,
+            )
+        )
+
+    async def list_promotions(self, model_id: UUID) -> List[MLModelPromotion]:
+        return await self.repository.list_promotions(model_id)
 
     async def retire(self, model_id: UUID, version_id: UUID) -> MLModelVersion:
         """Retire a version that isn't Active. Its file is kept."""
