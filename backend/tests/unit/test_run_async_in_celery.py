@@ -122,3 +122,52 @@ class TestFlushNotifications:
         )
         await asyncio.wait_for(flush_notifications(timeout=0.05), timeout=1)
         never.set()
+
+
+class TestCachedLlmHttpClients:
+    """Evaluation runs: the first case of every run after the first failed with "Connection error."
+
+    LangChain caches one async HTTP client per process; it stayed bound to the previous
+    task's (closed) event loop, so the next task's first model call died on
+    "RuntimeError: Event loop is closed".
+    """
+
+    @pytest.mark.parametrize(
+        "module_name, attribute, kwargs",
+        [
+            ("langchain_openai.chat_models._client_utils", "_cached_async_httpx_client",
+             {"base_url": None, "timeout": None}),
+            ("langchain_anthropic._client_utils", "_get_default_async_httpx_client",
+             {"base_url": None}),
+        ],
+    )
+    def test_each_task_gets_its_own_model_http_client(self, module_name, attribute, kwargs):
+        module = pytest.importorskip(module_name)
+        cached = getattr(module, attribute)
+        assert (module_name, attribute) in base._CACHED_ASYNC_LLM_HTTP_CLIENTS
+        cached.cache_clear()
+
+        async def client_of_this_task():
+            return cached(**kwargs)
+
+        with patch.object(base, "disconnect_async_redis_pools", AsyncMock()):
+            first = base.run_async_in_celery(client_of_this_task())
+            second = base.run_async_in_celery(client_of_this_task())
+
+        assert first is not second
+        # Not kept for the next task either.
+        assert cached.cache_info().currsize == 0
+
+    def test_a_client_cached_outside_a_task_is_not_reused_inside_one(self):
+        module = pytest.importorskip("langchain_openai.chat_models._client_utils")
+        stale = module._cached_async_httpx_client(None, None)
+
+        async def client_of_this_task():
+            return module._cached_async_httpx_client(None, None)
+
+        with patch.object(base, "disconnect_async_redis_pools", AsyncMock()):
+            assert base.run_async_in_celery(client_of_this_task()) is not stale
+
+    def test_an_integration_that_is_not_installed_or_imported_is_skipped(self):
+        with patch.object(base, "_CACHED_ASYNC_LLM_HTTP_CLIENTS", (("not_a_real_module", "cache"),)):
+            base.reset_cached_llm_http_clients()

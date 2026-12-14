@@ -7,7 +7,7 @@ import Testing
 /// (errSecMissingEntitlement); these tests then skip instead of failing.
 private let keychainIsAvailable: Bool = {
     let probe = KeychainStore(service: "GenassistChatIOSTests.probe")
-    defer { probe.removeValue(forKey: "probe") }
+    defer { probe.remove(forKey: "probe") }
     return probe.set(Data("probe".utf8), forKey: "probe")
 }()
 
@@ -22,14 +22,14 @@ struct KeychainStoreTests {
     }
 
     @Test func savesAndReadsBackData() {
-        defer { store.removeValue(forKey: key) }
+        defer { store.remove(forKey: key) }
         let data = Data("{\"agentId\":\"a1\"}".utf8)
         #expect(store.set(data, forKey: key))
         #expect(store.data(forKey: key) == data)
     }
 
     @Test func replacesAnEarlierValue() {
-        defer { store.removeValue(forKey: key) }
+        defer { store.remove(forKey: key) }
         store.set(Data("first".utf8), forKey: key)
         store.set(Data("second".utf8), forKey: key)
         #expect(store.data(forKey: key) == Data("second".utf8))
@@ -37,14 +37,15 @@ struct KeychainStoreTests {
 
     @Test func removeDeletesTheValue() {
         store.set(Data("value".utf8), forKey: key)
-        store.removeValue(forKey: key)
+        #expect(store.remove(forKey: key))
         #expect(store.data(forKey: key) == nil)
+        #expect(store.remove(forKey: key), "removing a missing value still succeeds")
     }
 
     @Test func keysAreKeptApart() {
         defer {
-            store.removeValue(forKey: "a")
-            store.removeValue(forKey: "b")
+            store.remove(forKey: "a")
+            store.remove(forKey: "b")
         }
         store.set(Data("A".utf8), forKey: "a")
         store.set(Data("B".utf8), forKey: "b")

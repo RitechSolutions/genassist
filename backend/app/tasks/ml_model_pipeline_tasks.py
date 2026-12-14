@@ -157,11 +157,52 @@ def _notify_run_failed(tenant_id: str, run_id: UUID) -> None:
     )
 
 
+async def _commit_run_writes(run_id: UUID) -> bool:
+    """Commit what the run's nodes wrote (Train Model's candidate version and
+    file record) before the run is marked COMPLETED or FAILED.
+
+    The nodes write through the task's request-scoped session, which otherwise
+    commits only after this task returns: the run would show as completed before
+    its candidate exists (a Promote then would find none), and a failed run's
+    candidates would not yet be visible to be retired.
+
+    Returns False when they could not be saved (they are rolled back), so the
+    run is marked FAILED rather than COMPLETED without its model.
+    """
+    from app.core.utils.db_connection_utils import commit_scope_session, rollback_scope_session
+
+    try:
+        await commit_scope_session(context="ml_pipeline_run")
+        return True
+    except Exception as e:
+        logger.error(f"Could not save what pipeline run {run_id} wrote: {e}")
+        await rollback_scope_session(context="ml_pipeline_run")
+        return False
+
+
+async def _retire_failed_run_candidates(session, run_id: UUID) -> None:
+    """Retire the candidate versions a failed run registered, in the session's
+    transaction: a failed run can't be promoted, so its model is not offered."""
+    from app.repositories.ml_model_versions import MLModelVersionsRepository
+    from app.services.ml_model_versions import MLModelVersionsService
+
+    try:
+        # A savepoint, so a failure here can't stop the run being marked failed.
+        async with session.begin_nested():
+            retired = await MLModelVersionsService(MLModelVersionsRepository(session)).retire_run_candidates(run_id)
+    except Exception as e:
+        logger.error(f"Could not retire the candidate versions of failed pipeline run {run_id}: {e}")
+        return
+    if retired:
+        logger.info(f"Retired {retired} candidate version(s) of failed pipeline run {run_id}")
+
+
 async def _fail_abandoned_run(run_repository, session, run_id: UUID, tenant_id: str) -> None:
     """Fail a run whose worker was lost instead of running it a second time."""
     await run_repository.update_status(
         run_id, PipelineRunStatus.FAILED, error_message=ABANDONED_RUN_ERROR
     )
+    await _retire_failed_run_candidates(session, run_id)
     await session.commit()
     _notify_run_failed(tenant_id, run_id)
 
@@ -281,6 +322,9 @@ async def execute_pipeline_run_async(run_id: UUID):
                     ),
                 )
 
+                if not await _commit_run_writes(run_id):
+                    raise Exception("Could not save the model this run trained")
+
                 # Extract execution results
                 execution_output = state.format_state_as_response()
 
@@ -319,6 +363,7 @@ async def execute_pipeline_run_async(run_id: UUID):
                         execution_output=execution_output,
                         execution_id=UUID(state.execution_id) if state.execution_id else None,
                     )
+                    await _retire_failed_run_candidates(session, run_id)
                     await session.commit()
                     _notify_run_failed(tenant_id, run_id)
                     logger.error(f"Pipeline run {run_id} failed: {error_message}")
@@ -345,9 +390,11 @@ async def execute_pipeline_run_async(run_id: UUID):
                 try:
                     # Clear any failed-transaction state before writing FAILED.
                     await session.rollback()
+                    await _commit_run_writes(run_id)
                     await run_repository.update_status(
                         run_id, PipelineRunStatus.FAILED, error_message=str(e)
                     )
+                    await _retire_failed_run_candidates(session, run_id)
                     await session.commit()
                     _notify_run_failed(tenant_id, run_id)
                 except AppException as update_error:

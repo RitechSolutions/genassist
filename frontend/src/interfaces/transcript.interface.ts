@@ -75,6 +75,15 @@ export interface BackendTranscript {
   thumbs_up_count?: number;
   thumbs_down_count?: number;
   custom_attributes?: Record<string, string> | null;
+  slowest_reply_ms?: number | null;
+  total_cost_usd?: number | null;
+  cost_incomplete?: boolean | null;
+}
+
+export interface ReplyStats {
+  slowestReplyMs: number | null;
+  totalCostUsd: number | null;
+  costIncomplete: boolean;
 }
 
 export interface TranscriptMetrics {
@@ -136,6 +145,7 @@ export interface Transcript {
   thumbs_up_count?: number;
   thumbs_down_count?: number;
   custom_attributes?: Record<string, string> | null;
+  replyStats?: ReplyStats;
   /** UI-only: newest message text from a websocket update, ahead of `messages` until a refetch. */
   last_message_preview?: string;
 }
