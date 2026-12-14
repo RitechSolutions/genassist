@@ -35,6 +35,7 @@ from app.core.tenant_scope import get_tenant_context
 from app.core.turn_stream_response import stream_turn
 from app.core.utils.background_tasks import spawn
 from app.core.utils.bi_utils import increment_feedback
+from app.core.utils.html_utils import clean_disclaimer_html
 from app.core.utils.enums.conversation_status_enum import ConversationStatus
 from app.core.utils.enums.gdpr_delete_mode_enum import GdprDeleteMode
 from app.core.utils.enums.message_feedback_enum import Feedback
@@ -271,6 +272,11 @@ async def get_agent_info(
     return json_response
 
 
+def _resolved_disclaimer_html(resolved: dict[str, str | None], agent_prefix: str) -> str | None:
+    """Translated disclaimers are stored outside the agent schema, so clean them here."""
+    return clean_disclaimer_html(resolved.get(f"{agent_prefix}.input_disclaimer_html"))
+
+
 @router.get(
     "/in-progress/agent-chat-locales",
     dependencies=[
@@ -326,7 +332,7 @@ async def get_agent_chat_locales(
         resolved = await translations_service.resolve_many_for_lang(translation_items, code)
         welcome_message = resolved.get(f"{agent_prefix}.welcome_message")
         welcome_title = resolved.get(f"{agent_prefix}.welcome_title")
-        input_disclaimer_html = resolved.get(f"{agent_prefix}.input_disclaimer_html")
+        input_disclaimer_html = _resolved_disclaimer_html(resolved, agent_prefix)
         resolved_queries = [
             resolved.get(f"{agent_prefix}.possible_queries.{idx}") or query for idx, query in enumerate(possible_queries)
         ]
@@ -501,7 +507,7 @@ async def start(
 
     welcome_message = resolved.get(f"{agent_prefix}.welcome_message")
     welcome_title = resolved.get(f"{agent_prefix}.welcome_title")
-    input_disclaimer_html = resolved.get(f"{agent_prefix}.input_disclaimer_html")
+    input_disclaimer_html = _resolved_disclaimer_html(resolved, agent_prefix)
     resolved_queries = [
         resolved.get(f"{agent_prefix}.possible_queries.{idx}") or query for idx, query in enumerate(possible_queries)
     ]
