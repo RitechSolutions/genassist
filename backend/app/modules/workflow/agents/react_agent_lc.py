@@ -11,6 +11,7 @@ from langgraph.types import Command
 from app.modules.workflow.agents.base_tool import BaseTool
 from app.modules.workflow.agents.base_tool_agent import BaseToolAgent
 from app.modules.workflow.agents.memory import history_text
+from app.modules.workflow.agents.first_tool_call import FirstToolCallMiddleware
 from app.core.utils.llm_usage_utils import extract_usage_from_aimessage
 from app.modules.workflow.agents.agent_utils import (
     create_error_response,
@@ -124,11 +125,16 @@ def without_tool_calls(response: Any) -> Any:
     return _reply_instead(ai, _message_text(ai.content).strip() or OUT_OF_CALLS_REPLY)
 
 
+# Where providers report how a reply ended.
+STOP_REASON_KEYS = ("stop_reason", "finish_reason", "stopReason")
+
+
 def was_truncated(message: Any) -> bool:
     """Whether the provider cut this reply off at its output limit (max_tokens)"""
     metadata = getattr(message, "response_metadata", None) or {}
-    stop = str(metadata.get("stop_reason") or metadata.get("finish_reason") or "").lower()
-    return stop in ("max_tokens", "length")
+    reported = [metadata[key] for key in STOP_REASON_KEYS if metadata.get(key)]
+    stop_reason = str(reported[0]).lower() if reported else ""
+    return stop_reason in ("max_tokens", "length")
 
 
 def _configured_max_tokens(model: Any) -> Optional[int]:
@@ -265,6 +271,8 @@ class ReActAgentLC(BaseToolAgent):
         verbose: bool = False,
         max_iterations: int = 5,
         on_token: Optional["TokenSink"] = None,
+        first_tool: Optional[str] = None,
+        user_message: Optional[str] = None,
     ):
         """Initialize a LangGraph ReAct agent
 
@@ -277,6 +285,8 @@ class ReActAgentLC(BaseToolAgent):
             verbose: Whether to enable verbose logging of reasoning cycles
             max_iterations: Maximum number of reasoning/action cycles
             on_token: Called with (model call id, text) as this agent's own model calls write
+            first_tool: Name of a tool the agent calls before answering each message
+            user_message: What the user typed, given to ``first_tool`` when the model does not write its input
         """
         super().__init__(
             llm_model,
@@ -286,6 +296,8 @@ class ReActAgentLC(BaseToolAgent):
             max_iterations=max_iterations,
         )
         self.on_token = on_token
+        self.first_tool = first_tool
+        self.user_message = user_message
 
         # Convert BaseTool instances to LangChain StructuredTool instances
         self.lc_tools = self._convert_tools_to_langchain(self.tools)
@@ -410,20 +422,26 @@ class ReActAgentLC(BaseToolAgent):
         """
         return 2 * (self.max_iterations + 1) + 1
 
+    def _middleware(self) -> List[AgentMiddleware]:
+        """The agent's middleware; the first-tool step sits innermost so the budget counts its call."""
+        middleware: List[AgentMiddleware] = [
+            RetryOnToolErrorMiddleware(),
+            HistorySystemContentMiddleware(),
+            TruncatedToolCallMiddleware(),
+            # maxIterations tool rounds, then one call for the reply (see the class).
+            ModelCallBudgetMiddleware(self.max_iterations + 1),
+        ]
+        if self.first_tool:
+            middleware.append(FirstToolCallMiddleware(self.first_tool, self.user_message))
+        return middleware
+
     def _create_langgraph_agent(self):
         """Create the LangGraph React agent executor"""
-        # Create the agent with system prompt
         agent_executor = create_agent(
             model=self.llm_model,
             tools=self.lc_tools,
             system_prompt=self.system_prompt,
-            middleware=[
-                RetryOnToolErrorMiddleware(),
-                HistorySystemContentMiddleware(),
-                TruncatedToolCallMiddleware(),
-                # maxIterations tool rounds, then one call for the reply (see the class).
-                ModelCallBudgetMiddleware(self.max_iterations + 1),
-            ],
+            middleware=self._middleware(),
         )
 
         return agent_executor

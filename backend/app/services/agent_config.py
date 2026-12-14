@@ -328,6 +328,9 @@ class AgentConfigService:
 
         return agent_read
 
+    async def is_agent_user(self, user_id: UUID) -> bool:
+        return await self.repository.is_agent_user(user_id)
+
     async def upload_welcome_image(
         self, agent_id: UUID, image_data: bytes
     ) -> AgentModel:

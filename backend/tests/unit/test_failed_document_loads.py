@@ -151,7 +151,9 @@ async def test_s3_file_that_failed_to_load_stays_in_the_input_folder():
     assert result["processed_kbs"] == 1
     assert result["failed_kb"] == 1
     assert result["status"] == "error"
-    assert result["message"].startswith("1 file(s) could not be loaded")
+    assert result["message"] == (
+        "1 of 2 file(s) were not synced. in/b.txt: b.txt was not loaded into the knowledge base (vector)."
+    )
 
 
 @pytest.mark.asyncio
@@ -248,21 +250,43 @@ async def test_s3_file_without_readable_text_is_moved_but_not_counted_as_process
 
 
 @pytest.mark.asyncio
-async def test_s3_file_that_cannot_be_downloaded_stops_the_run_as_before():
-    with pytest.raises(RuntimeError, match="connection reset"):
-        await _run_s3_output_sync({"a.txt": {"vector": True}, "b.txt": {"vector": True}}, download_errors={"a.txt"})
+async def test_s3_file_that_cannot_be_downloaded_is_reported_and_the_next_file_still_syncs():
+    result, moved, _ = await _run_s3_output_sync(
+        {"a.txt": {"vector": True}, "b.txt": {"vector": True}}, download_errors={"a.txt"}
+    )
+
+    assert moved == ["in/b.txt"]
+    assert result["processed_kbs"] == 1
+    assert result["failed_kb"] == 1
+    assert result["message"] == "1 of 2 file(s) were not synced. in/a.txt: unexpected error (RuntimeError)."
 
 
 @pytest.mark.asyncio
-async def test_s3_file_that_cannot_be_moved_stops_the_run_as_before():
-    with pytest.raises(PermissionError, match="access denied"):
-        await _run_s3_output_sync({"a.txt": {"vector": True}}, move_error=PermissionError("access denied"))
+async def test_s3_file_that_cannot_be_moved_is_reported_as_loaded_but_not_moved():
+    result, moved, rag_manager = await _run_s3_output_sync(
+        {"a.txt": {"vector": True}}, move_error=PermissionError("access denied")
+    )
+
+    assert rag_manager.add_document.await_count == 1
+    assert result["failed_kb"] == 1
+    assert result["message"] == (
+        "1 of 1 file(s) were not synced. in/a.txt: loaded into the knowledge base, but not moved to the output "
+        "folder: unexpected error (PermissionError)."
+    )
 
 
 @pytest.mark.asyncio
-async def test_s3_output_sync_stops_when_the_stores_cannot_be_reached():
-    with pytest.raises(KnowledgeBaseUnavailableError):
-        await _run_s3_output_sync({"a.txt": {"vector": True}}, store_available=False)
+async def test_s3_output_sync_stops_with_a_message_when_the_stores_cannot_be_reached():
+    from app.tasks.kb_batch_tasks import KNOWLEDGE_BASE_UNREACHABLE
+
+    result, moved, rag_manager = await _run_s3_output_sync(
+        {"a.txt": {"vector": True}, "b.txt": {"vector": True}}, store_available=False
+    )
+
+    assert moved == []
+    assert rag_manager.add_document.await_count == 1
+    assert result["status"] == "error"
+    assert result["message"] == KNOWLEDGE_BASE_UNREACHABLE
 
 
 def _scheduled_kb(kb_type, **fields):

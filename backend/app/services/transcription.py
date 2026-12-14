@@ -77,7 +77,11 @@ async def _transcribe_single_chunk(
     )
     resp.raise_for_status()
 
-    result = resp.json()
+    try:
+        result = resp.json()
+    except ValueError as e:
+        logger.warning(f"Failed to parse JSON response for chunk {chunk_path}: {e}")
+        raise AppException(ErrorKey.ERROR_RESPONSE_FORMAT)
     if not isinstance(result, dict):
         raise AppException(ErrorKey.ERROR_RESPONSE_FORMAT)
     if result.get("error"):
@@ -235,7 +239,7 @@ async def transcribe_audio_whisper(
         form_fields = {"model": whisper_model, "whisper_options": whisper_options}
 
         async with httpx.AsyncClient(
-                timeout=httpx.Timeout(settings.DEFAULT_TIMEOUT, connect=settings.CONNECT_TIMEOUT),
+                timeout=httpx.Timeout(settings.WHISPER_TIMEOUT_SECONDS, connect=settings.CONNECT_TIMEOUT),
                 limits=httpx.Limits(
                     max_connections=settings.MAX_CONNECTIONS,
                     max_keepalive_connections=settings.MAX_KEEPALIVE_CONNECTIONS,
@@ -263,6 +267,18 @@ async def transcribe_audio_whisper(
         logger.error(f"Audio file not found: {e}")
         raise AppException(ErrorKey.FILE_NOT_FOUND)
 
+    except httpx.HTTPStatusError as e:
+        logger.error(f"HTTP error during chunked transcription: {e.response.status_code} - {e.response.text}")
+        raise AppException(ErrorKey.ERROR_RETURN_WHISPER_SERVICE)
+
+    except (httpx.ConnectTimeout, httpx.ConnectError):
+        logger.error(f"Failed to connect to Whisper service at {settings.WHISPER_TRANSCRIBE_SERVICE}")
+        raise AppException(ErrorKey.ERROR_CONNECTING_WHISPER_SERVICE)
+
+    except httpx.TimeoutException:
+        logger.error(f"Timeout during chunked transcription of {source_info}")
+        raise AppException(ErrorKey.ERROR_TIMEOUT_WHISPER_SERVICE)
+
     except Exception as e:
         logger.error(f"Unexpected error during chunked transcription: {e}")
         raise AppException(ErrorKey.INTERNAL_ERROR, status_code=500)
@@ -283,7 +299,7 @@ async def _transcribe_single_file(
 
     try:
         async with httpx.AsyncClient(
-                timeout=httpx.Timeout(settings.DEFAULT_TIMEOUT, connect=settings.CONNECT_TIMEOUT),
+                timeout=httpx.Timeout(settings.WHISPER_TIMEOUT_SECONDS, connect=settings.CONNECT_TIMEOUT),
                 limits=httpx.Limits(
                         max_connections=settings.MAX_CONNECTIONS,
                         max_keepalive_connections=settings.MAX_KEEPALIVE_CONNECTIONS
@@ -319,13 +335,13 @@ async def _transcribe_single_file(
                 logger.error(f"HTTP error during transcription: {e.response.status_code} - {e.response.text}")
                 raise AppException(ErrorKey.ERROR_RETURN_WHISPER_SERVICE)
 
+            except (httpx.ConnectTimeout, httpx.ConnectError):
+                logger.error(f"Failed to connect to Whisper service at {settings.WHISPER_TRANSCRIBE_SERVICE}")
+                raise AppException(ErrorKey.ERROR_CONNECTING_WHISPER_SERVICE)
+
             except httpx.TimeoutException:
                 logger.error(f"Timeout during transcription of {source_info}")
                 raise AppException(ErrorKey.ERROR_TIMEOUT_WHISPER_SERVICE)
-
-            except httpx.ConnectError:
-                logger.error(f"Failed to connect to Whisper service at {settings.WHISPER_TRANSCRIBE_SERVICE}")
-                raise AppException(ErrorKey.ERROR_CONNECTING_WHISPER_SERVICE)
 
     except AppException:
         raise

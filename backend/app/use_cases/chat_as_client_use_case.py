@@ -2,6 +2,7 @@ import asyncio
 import base64
 import json
 import logging
+import time
 from datetime import datetime, timezone
 from typing import Any, Optional
 from uuid import UUID
@@ -324,6 +325,7 @@ async def process_conversation_update_with_agent(
 
     Returns the updated conversation as ConversationModel.
     """
+    turn_started = time.perf_counter()
     datadog_observability.tag_conversation(conversation_id)
     service = injector.get(ConversationService)
     socket_connection_manager = injector.get(SocketConnectionManager)
@@ -382,6 +384,12 @@ async def process_conversation_update_with_agent(
             model.metadata = {}
 
         model.metadata["thread_id"] = str(conversation_id)
+
+        # Only the live voice route may supply live_result; a client's copy would replace the agent's reply.
+        if not live_voice:
+            model.metadata = {
+                key: value for key, value in model.metadata.items() if "live_result" not in key.split(".")
+            }
 
         # Inject audio data into metadata for the workflow engine (base64, in-memory only)
         if audio_bytes:
@@ -442,6 +450,7 @@ async def process_conversation_update_with_agent(
 
         # Set formatted agent message in transcript
         now = datetime.now(timezone.utc)
+        response_time_ms = None if live_voice else round((time.perf_counter() - turn_started) * 1000)
         elapsed_seconds = (now - conversation.created_at).total_seconds()
 
         transcript_object = _build_agent_transcript_segment(
@@ -474,6 +483,7 @@ async def process_conversation_update_with_agent(
                     transcript_message_id=last_message.id,
                     agent_response=agent_response,
                     workflow_execution_id=agent_response.get("row_agent_response", {}).get("execution_id"),
+                    response_time_ms=response_time_ms,
                 )
                 # Fire incremental analytics update in background
                 spawn(update_stats_incrementally(agent_response), name=f"analytics:turn:{conversation_id}")

@@ -16,6 +16,11 @@ export function isFieldVisible(field: Pick<FieldSchema, 'conditional'>, values: 
   return values[field.conditional.field] === field.conditional.value;
 }
 
+/** A field goes on the Advanced tab when the schema marks it so; without a mark, when it is optional. */
+export function isAdvancedField(field: Pick<FieldSchema, 'advanced' | 'required'>): boolean {
+  return field.advanced ?? !field.required;
+}
+
 /**
  * Collect the schema-declared default values for a set of fields, so a form can
  * seed them into its state (making conditional fields keyed off a defaulted

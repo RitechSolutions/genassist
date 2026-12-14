@@ -19,6 +19,7 @@ from app.auth.dependencies_agent_security import (
 from app.auth.dependencies_conversations import (
     auth_for_conversation_update,
     permissions_for_conversation,
+    require_visible_conversation,
     socket_auth_conversation,
 )
 from app.auth.utils import get_current_auth_mode, get_current_user_id
@@ -51,6 +52,7 @@ from app.middlewares.rate_limit_middleware import (
 from app.modules.websockets.socket_connection_manager import SocketConnectionManager
 from app.modules.websockets.socket_room_enum import SocketRoomType
 from app.schemas.agent import AgentRead
+from app.schemas.agent_response_log import AgentResponseLogSummaryRead
 from app.schemas.conversation import (
     ConversationPaginatedResponse,
     ConversationRead,
@@ -404,6 +406,7 @@ async def get_topic_options(
     dependencies=[
         Depends(auth),
         Depends(permissions_for_conversation(P.Conversation.READ)),
+        Depends(require_visible_conversation),
     ],
 )
 async def get(
@@ -1274,9 +1277,11 @@ async def add_conversation_feedback(
 
 @router.get(
     "/{conversation_id}/agent-response-logs",
+    response_model=list[AgentResponseLogSummaryRead],
     dependencies=[
         Depends(auth),
         Depends(permissions(P.Conversation.READ)),
+        Depends(require_visible_conversation),
     ],
 )
 async def get_agent_response_logs_by_conversation(
@@ -1287,21 +1292,7 @@ async def get_agent_response_logs_by_conversation(
     Return token usage and cost for each agent message in the conversation.
     Used by the Transcript dialog to display per-message costs when the switch is enabled.
     """
-    from app.schemas.filter import AgentResponseLogFilter
-
-    logs = await agent_response_log_service.get_logs_by_filter(
-        AgentResponseLogFilter(conversation_id=conversation_id, node_type=None)
-    )
-    return [
-        {
-            "transcript_message_id": str(log.transcript_message_id),
-            "input_tokens": log.input_tokens,
-            "output_tokens": log.output_tokens,
-            "total_tokens": log.total_tokens,
-            "cost_usd": float(log.cost_usd) if log.cost_usd is not None else None,
-        }
-        for log in logs
-    ]
+    return await agent_response_log_service.get_reply_summaries(conversation_id)
 
 
 @router.get(
@@ -1310,6 +1301,7 @@ async def get_agent_response_logs_by_conversation(
     dependencies=[
         Depends(auth),
         Depends(permissions(P.Conversation.READ)),
+        Depends(require_visible_conversation),
     ],
 )
 async def get_guardrail_events_by_conversation(
@@ -1329,12 +1321,13 @@ async def get_guardrail_events_by_conversation(
 async def get_agent_response_log_by_message(
     message_id: UUID,
     agent_response_log_service: AgentResponseLogService = Injected(AgentResponseLogService),
+    conversations_service: ConversationService = Injected(ConversationService),
 ):
     """
     Return the stored agent response log associated with a given transcript (message) id.
     """
     log_entry = await agent_response_log_service.get_log_for_message(message_id)
-    if not log_entry:
+    if not log_entry or not await conversations_service.is_conversation_visible(log_entry.conversation_id):
         raise AppException(ErrorKey.MESSAGE_NOT_FOUND, status_code=404)
 
     # Return a JSON-serializable view (raw_response is stored as text/json string)
@@ -1348,6 +1341,7 @@ async def get_agent_response_log_by_message(
         "output_tokens": log_entry.output_tokens,
         "total_tokens": log_entry.total_tokens,
         "cost_usd": float(log_entry.cost_usd) if log_entry.cost_usd is not None else None,
+        **agent_response_log_service.get_reply_status(log_entry),
     }
 
 

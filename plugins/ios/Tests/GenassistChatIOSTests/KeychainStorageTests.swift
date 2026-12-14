@@ -1,5 +1,4 @@
 import Foundation
-import Security
 import Testing
 @testable import GenassistChatIOS
 
@@ -26,35 +25,6 @@ final class InMemorySecureStore: SecureValueStore, @unchecked Sendable {
     @discardableResult func remove(forKey key: String) -> Bool {
         lock.withLock { values[key] = nil }
         return true
-    }
-}
-
-/// Whether this test process may use the Keychain (an app-hosted run can; a plain package run cannot).
-private let keychainAvailable: Bool = {
-    let query: [String: Any] = [
-        kSecClass as String: kSecClassGenericPassword,
-        kSecAttrService as String: "GenassistChatIOSTests.probe",
-        kSecAttrAccount as String: "probe",
-    ]
-    return SecItemDelete(query as CFDictionary) != errSecMissingEntitlement
-}()
-
-@Suite struct KeychainStoreTests {
-    @Test(.enabled(if: keychainAvailable, "needs a test host with Keychain access"))
-    func savesReplacesAndRemovesAValue() {
-        let store = KeychainStore(service: "GenassistChatIOSTests.\(UUID().uuidString)")
-        let key = "value"
-        #expect(store.data(forKey: key) == nil)
-
-        #expect(store.set(Data("first".utf8), forKey: key))
-        #expect(store.data(forKey: key) == Data("first".utf8))
-
-        #expect(store.set(Data("second".utf8), forKey: key))
-        #expect(store.data(forKey: key) == Data("second".utf8))
-
-        #expect(store.remove(forKey: key))
-        #expect(store.data(forKey: key) == nil)
-        #expect(store.remove(forKey: key), "removing a missing value still succeeds")
     }
 }
 

@@ -14,9 +14,19 @@ protocol SecureValueStore: Sendable {
 /// read once the device has been unlocked after a restart, and they never leave this
 /// device: a backup restored onto another device does not bring them back.
 struct KeychainStore: SecureValueStore {
+    /// The service name for the SDK's items in this app. It includes the app's bundle ID, so
+    /// two apps that share a Keychain access group never read or overwrite each other's items
+    /// (UserDefaults was always per app).
+    static let defaultService: String = {
+        guard let bundleId = Bundle.main.bundleIdentifier, !bundleId.isEmpty else {
+            return "GenassistChatIOS"
+        }
+        return "GenassistChatIOS.\(bundleId)"
+    }()
+
     let service: String
 
-    init(service: String = "GenassistChatIOS") {
+    init(service: String = KeychainStore.defaultService) {
         self.service = service
     }
 
@@ -28,7 +38,12 @@ struct KeychainStore: SecureValueStore {
 
         var result: AnyObject?
         let status = SecItemCopyMatching(query as CFDictionary, &result)
-        guard status == errSecSuccess else { return nil }
+        guard status == errSecSuccess else {
+            if status != errSecItemNotFound {
+                GenassistLog.debug("Keychain: read failed (status \(status))")
+            }
+            return nil
+        }
         return result as? Data
     }
 
@@ -47,14 +62,22 @@ struct KeychainStore: SecureValueStore {
             let item = query.merging(attributes) { _, new in new }
             status = SecItemAdd(item as CFDictionary, nil)
         }
-        return status == errSecSuccess
+        guard status == errSecSuccess else {
+            GenassistLog.debug("Keychain: write failed (status \(status))")
+            return false
+        }
+        return true
     }
 
     /// Deletes the value saved under `key`. Returns true when nothing is left under it.
     @discardableResult
     func remove(forKey key: String) -> Bool {
         let status = SecItemDelete(baseQuery(forKey: key) as CFDictionary)
-        return status == errSecSuccess || status == errSecItemNotFound
+        guard status == errSecSuccess || status == errSecItemNotFound else {
+            GenassistLog.debug("Keychain: delete failed (status \(status))")
+            return false
+        }
+        return true
     }
 
     private func baseQuery(forKey key: String) -> [String: Any] {

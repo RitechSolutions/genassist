@@ -39,10 +39,11 @@ export function TranscriptConversationPanel({
     sendAiMessage,
     chatContainerRef,
     showCosts,
-    costsByMessageId,
+    replySummaryByMessageId,
     guardrailByMessageId,
     handleMessageFeedback,
     openDebugMessage,
+    selectedReply,
   } = controller;
 
   if (!transcript) return null;
@@ -74,7 +75,9 @@ export function TranscriptConversationPanel({
             transcript={transcript}
             isCall={isCall}
             showCosts={showCosts}
-            costsByMessageId={costsByMessageId}
+            replySummaryByMessageId={replySummaryByMessageId}
+            selectedMessageId={selectedReply?.id ?? null}
+            selectionKey={selectedReply?.key ?? 0}
             guardrailByMessageId={guardrailByMessageId}
             onMessageFeedback={handleMessageFeedback}
             onTranscriptChange={setTranscript}

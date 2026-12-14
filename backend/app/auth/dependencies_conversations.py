@@ -248,6 +248,14 @@ def permissions_for_conversation(*required_permissions: str) -> Callable[[Reques
     return wrapper
 
 
+async def require_visible_conversation(
+    conversation_id: UUID,
+    conversation_service: ConversationService = Injected(ConversationService),
+) -> None:
+    if not await conversation_service.is_conversation_visible(conversation_id):
+        raise AppException(ErrorKey.CONVERSATION_NOT_FOUND, status_code=404)
+
+
 def socket_auth_conversation(required_permissions: list[str]):
     """
     WebSocket auth for conversation-scoped endpoints.

@@ -1,6 +1,9 @@
 import re
 from collections.abc import Mapping
+from functools import lru_cache
 from typing import Any
+
+from app.core.utils.uuid_utils import coerce_uuid
 
 _SENSITIVE_FIELD_RE = re.compile(
     r"(?:"
@@ -24,6 +27,19 @@ _SENSITIVE_KV_RE = re.compile(
     r"(?P<val>[^\s,;)\]}]+)",
     re.IGNORECASE,
 )
+
+_FIELD_WORD_BREAK_RE = re.compile(r"[^A-Za-z0-9]+|(?<=[a-z0-9])(?=[A-Z])|(?<=[A-Z])(?=[A-Z][a-z])")
+_CREDENTIAL_WORDS = frozenset({
+    "password", "passwords", "passwd", "passphrase", "secret", "secrets",
+    "authorization", "auth", "cookie", "cookies", "apikey", "bearer", "jwt",
+    "credential", "credentials", "ssn", "cvv", "cvc", "iban", "passport",
+    "pwd", "passcode",
+})
+_CREDENTIAL_WORD_PAIRS = frozenset({
+    ("api", "key"), ("access", "key"), ("private", "key"),
+    ("card", "number"), ("account", "number"), ("credit", "card"),
+    ("subscription", "key"),
+})
 
 _EMAIL_RE = re.compile(r"\b[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}\b", re.IGNORECASE)
 _JWT_RE = re.compile(
@@ -278,6 +294,19 @@ def is_sensitive_field_name(field_name: str) -> bool:
     return bool(_SENSITIVE_FIELD_RE.search(field_name or ""))
 
 
+@lru_cache(maxsize=4096)
+def is_credential_field_name(field_name: str) -> bool:
+    words = [word.lower() for word in _FIELD_WORD_BREAK_RE.split(field_name or "") if word]
+    if not words:
+        return False
+    return (
+        words[-1].endswith("token")
+        or any(word.endswith("secret") for word in words)
+        or not _CREDENTIAL_WORDS.isdisjoint(words)
+        or not _CREDENTIAL_WORD_PAIRS.isdisjoint(zip(words, words[1:]))
+    )
+
+
 def looks_like_sensitive_string(value: str) -> bool:
     """
     Heuristic value-based detection to avoid persisting secrets/PII even when
@@ -476,4 +505,52 @@ def redact_structure(value: Any, *, redacted: str = "[REDACTED]") -> Any:
     if isinstance(value, str):
         return redact_sensitive_substrings(value, redacted=redacted)
 
+    return value
+
+
+def _mask_credential_fields(value: Any) -> Any:
+    if isinstance(value, dict):
+        return {
+            key: "[REDACTED]" if is_credential_field_name(str(key)) else _mask_credential_fields(item)
+            for key, item in value.items()
+        }
+    if isinstance(value, (list, tuple)):
+        return [_mask_credential_fields(item) for item in value]
+    return value
+
+
+def _mask_input(part: dict) -> dict:
+    return {**part, "input": _mask_credential_fields(part["input"])} if "input" in part else {**part}
+
+
+def mask_step_credentials(agent_response: Any) -> Any:
+    run = agent_response.get("row_agent_response") if isinstance(agent_response, dict) else None
+    if not isinstance(run, dict):
+        return agent_response
+    masked_run = _mask_input(run)
+    state = run.get("state")
+    if isinstance(state, dict):
+        masked_state = _mask_input(state)
+        steps = state.get("nodeExecutionStatus")
+        if isinstance(steps, dict):
+            masked_state["nodeExecutionStatus"] = {
+                step_id: {
+                    key: _mask_credential_fields(item) if key in ("input", "output") else item
+                    for key, item in step.items()
+                }
+                if isinstance(step, dict)
+                else step
+                for step_id, step in steps.items()
+            }
+        masked_run["state"] = masked_state
+    return {**agent_response, "row_agent_response": masked_run}
+
+
+def redact_string_values(value: Any) -> Any:
+    if isinstance(value, dict):
+        return {key: redact_string_values(item) for key, item in value.items()}
+    if isinstance(value, list):
+        return [redact_string_values(item) for item in value]
+    if isinstance(value, str) and coerce_uuid(value) is None:
+        return redact_sensitive_substrings(value)
     return value

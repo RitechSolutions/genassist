@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import {
   getSchemaDefaults,
+  isAdvancedField,
   isFieldVisible,
 } from "@/components/SchemaFormRenderer/schemaFormUtils";
 import type { FieldSchema } from "@/interfaces/dynamicFormSchemas.interface";
@@ -36,6 +37,18 @@ describe("isFieldVisible", () => {
     const field = { conditional: { field: "flag", value: true } };
     expect(isFieldVisible(field, { flag: true })).toBe(true);
     expect(isFieldVisible(field, { flag: false })).toBe(false);
+  });
+});
+
+describe("isAdvancedField", () => {
+  it("follows the schema's mark when there is one", () => {
+    expect(isAdvancedField({ required: false, advanced: false })).toBe(false);
+    expect(isAdvancedField({ required: false, advanced: true })).toBe(true);
+  });
+
+  it("puts unmarked optional fields on the Advanced tab and required ones on General, as before", () => {
+    expect(isAdvancedField({ required: false })).toBe(true);
+    expect(isAdvancedField({ required: true })).toBe(false);
   });
 });
 

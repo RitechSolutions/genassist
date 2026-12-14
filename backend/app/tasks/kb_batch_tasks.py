@@ -1,15 +1,17 @@
 import logging
+import re
+from dataclasses import dataclass
 from datetime import datetime, timezone
 from io import BytesIO
-from typing import List, Optional
+from typing import Any, List, Optional, Tuple
 
-from aiohttp import ClientError
+from botocore.exceptions import ClientError
 from celery import shared_task
-from fastapi import HTTPException, UploadFile
+from fastapi import UploadFile
 
 from app.db.transaction_manager import TransactionManager
 from app.dependencies.injector import injector
-from app.modules.data.load_result import DocumentNotLoadedError, has_text, load_document
+from app.modules.data.load_result import KnowledgeBaseUnavailableError, has_text, load_document
 from app.modules.data.manager import AgentRAGServiceManager, save_load_action
 from app.modules.data.s3_loaded_files import (
     LOADED_FILES_KEY,
@@ -17,6 +19,11 @@ from app.modules.data.s3_loaded_files import (
     document_id,
     only_vector_store_enabled,
     replaced_document_id,
+)
+from app.modules.data.s3_sync_failures import (
+    OutputFolderMoveError,
+    failure_reason,
+    failures_message,
 )
 from app.modules.data.utils.file_extractor import FileTextExtractor
 from app.services.agent_knowledge import KnowledgeBaseService
@@ -29,6 +36,13 @@ from app.tasks.salesforce_article_sync_tasks import _current_kb_row, import_sale
 from app.tasks.zendesk_article_sync_tasks import import_zendesk_articles_to_kb_async
 
 logger = logging.getLogger(__name__)
+
+MOVED_FILE_TIMESTAMP_FORMAT = "%Y%m%d%H%M%S"
+MOVED_FILE_NAME = re.compile(r"\d{14}_moved_[^/]+")
+
+KNOWLEDGE_BASE_UNREACHABLE = (
+    "The sync stopped because the knowledge base could not be reached. Files loaded before that are kept; try again later."
+)
 
 
 @shared_task
@@ -118,8 +132,9 @@ async def batch_process_files_kb_async(
     count_skipped = 0
     count_fail = 0
     count_unchanged = 0
-    files_not_loaded = 0
-    keys_refusal: Optional[str] = None
+    s3_files_tried = 0
+    s3_files_failed: List[Tuple[str, str]] = []
+    kb_error_message: Optional[str] = None
     files_processed = []
     count_zendesk_syncs = len(zendesk_sync_results)
 
@@ -136,7 +151,8 @@ async def batch_process_files_kb_async(
         enable_synch = True if kb_item.sync_schedule else False
         save_output = kb_item.extra_metadata.get("save_output", False)
         llm_analyst_id = kb_item.extra_metadata.get("llm_analyst_id", None)
-        processing_mode = kb_item.extra_metadata.get("processing_mode", "none") # "none", "extract", "transcribe"
+        # "none", "extract" or "transcribe"; the form saves "None" as empty
+        processing_mode = kb_item.extra_metadata.get("processing_mode") or "none"
         save_output_path = kb_item.extra_metadata.get("save_output_path", "output/")
         processing_filter = kb_item.extra_metadata.get("processing_filter", "*.*")
         save_in_conversation = kb_item.extra_metadata.get("save_in_conversation", False)
@@ -191,21 +207,27 @@ async def batch_process_files_kb_async(
             except S3KeysNotUsableError as refusal:
                 logger.error(f"KB {kb_item.id} not synced: {refusal}")
                 count_fail += 1
-                keys_refusal = str(refusal)
+                kb_error_message = str(refusal)
                 continue
             bucket_server = conn.get("bucket_name")
             prefix_input_folder = (conn.get("prefix") or "").lstrip("/").strip()
             filter_pattern = processing_filter # filter defined in KB not DS
             region = conn.get("region", "us-east-1")
 
-            s3_files = await s3_list_source(
-                api_key = keyid_username,
-                api_secret = secret_password,
-                region = region,
-                bucket_name = bucket_server,
-                prefix = prefix_input_folder,
-                filter = filter_pattern
-            )
+            try:
+                s3_files = await s3_list_source(
+                    api_key = keyid_username,
+                    api_secret = secret_password,
+                    region = region,
+                    bucket_name = bucket_server,
+                    prefix = prefix_input_folder,
+                    filter = filter_pattern
+                )
+            except Exception as e:
+                logger.error(f"KB {kb_item.id} not synced: could not list bucket {bucket_server}: {e}")
+                count_fail += 1
+                kb_error_message = f"Could not read the files in bucket {bucket_server}: {failure_reason(e)}."
+                continue
 
             s3_access = {
                 "api_key": keyid_username,
@@ -222,47 +244,51 @@ async def batch_process_files_kb_async(
                 kb_item.id, stored_document_ids, kb_item.extra_metadata.get(LOADED_FILES_KEY), processing_mode
             )
             datasource_name = ds_item.name
+            run = _S3SyncRun(
+                rag_manager=agentRAGServiceManager,
+                kb_item=kb_item,
+                ds_item=ds_item,
+                s3_access=s3_access,
+                processing_mode=processing_mode,
+                vector_enabled=vector_enabled,
+                save_output_path=save_output_path,
+                loaded_files=loaded_files,
+                listed_document_ids=listed_document_ids,
+            )
             try:
                 for s3_file in listed_files:
+                    file_key = s3_file["key"]
                     if s3_file.get("size", 0) == 0:
-                        logger.debug(f"Skipping empty file: {s3_file['key']}")
+                        logger.debug(f"Skipping empty file: {file_key}")
+                        count_skipped += 1
+                        continue
+                    if _is_moved_output_file(file_key, save_output_path):
+                        logger.debug(f"Skipping {file_key}: an earlier sync moved it to the output folder")
                         count_skipped += 1
                         continue
                     if skips_unchanged_files and loaded_files.is_current(s3_file):
-                        logger.debug(f"Skipping unchanged file: {s3_file['key']}")
+                        logger.debug(f"Skipping unchanged file: {file_key}")
                         count_unchanged += 1
                         continue
-                    file_content = await s3_download_file(**s3_access, item=s3_file["key"])
-                    logger.debug(f"Downloaded file {s3_file['key']} with size {s3_file['size']} bytes")
-
-                    extracted_content = await get_content_from_file(mode=processing_mode, file=file_content)
-                    has_readable_text = has_text(extracted_content.get("content"))
-
-                    if vector_enabled and has_readable_text:
-                        loaded_files.forget(s3_file)
-                        await _remove_file_name_document(
-                            agentRAGServiceManager, kb_item, s3_file["key"], listed_document_ids
-                        )
-                        try:
-                            await _add_s3_document(
-                                agentRAGServiceManager, kb_item, ds_item, s3_file["key"], extracted_content
-                            )
-                        except DocumentNotLoadedError as e:
-                            logger.error(f"{e}; {s3_file['key']} stays in the input folder")
-                            count_fail += 1
-                            files_not_loaded += 1
-                            continue
-                        loaded_files.remember(s3_file)
-
-                    if save_output_path:
-                        await _move_to_output_folder(s3_access, s3_file["key"], save_output_path)
-
-                    had_nothing_to_load = vector_enabled and not has_readable_text
-                    if had_nothing_to_load:
-                        logger.warning(f"{s3_file['key']} has no readable text; it was not loaded into the knowledge base")
-                        count_skipped += 1
-                    else:
+                    s3_files_tried += 1
+                    try:
+                        had_text_to_load = await _sync_s3_file(run, s3_file)
+                    except KnowledgeBaseUnavailableError as e:
+                        logger.error(f"KB {kb_item.id} sync stopped at {file_key}: {e}")
+                        count_fail += 1
+                        kb_error_message = KNOWLEDGE_BASE_UNREACHABLE
+                        break
+                    except Exception as e:
+                        reason = failure_reason(e)
+                        logger.error(f"{file_key} not synced: {reason}; error: {e!r}")
+                        s3_files_failed.append((file_key, reason))
+                        count_fail += 1
+                        continue
+                    if had_text_to_load:
                         count_success += 1
+                    else:
+                        logger.warning(f"{file_key} has no readable text; it was not loaded into the knowledge base")
+                        count_skipped += 1
             finally:
                 if skips_unchanged_files:
                     await _save_loaded_files(kbService, kb_item, loaded_files.versions_of(listed_files))
@@ -331,14 +357,12 @@ async def batch_process_files_kb_async(
         "salesforce_kbs_synced": len(salesforce_sync_results),
         "kbs_not_synced": kbs_not_synced,
     }
-    if files_not_loaded:
+    if s3_files_failed:
         result["status"] = "error"
-        result["message"] = (
-            f"{files_not_loaded} file(s) could not be loaded into the knowledge base and were left in the input folder."
-        )
-    if keys_refusal:
+        result["message"] = failures_message(s3_files_failed, s3_files_tried)
+    if kb_error_message:
         result["status"] = "error"
-        result["message"] = keys_refusal
+        result["message"] = kb_error_message
 
     return result
 
@@ -351,6 +375,54 @@ async def batch_process_files_kb_async(
 import fnmatch
 
 from app.core.utils.s3_utils import S3KeysNotUsableError, build_s3_client, s3_data_source_keys
+
+
+@dataclass
+class _S3SyncRun:
+    """What every file of one S3 Sync Now needs."""
+
+    rag_manager: AgentRAGServiceManager
+    kb_item: Any
+    ds_item: Any
+    s3_access: dict
+    processing_mode: str
+    vector_enabled: bool
+    save_output_path: Optional[str]
+    loaded_files: LoadedFiles
+    listed_document_ids: set
+
+
+async def _sync_s3_file(run: _S3SyncRun, s3_file: dict) -> bool:
+    """Load one listed file and move it to the output folder; False when it had no text to load."""
+    file_key = s3_file["key"]
+    file_content = await s3_download_file(**run.s3_access, item=file_key)
+    logger.debug(f"Downloaded file {file_key} with size {s3_file['size']} bytes")
+    extracted_content = await get_content_from_file(mode=run.processing_mode, file=file_content)
+    has_readable_text = has_text(extracted_content.get("content"))
+    loads_into_knowledge_base = run.vector_enabled and has_readable_text
+    if loads_into_knowledge_base:
+        await _load_s3_file(run, s3_file, extracted_content)
+    if run.save_output_path:
+        await _move_synced_file(run, file_key, loads_into_knowledge_base)
+    had_nothing_to_load = run.vector_enabled and not has_readable_text
+    return not had_nothing_to_load
+
+
+async def _load_s3_file(run: _S3SyncRun, s3_file: dict, extracted_content: dict) -> None:
+    """Store the file's text under its full path, replacing the document an earlier sync stored under its name."""
+    run.loaded_files.forget(s3_file)
+    await _remove_file_name_document(run.rag_manager, run.kb_item, s3_file["key"], run.listed_document_ids)
+    await _add_s3_document(run.rag_manager, run.kb_item, run.ds_item, s3_file["key"], extracted_content)
+    run.loaded_files.remember(s3_file)
+
+
+async def _move_synced_file(run: _S3SyncRun, file_key: str, was_loaded: bool) -> None:
+    """Move the file to the output folder; a failed move names what was already done."""
+    try:
+        await _move_to_output_folder(run.s3_access, file_key, run.save_output_path)
+    except Exception as e:
+        already_done = "loaded into the knowledge base, but " if was_loaded else ""
+        raise OutputFolderMoveError(f"{already_done}not moved to the output folder: {failure_reason(e)}") from e
 
 
 async def _add_s3_document(
@@ -424,11 +496,28 @@ async def keep_loaded_files_on_save(kb_service: KnowledgeBaseService, kb_id, inc
     incoming.extra_metadata = incoming_metadata
 
 
+def _output_folder(output_path: str) -> str:
+    return output_path.rstrip("/") + "/"
+
+
+def _moved_file_name(file_key: str, moved_at: datetime) -> str:
+    return f"{moved_at.strftime(MOVED_FILE_TIMESTAMP_FORMAT)}_moved_{file_key.split('/')[-1]}"
+
+
 async def _move_to_output_folder(s3_access: dict, file_key: str, output_path: str) -> None:
     """Move a processed input file to the output folder under a timestamped name."""
-    timestamp_str = datetime.now().strftime("%Y%m%d%H%M%S")
-    destination_key = output_path.rstrip("/") + "/" + timestamp_str + "_" + file_key.split("/")[-1]
+    destination_key = _output_folder(output_path) + _moved_file_name(file_key, datetime.now())
     await s3_move_file(**s3_access, item=file_key, destination=destination_key)
+
+
+def _is_moved_output_file(file_key: str, output_path: Optional[str]) -> bool:
+    """Whether a listed file is a copy an earlier sync moved, so it is not loaded again."""
+    if not output_path:
+        return False
+    folder = _output_folder(output_path)
+    if not file_key.startswith(folder):
+        return False
+    return MOVED_FILE_NAME.fullmatch(file_key[len(folder):]) is not None
 
 
 async def s3_list_source(
@@ -440,45 +529,26 @@ async def s3_list_source(
     filter: str = None
 ):
 
-    try:
-        s3_client = build_s3_client(aws_access_key_id=api_key, aws_secret_access_key=api_secret, region_name=region)
+    """Every file under the prefix that matches the filter, across all pages of the listing."""
+    s3_client = build_s3_client(aws_access_key_id=api_key, aws_secret_access_key=api_secret, region_name=region)
+    list_params = {"Bucket": bucket_name}
+    cleaned_prefix = (prefix or "").lstrip("/").strip()
+    if cleaned_prefix:
+        list_params["Prefix"] = cleaned_prefix
 
-        # Prepare parameters
-        list_params = {
-            "Bucket": bucket_name
-        }
-
-        cleaned_prefix = (prefix or "").lstrip("/").strip()
-        if cleaned_prefix:
-            list_params["Prefix"] = cleaned_prefix
-
-        # Call S3
-        response = s3_client.list_objects_v2(**list_params)
-
-        if "Contents" not in response:
-            return {"files": []}
-
-        files = []
-
-        for obj in response["Contents"]:
+    files = []
+    for page in s3_client.get_paginator("list_objects_v2").paginate(**list_params):
+        for obj in page.get("Contents", []):
             key = obj["Key"]
-
-            # Apply optional filter
-            if filter:
-                if not fnmatch.fnmatch(key, filter):
-                    continue
-
+            if filter and not fnmatch.fnmatch(key, filter):
+                continue
             files.append({
                 "key": key,
                 "size": obj["Size"],
                 "last_modified": obj["LastModified"],
                 "etag": obj.get("ETag"),
             })
-
-        return {"files": files}
-
-    except ClientError as e:
-        raise HTTPException(status_code=400, detail=str(e))
+    return {"files": files}
 
 #################################
 
@@ -521,7 +591,7 @@ async def s3_download_file(
         return file_object
 
     except ClientError as e:
-        raise Exception(f"S3 download failed: {str(e)}")
+        raise Exception(f"S3 download failed: {str(e)}") from e
 
 #####################
 async def s3_move_file(
@@ -542,10 +612,22 @@ async def s3_move_file(
         logger.debug(f"Copied processed file {item} to {destination}")
 
         # Delete original file after copying (MOVE Logic)
-        s3_client.delete_object(Bucket=bucket_name, Key=item)
+        try:
+            s3_client.delete_object(Bucket=bucket_name, Key=item)
+        except ClientError:
+            _remove_copy(s3_client, bucket_name, destination)
+            raise
         logger.debug(f"Deleted original file {item} after processing")
     except ClientError as e:
-        raise Exception(f"S3 move failed: {str(e)}")
+        raise Exception(f"S3 move failed: {str(e)}") from e
+
+
+def _remove_copy(s3_client, bucket_name: str, destination: str) -> None:
+    """Undo the copy of a file that stays in the input folder, so the next sync does not copy it twice."""
+    try:
+        s3_client.delete_object(Bucket=bucket_name, Key=destination)
+    except ClientError as e:
+        logger.warning(f"Could not remove the copy {destination}: {e}")
 
 ############################################
 #  Helper that returns content from the file based on processing mode (none, extract, transcribe, etc.)
@@ -610,7 +692,7 @@ async def get_content_from_file(mode: str, file):
             result["content"] = transcribed_recording.get("text", "")
             result["file_name"] = file.filename
             result["file_size"] = file.length
-            result["last_modified"] = file.last_modified.astimezone(timezone.utc).isoformat() if file.last_modified else None,
+            result["last_modified"] = file.last_modified.astimezone(timezone.utc).isoformat() if file.last_modified else None
             result["metadata"] = {
                 "file_name": file.filename,
                 "file_size": file.length,
@@ -627,7 +709,7 @@ async def get_content_from_file(mode: str, file):
 
         elif mode == "extract":
 
-            result["content"] = FileTextExtractor().extract(file = file)
+            result["content"] = FileTextExtractor().extract(filename=file.filename, content=file.read())
 
             return result
 
@@ -635,5 +717,5 @@ async def get_content_from_file(mode: str, file):
             raise ValueError(f"Unsupported mode: {mode}")
 
     except Exception as e:
-        raise Exception(f"Failed to process file in mode '{mode}': {str(e)}")
+        raise Exception(f"Failed to process file in mode '{mode}': {str(e)}") from e
 
