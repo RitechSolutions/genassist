@@ -259,7 +259,10 @@ class MLModelPromotionRead(BaseModel):
     to_version_number: int
     reason: Optional[str] = None
     pipeline_run_id: Optional[UUID] = None
-    created_by: Optional[UUID] = Field(default=None, description="Who; empty for an automatic promotion.")
+    created_by: Optional[UUID] = Field(default=None, description=(
+        "Who. For an automatic promotion (action automatic), the user the scheduled run "
+        "runs as, empty when it has none."
+    ))
     created_at: datetime
 
     model_config = ConfigDict(from_attributes=True)

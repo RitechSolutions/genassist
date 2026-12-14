@@ -1,4 +1,3 @@
-import copy
 from uuid import UUID
 from injector import inject
 import logging
@@ -443,7 +442,9 @@ class MLModelPipelineRunService:
             # Inference settings edited on the model since the run trained still
             # apply: promote() adds them as an edit on top of the run's version.
             if active_before != candidate.id:
-                await versions.promote(model_id, candidate.id, pipeline_run_id=run_id)
+                await versions.promote(
+                    model_id, candidate.id, pipeline_run_id=run_id, confirm=promote_data.confirm
+                )
             self.model_manager.invalidate_model(model_id)
             result["model_updated"] = True
             return result

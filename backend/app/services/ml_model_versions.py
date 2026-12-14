@@ -400,7 +400,7 @@ class MLModelVersionsService:
         pipeline_run_id: Optional[UUID] = None,
         automatic: bool = False,
         expect: Optional[str] = None,
-        confirm: bool = True,
+        confirm: bool = False,
     ) -> MLModelPromotion:
         """Make a version Active and record who did it, when, from which version and why.
 

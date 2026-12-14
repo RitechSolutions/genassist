@@ -1533,3 +1533,68 @@ class TestPromoteCarriesSettings:
 
         assert exc_info.value.error_key is ErrorKey.ML_MODEL_VERSION_INPUTS_DIFFER
         assert exc_info.value.error_detail == "v2 is a ridge_regression model instead of linear_regression."
+
+
+class TestRunPromoteChecksInputs:
+    """Promote on a pipeline run asks first when the run's inputs differ, like a version's Promote."""
+
+    async def _run_with_new_inputs(self, session, models, model):
+        run = await _pipeline_run(session, model.id)
+        file_id = str(uuid.uuid4())
+        candidate = await models.register_candidate(
+            model.id,
+            MLModelUpdate(features=["a", "c"], target_variable="y", pkl_file_id=file_id, pkl_file=None),
+            _training(run),
+            training_metrics={"r2": 0.9},
+        )
+        run.execution_output = {"output": {
+            "success": True, "pkl_file_id": file_id, "model_file_path": "ml_models/t/m.pkl",
+            "feature_columns": ["a", "c"], "target_column": "y", "metrics": {"r2": 0.9},
+            "model_type": "linear_regression",
+        }}
+        await session.flush()
+        return run, candidate
+
+    @pytest.mark.asyncio
+    async def test_a_run_with_new_inputs_is_refused_until_confirmed(self, sessions, no_file_reads):
+        from app.schemas.ml_model_pipeline import MLModelPipelineRunPromote
+
+        async with sessions() as session:
+            service, models, _ = _promote_service(session)
+            model = await models.create(_create())
+            run, candidate = await self._run_with_new_inputs(session, models, model)
+            await session.commit()
+            model_id, run_id, candidate_id = model.id, run.id, candidate.id
+            active_before = model.active_version_id
+
+            with pytest.raises(AppException) as exc_info:
+                await service.promote_run(model_id, run_id, MLModelPipelineRunPromote())
+            await session.rollback()
+            model = await models.get_by_id(model_id)
+            await session.refresh(model)
+            refused_active = model.active_version_id
+
+            await service.promote_run(model_id, run_id, MLModelPipelineRunPromote(confirm=True))
+            await session.commit()
+            await session.refresh(model)
+            confirmed_active = model.active_version_id
+
+        assert exc_info.value.error_key is ErrorKey.ML_MODEL_VERSION_INPUTS_DIFFER
+        assert exc_info.value.status_code == 409
+        assert refused_active == active_before
+        assert confirmed_active == candidate_id
+
+    @pytest.mark.asyncio
+    async def test_promote_refuses_different_inputs_unless_the_caller_confirms(self, sessions, no_file_reads):
+        async with sessions() as session:
+            _, models, _ = _promote_service(session)
+            model = await models.create(_create())
+            _, candidate = await self._run_with_new_inputs(session, models, model)
+            await session.commit()
+
+            # No default lets a caller skip the check: GEN-86's gate must decide.
+            with pytest.raises(AppException) as exc_info:
+                await models.versions.promote(model.id, candidate.id)
+            await session.rollback()
+
+        assert exc_info.value.error_key is ErrorKey.ML_MODEL_VERSION_INPUTS_DIFFER

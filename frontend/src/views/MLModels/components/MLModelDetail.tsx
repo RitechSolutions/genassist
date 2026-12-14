@@ -219,6 +219,7 @@ const MLModelDetail: React.FC = () => {
   const [selectedRun, setSelectedRun] = useState<PipelineRun | null>(null);
   const [configToDelete, setConfigToDelete] = useState<TrainingPipelineConfig | null>(null);
   const [isDeleteDialogOpen, setIsDeleteDialogOpen] = useState(false);
+  const [runToConfirm, setRunToConfirm] = useState<{ run: PipelineRun; detail: string } | null>(null);
   const [isDeleting, setIsDeleting] = useState(false);
 
   const modelQuery = useQuery({
@@ -450,11 +451,11 @@ const MLModelDetail: React.FC = () => {
     }
   };
 
-  const handlePromoteRun = async (run: PipelineRun) => {
+  const handlePromoteRun = async (run: PipelineRun, confirm = false) => {
     if (!id) return;
     try {
       setPromotingRunId(run.id);
-      const result = await promotePipelineRun(id, run.id);
+      const result = await promotePipelineRun(id, run.id, confirm);
       toast.success(
         result?.model_updated
           ? "Run promoted. The model now uses this run's file, target and features."
@@ -470,6 +471,16 @@ const MLModelDetail: React.FC = () => {
         queryClient.invalidateQueries({ queryKey: ["ml-models"] }),
       ]);
     } catch (error) {
+      const data = (error as { response?: { data?: { error_key?: unknown } } } | null)?.response?.data;
+      if (!confirm && data?.error_key === "ML_MODEL_VERSION_INPUTS_DIFFER") {
+        // The run's inputs, target or model type differ from the live version's:
+        // ask before making it live.
+        setRunToConfirm({
+          run,
+          detail: extractErrorMessage(error, "This run's inputs differ from the live version's."),
+        });
+        return;
+      }
       toast.error(
         isForbidden(error)
           ? PROMOTE_REFUSED_MESSAGE
@@ -1369,6 +1380,22 @@ const MLModelDetail: React.FC = () => {
           configToDelete ? workflowName(configToDelete.workflow_id) : "configuration"
         }
         description="This action cannot be undone. This will permanently delete the pipeline configuration. Existing run history is kept."
+      />
+      <ConfirmDialog
+        isOpen={runToConfirm !== null}
+        onOpenChange={(open) => {
+          if (!open) setRunToConfirm(null);
+        }}
+        onConfirm={async () => {
+          if (!runToConfirm) return;
+          const { run } = runToConfirm;
+          setRunToConfirm(null);
+          await handlePromoteRun(run, true);
+        }}
+        isInProgress={promotingRunId !== null}
+        primaryButtonText="Promote anyway"
+        title="This run's inputs differ from the live version"
+        description={`${runToConfirm?.detail ?? ""} Workflows that call this model will need to send the new inputs.`}
       />
     </PageLayout>
   );

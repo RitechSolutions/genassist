@@ -24150,6 +24150,207 @@
         }
       }
     },
+    "/api/ml-models/{ml_model_id}/versions/{version_id}/promote": {
+      "post": {
+        "tags": [
+          "v1",
+          "ML Models"
+        ],
+        "summary": "Promote Ml Model Version",
+        "description": "Make a candidate version Active, and record who did it, when and why.\n\n409 when the version is Active, retired (use roll-back) or from a run that\ndidn't complete, and, without ``confirm``, when its inputs differ.",
+        "operationId": "promote_ml_model_version_api_ml_models__ml_model_id__versions__version_id__promote_post",
+        "security": [
+          {
+            "APIKeyHeader": []
+          },
+          {
+            "OAuth2PasswordBearer": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "ml_model_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid",
+              "title": "Ml Model Id"
+            }
+          },
+          {
+            "name": "version_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid",
+              "title": "Version Id"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/MLModelVersionPromote"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/MLModelPromotionRead"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/ml-models/{ml_model_id}/versions/{version_id}/roll-back": {
+      "post": {
+        "tags": [
+          "v1",
+          "ML Models"
+        ],
+        "summary": "Roll Back Ml Model Version",
+        "description": "Make a retired version Active again, and record who did it, when and why.\n\n409 when the version isn't retired (use promote), and, without ``confirm``,\nwhen its inputs differ from the Active version's.",
+        "operationId": "roll_back_ml_model_version_api_ml_models__ml_model_id__versions__version_id__roll_back_post",
+        "security": [
+          {
+            "APIKeyHeader": []
+          },
+          {
+            "OAuth2PasswordBearer": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "ml_model_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid",
+              "title": "Ml Model Id"
+            }
+          },
+          {
+            "name": "version_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid",
+              "title": "Version Id"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/MLModelVersionPromote"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/MLModelPromotionRead"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/ml-models/{ml_model_id}/promotions": {
+      "get": {
+        "tags": [
+          "v1",
+          "ML Models"
+        ],
+        "summary": "List Ml Model Promotions",
+        "description": "Every change of the model's Active version, newest first: Promote, Roll\nback, automatic promotions and saves that made their version Active at once.\nEntries can't be changed or deleted.",
+        "operationId": "list_ml_model_promotions_api_ml_models__ml_model_id__promotions_get",
+        "security": [
+          {
+            "APIKeyHeader": []
+          },
+          {
+            "OAuth2PasswordBearer": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "ml_model_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid",
+              "title": "Ml Model Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/MLModelPromotionRead"
+                  },
+                  "title": "Response List Ml Model Promotions Api Ml Models  Ml Model Id  Promotions Get"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/ml-models/permissions/promote": {
       "get": {
         "tags": [
@@ -25338,7 +25539,8 @@
               "schema": {
                 "$ref": "#/components/schemas/MLModelPipelineRunPromote",
                 "default": {
-                  "update_model_file": true
+                  "update_model_file": true,
+                  "confirm": false
                 }
               }
             }
@@ -45414,6 +45616,12 @@
             "title": "Update Model File",
             "description": "Whether to update the model file path and uploaded file ID",
             "default": true
+          },
+          "confirm": {
+            "type": "boolean",
+            "title": "Confirm",
+            "description": "Make the run's version Active even though its inputs, target or model type differ from the Active version's. Without it, such a run answers 409 with the differences.",
+            "default": false
           }
         },
         "type": "object",
@@ -45538,6 +45746,116 @@
           "updated_at"
         ],
         "title": "MLModelPipelineRunRead"
+      },
+      "MLModelPromotionRead": {
+        "properties": {
+          "id": {
+            "type": "string",
+            "format": "uuid",
+            "title": "Id"
+          },
+          "model_id": {
+            "type": "string",
+            "format": "uuid",
+            "title": "Model Id"
+          },
+          "action": {
+            "type": "string",
+            "enum": [
+              "promote",
+              "roll_back",
+              "automatic",
+              "training",
+              "upload",
+              "edit"
+            ],
+            "title": "Action"
+          },
+          "from_version_id": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "uuid"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "From Version Id"
+          },
+          "from_version_number": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "From Version Number"
+          },
+          "to_version_id": {
+            "type": "string",
+            "format": "uuid",
+            "title": "To Version Id"
+          },
+          "to_version_number": {
+            "type": "integer",
+            "title": "To Version Number"
+          },
+          "reason": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Reason"
+          },
+          "pipeline_run_id": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "uuid"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Pipeline Run Id"
+          },
+          "created_by": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "uuid"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Created By",
+            "description": "Who. For an automatic promotion (action automatic), the user the scheduled run runs as, empty when it has none."
+          },
+          "created_at": {
+            "type": "string",
+            "format": "date-time",
+            "title": "Created At"
+          }
+        },
+        "type": "object",
+        "required": [
+          "id",
+          "model_id",
+          "action",
+          "to_version_id",
+          "to_version_number",
+          "created_at"
+        ],
+        "title": "MLModelPromotionRead",
+        "description": "One change of a model's Active version. Entries are never changed or deleted.\n\naction: promote, roll_back or automatic (the quality gate); training, upload\nor edit when a save made its new version Active at once."
       },
       "MLModelRead": {
         "properties": {
@@ -45812,6 +46130,32 @@
         "title": "MLModelUpdate",
         "description": "Update schema - all fields are optional"
       },
+      "MLModelVersionPromote": {
+        "properties": {
+          "reason": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 1000
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Reason",
+            "description": "Why, shown in the history."
+          },
+          "confirm": {
+            "type": "boolean",
+            "title": "Confirm",
+            "description": "Make the version Active even though its inputs or target differ from the Active version's. Without it, such a version answers 409 with the differences.",
+            "default": false
+          }
+        },
+        "type": "object",
+        "title": "MLModelVersionPromote",
+        "description": "Promote or Roll back a version."
+      },
       "MLModelVersionRead": {
         "properties": {
           "id": {
@@ -46001,6 +46345,44 @@
               }
             ],
             "title": "Created By"
+          },
+          "promoted_by": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "uuid"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Promoted By",
+            "description": "Who last made this version Active (Promote, Roll back, or a save that made it Active)."
+          },
+          "promoted_at": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "date-time"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Promoted At",
+            "description": "When that was."
+          },
+          "based_on_version_number": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Based On Version Number",
+            "description": "For an edit: the version whose file and scores it keeps, with new settings. Promoting a version whose settings were edited since it trained makes such an edit on top of it, and the edit is what goes Active."
           }
         },
         "type": "object",
