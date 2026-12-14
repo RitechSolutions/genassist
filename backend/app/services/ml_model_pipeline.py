@@ -440,20 +440,10 @@ class MLModelPipelineRunService:
             # scores, so no new version is recorded for them. A run whose version
             # was retired since (a later run was promoted) goes back to it: a
             # roll back.
-            # The model's settings as they are now, before the row takes the
-            # candidate's: a run that reported no feature list leaves them as they are.
-            current_params = copy.deepcopy(model.inference_params)
+            # Inference settings edited on the model since the run trained still
+            # apply: promote() adds them as an edit on top of the run's version.
             if active_before != candidate.id:
                 await versions.promote(model_id, candidate.id, pipeline_run_id=run_id)
-            merged_params = model_updates.get("inference_params", current_params)
-            if merged_params != candidate.inference_params:
-                # Inference settings changed on the model since the run (an edit
-                # after training) still apply, as a version on top of the run's.
-                await self.model_service.update(
-                    model_id,
-                    MLModelUpdate(inference_params=merged_params),
-                    version_origin=VersionOrigin(source="edit"),
-                )
             self.model_manager.invalidate_model(model_id)
             result["model_updated"] = True
             return result
@@ -462,7 +452,7 @@ class MLModelPipelineRunService:
             try:
                 # One update, so the file and its metrics change together. A new
                 # file without metrics leaves the model with empty metrics.
-                updated = await self.model_service.update(
+                await self.model_service.update(
                     model_id,
                     model_update,
                     training_metrics=training_metrics,
@@ -478,12 +468,8 @@ class MLModelPipelineRunService:
                         else None,
                     ),
                 )
-                active_after = getattr(updated, "active_version_id", None)
-                if versions is not None and active_after is not None and active_after != active_before:
-                    # A run from before candidates: its file became a new Active version.
-                    await versions.record_promotion(
-                        model_id, active_before, active_after, "promote", pipeline_run_id=run_id
-                    )
+                # A run from before candidates: its file becomes a new Active
+                # version, recorded as a promotion by the versions service.
                 if promotes_run_file:
                     self.model_manager.invalidate_model(model_id)
                 result["model_updated"] = True

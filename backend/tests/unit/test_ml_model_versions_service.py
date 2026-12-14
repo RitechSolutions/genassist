@@ -1136,12 +1136,15 @@ class TestCandidateLimit:
         assert [v.stage for v in (v1, v2, v3, v4)] == ["candidate", "retired", "candidate", "candidate"]
 
 
-async def _promotions(session, model_id):
+async def _promotions(session, model_id, actions=("promote", "roll_back", "automatic")):
+    """The model's history entries, oldest first. By default only Promote, Roll
+    back and automatic ones, leaving out saves that made their version Active."""
     from app.db.models.ml_model import MLModelPromotion
 
-    result = await session.execute(
-        sa.select(MLModelPromotion).where(MLModelPromotion.model_id == model_id).order_by(MLModelPromotion.created_at)
-    )
+    query = sa.select(MLModelPromotion).where(MLModelPromotion.model_id == model_id)
+    if actions:
+        query = query.where(MLModelPromotion.action.in_(actions))
+    result = await session.execute(query.order_by(MLModelPromotion.created_at, MLModelPromotion.id))
     return list(result.scalars().all())
 
 
@@ -1405,3 +1408,128 @@ class TestPromoteRules:
             await session.commit()
 
         assert entry.to_version_id == candidate.id
+
+
+def test_the_injector_can_build_the_versions_and_models_services():
+    # The app builds these through the injector, not by hand as the tests above do.
+    from injector import get_bindings
+
+    assert get_bindings(MLModelVersionsService.__init__) == {"repository": MLModelVersionsRepository}
+    assert get_bindings(MLModelsService.__init__).get("versions") is MLModelVersionsService
+
+
+class TestHistoryOfEverySave:
+    """Every change of the Active version is in the history, not only Promote and Roll back."""
+
+    @pytest.mark.asyncio
+    async def test_creating_and_editing_record_what_made_their_version_active(self, sessions, no_file_reads):
+        user = uuid.uuid4()
+        async with sessions() as session:
+            models, _ = _services(session)
+            with _AsUser(user):
+                model = await models.create(_create())
+                await models.update(model.id, MLModelUpdate(inference_params={"featureDefaults": {"a": 1}}))
+                await models.update(model.id, MLModelUpdate(description="renamed only"))
+                await session.commit()
+            v1, v2 = await _versions(session, model.id)
+            entries = await _promotions(session, model.id, actions=None)
+
+        assert [(e.action, e.from_version_number, e.to_version_number) for e in entries] == [
+            ("upload", None, 1), ("edit", 1, 2)
+        ]
+        assert [(e.from_version_id, e.to_version_id) for e in entries] == [(None, v1.id), (v1.id, v2.id)]
+        assert {e.created_by for e in entries} == {user}
+
+    @pytest.mark.asyncio
+    async def test_a_run_from_before_candidates_is_recorded_once_as_a_promotion(self, sessions, no_file_reads):
+        from app.schemas.ml_model_pipeline import MLModelPipelineRunPromote
+
+        async with sessions() as session:
+            service, models, _ = _promote_service(session)
+            model = await models.create(_create())
+            run = await _pipeline_run(session, model.id)
+            run.execution_output = {"output": {"pkl_file_id": str(uuid.uuid4()), "feature_columns": ["a", "b"]}}
+            await session.commit()
+
+            await service.promote_run(model.id, run.id, MLModelPipelineRunPromote())
+            await session.commit()
+            entries = await _promotions(session, model.id, actions=None)
+
+        assert [(e.action, e.to_version_number, e.pipeline_run_id) for e in entries] == [
+            ("upload", 1, None), ("promote", 2, run.id)
+        ]
+
+    @pytest.mark.asyncio
+    async def test_sql_that_bypasses_the_app_cant_change_or_delete_an_entry(self, sessions, no_file_reads):
+        from app.db.models.ml_model import MLModelPromotion
+
+        async with sessions() as session:
+            models, _ = _services(session)
+            model = await models.create(_create())
+            await session.commit()
+            model_id = model.id
+            for statement in (
+                sa.update(MLModelPromotion).where(MLModelPromotion.model_id == model_id).values(reason="rewritten"),
+                sa.delete(MLModelPromotion).where(MLModelPromotion.model_id == model_id),
+            ):
+                with pytest.raises(sa.exc.DBAPIError, match="can't be changed or deleted"):
+                    await session.execute(statement)
+                await session.rollback()
+            (entry,) = await _promotions(session, model_id, actions=None)
+
+        assert entry.reason is None
+
+
+class TestPromoteCarriesSettings:
+    @pytest.mark.asyncio
+    async def test_settings_edited_after_training_still_apply_and_a_roll_back_restores_exactly(
+        self, sessions, no_file_reads
+    ):
+        async with sessions() as session:
+            models, versions = _services(session)
+            model = await models.create(_create(inference_params={"featureDefaults": {"a": 1}}))
+            run, candidate = await _trained_run(
+                session, models, model, inference_params={"featureDefaults": {"a": 1}}
+            )
+            v1_id = model.active_version_id
+            # Edited after v2 trained: v3 is the edit, Active.
+            await models.update(model.id, MLModelUpdate(inference_params={"featureDefaults": {"a": 5}}))
+            await session.commit()
+
+            await versions.promote(model.id, candidate.id)
+            await session.commit()
+            model = await models.get_by_id(model.id)
+            await session.refresh(model)
+            promoted = (model.pkl_file_id, model.inference_params, model.training_metrics)
+            await versions.promote(model.id, v1_id)
+            await session.commit()
+            await session.refresh(model)
+            rolled_back = model.inference_params
+            entries = await _promotions(session, model.id, actions=None)
+
+        # v4 is the edit carried over onto v2's file and scores.
+        assert promoted == (candidate.pkl_file_id, {"featureDefaults": {"a": 5}}, {"r2": 0.9})
+        assert [(e.action, e.to_version_number) for e in entries] == [
+            ("upload", 1), ("edit", 3), ("promote", 2), ("edit", 4), ("roll_back", 1)
+        ]
+        assert rolled_back == {"featureDefaults": {"a": 1}}
+
+    @pytest.mark.asyncio
+    async def test_another_model_type_needs_confirming(self, sessions, no_file_reads):
+        async with sessions() as session:
+            models, versions = _services(session)
+            model = await models.create(_create())
+            candidate = await models.register_candidate(
+                model.id,
+                MLModelUpdate(model_type="ridge_regression", features=["a", "b"], target_variable="y",
+                              pkl_file_id=str(uuid.uuid4()), pkl_file=None),
+                _training(),
+            )
+            await session.commit()
+            model_id, candidate_id = model.id, candidate.id
+            with pytest.raises(AppException) as exc_info:
+                await versions.promote(model_id, candidate_id, confirm=False)
+            await session.rollback()
+
+        assert exc_info.value.error_key is ErrorKey.ML_MODEL_VERSION_INPUTS_DIFFER
+        assert exc_info.value.error_detail == "v2 is a ridge_regression model instead of linear_regression."

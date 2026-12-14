@@ -168,20 +168,21 @@ async def list_ml_model_versions(
 ):
     """A model's versions, newest first. The Active one has stage "active"."""
     model = await _model_for_versions(service, ml_model_id)
-    latest = _latest_promotions(await versions.list_promotions(model.id))
+    history = _history_by_version(await versions.list_promotions(model.id))
     return [
-        MLModelVersionRead.of(v, model.active_version_id, latest.get(v.id))
+        MLModelVersionRead.of(v, model.active_version_id, *history.get(v.id, (None, None)))
         for v in await versions.list_versions(model.id)
     ]
 
 
-def _latest_promotions(entries) -> dict:
-    """Version id to the newest entry that made it Active (entries come newest first)."""
-    latest = {}
+def _history_by_version(entries) -> dict:
+    """Version id to (the newest entry that made it Active, the first one).
+    Entries come newest first."""
+    history = {}
     for entry in entries:
-        if entry.to_version_id is not None:
-            latest.setdefault(entry.to_version_id, entry)
-    return latest
+        latest, _ = history.get(entry.to_version_id, (entry, None))
+        history[entry.to_version_id] = (latest, entry)
+    return history
 
 
 @router.get("/{ml_model_id}/versions/{version_id}", response_model=MLModelVersionRead, dependencies=[
@@ -197,8 +198,8 @@ async def get_ml_model_version(
     """One version of a model."""
     model = await _model_for_versions(service, ml_model_id)
     version = await versions.get_version(model.id, version_id)
-    latest = _latest_promotions(await versions.list_promotions(model.id))
-    return MLModelVersionRead.of(version, model.active_version_id, latest.get(version.id))
+    history = _history_by_version(await versions.list_promotions(model.id))
+    return MLModelVersionRead.of(version, model.active_version_id, *history.get(version.id, (None, None)))
 
 
 # Who may change a model's Active version by hand. GEN-91 (#1422) adds
@@ -220,8 +221,7 @@ async def _change_active_version(
         model.id, version_id, reason=body.reason, confirm=body.confirm, expect=expect
     )
     get_ml_model_manager().invalidate_model(model.id)
-    numbers = {v.id: v.version_number for v in await versions.list_versions(model.id)}
-    return MLModelPromotionRead.of(entry, numbers)
+    return MLModelPromotionRead.model_validate(entry)
 
 
 @router.post(
@@ -273,11 +273,11 @@ async def list_ml_model_promotions(
     service: MLModelsService = Injected(MLModelsService),
     versions: MLModelVersionsService = Injected(MLModelVersionsService),
 ):
-    """Every change of the model's Active version by Promote, Roll back or an
-    automatic promotion, newest first. Entries can't be changed or deleted."""
+    """Every change of the model's Active version, newest first: Promote, Roll
+    back, automatic promotions and saves that made their version Active at once.
+    Entries can't be changed or deleted."""
     model = await _model_for_versions(service, ml_model_id)
-    numbers = {v.id: v.version_number for v in await versions.list_versions(model.id)}
-    return [MLModelPromotionRead.of(e, numbers) for e in await versions.list_promotions(model.id)]
+    return [MLModelPromotionRead.model_validate(e) for e in await versions.list_promotions(model.id)]
 
 
 @router.get("", response_model=list[MLModelRead], dependencies=[

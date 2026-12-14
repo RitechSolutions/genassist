@@ -161,7 +161,11 @@ async def test_promote_makes_the_candidate_active_and_the_list_says_who_and_when
     v2, v1 = listed
     assert (v2.stage, v2.promoted_by, v2.promoted_at) == ("active", user, entry.created_at)
     assert (v1.stage, v1.promoted_by) == ("retired", None)
-    assert history == [entry]
+    # Newest first: the promotion, then the upload that made v1 Active.
+    assert history[0] == entry
+    assert [(e.action, e.to_version_number, e.from_version_number) for e in history] == [
+        ("promote", 2, 1), ("upload", 1, None)
+    ]
 
 
 @pytest.mark.asyncio
@@ -184,7 +188,7 @@ async def test_roll_back_returns_to_a_retired_version_and_is_listed_first(sessio
         listed = await list_ml_model_versions(model.id, service=service, versions=versions)
 
     assert (back.action, back.from_version_number, back.to_version_number) == ("roll_back", 2, 1)
-    assert [(e.action, e.to_version_number) for e in history] == [("roll_back", 1), ("promote", 2)]
+    assert [(e.action, e.to_version_number) for e in history] == [("roll_back", 1), ("promote", 2), ("upload", 1)]
     assert [(v.version_number, v.stage) for v in listed] == [(2, "retired"), (1, "active")]
 
 
@@ -222,3 +226,33 @@ def test_promote_and_roll_back_need_the_promote_check_and_history_is_read_only()
             assert routes._require_promote in calls
     assert by_path["/{ml_model_id}/promotions"] == {"GET"}
     assert not any("promotions/" in path for path in by_path)
+
+
+@pytest.mark.asyncio
+async def test_promoting_after_a_settings_edit_lists_the_edit_as_based_on_the_promoted_version(
+    sessions, monkeypatch
+):
+    from app.schemas.ml_model import MLModelVersionPromote
+
+    routes, _ = _promote_routes(monkeypatch)
+    async with sessions() as session:
+        service, versions, model, candidate = await _model_with_a_candidate(session)
+        # v3: settings edited on the model after v2 trained.
+        await service.update(model.id, MLModelUpdate(inference_params={"featureDefaults": {"a": 5}}))
+        await session.commit()
+        await routes.promote_ml_model_version(
+            model.id, candidate.id, MLModelVersionPromote(), service=service, versions=versions
+        )
+        await session.commit()
+        listed = await list_ml_model_versions(model.id, service=service, versions=versions)
+        one = await get_ml_model_version(model.id, listed[0].id, service=service, versions=versions)
+
+    # v4 is v2's file and scores with the edited settings, and is what Inference serves.
+    assert [(v.version_number, v.stage, v.source, v.based_on_version_number) for v in listed] == [
+        (4, "active", "edit", 2), (3, "retired", "edit", 1), (2, "retired", "training", None),
+        (1, "retired", "upload", None),
+    ]
+    assert (listed[0].pkl_file_id, listed[0].inference_params) == (
+        candidate.pkl_file_id, {"featureDefaults": {"a": 5}}
+    )
+    assert one.based_on_version_number == 2

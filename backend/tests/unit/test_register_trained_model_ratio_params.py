@@ -24,6 +24,8 @@ TAKEN = (
     "workflow, so it was left unchanged. Rename this node to train its own model."
 )
 
+CANDIDATE_WARNING = "v2 is a candidate: Inference keeps using the model's Active version until it is promoted."
+
 
 def _make_node(workflow_id=None) -> TrainModelNode:
     workflow = {"config": {"id": str(workflow_id)}} if workflow_id else {}
@@ -39,7 +41,15 @@ def _pipeline_node() -> TrainModelNode:
     return node
 
 
-def _patch_dependencies(monkeypatch, ml_service: MagicMock):
+def _flags(ml_redesign: bool) -> MagicMock:
+    """The feature switches: only the ML redesign one is read here."""
+    flags = MagicMock()
+    flags.is_enabled = AsyncMock(side_effect=lambda key: ml_redesign and key == "workflow.mlRedesign")
+    return flags
+
+
+def _patch_dependencies(monkeypatch, ml_service: MagicMock, ml_redesign: bool = True):
+    """ml_redesign: the ML redesign switch, on unless a test says otherwise."""
     file_manager = MagicMock()
     provider = MagicMock()
     provider.get_base_path.return_value = "/data"
@@ -54,6 +64,7 @@ def _patch_dependencies(monkeypatch, ml_service: MagicMock):
 
     from app.services.app_settings import AppSettingsService
     from app.services.file_manager import FileManagerService
+    from app.services.feature_flag import FeatureFlagService
     from app.services.ml_models import MLModelsService
 
     workflows = MagicMock()
@@ -66,6 +77,7 @@ def _patch_dependencies(monkeypatch, ml_service: MagicMock):
             AppSettingsService: app_settings_service,
             MLModelsService: ml_service,
             WorkflowService: WorkflowService(repository=workflows),
+            FeatureFlagService: _flags(ml_redesign),
         }[cls]
 
     monkeypatch.setattr(injector, "get", _get)
@@ -178,7 +190,7 @@ async def test_retrain_preserves_valid_feature_defaults(monkeypatch):
     )
 
     assert error is None
-    assert warnings == []
+    assert warnings == [CANDIDATE_WARNING]
     assert ml_model_id == str(existing.id)
     update_arg = ml_service.register_candidate.await_args.args[1]
     assert update_arg.inference_params == {
@@ -250,7 +262,7 @@ async def test_retrain_warns_when_retained_default_is_not_a_fitted_category(monk
     )
 
     assert error is None
-    assert len(warnings) == 1
+    assert len(warnings) == 2 and warnings[1] == CANDIDATE_WARNING
     assert "kind" in warnings[0]
     assert "no longer match categories" in warnings[0]
 

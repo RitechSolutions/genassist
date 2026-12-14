@@ -3,7 +3,7 @@ import uuid
 from typing import Optional
 
 from sqlalchemy import Enum as SQLEnum
-from sqlalchemy import event
+from sqlalchemy import DDL, event
 from sqlalchemy import CheckConstraint, ForeignKey, Index, Integer, String, Text, UniqueConstraint
 from sqlalchemy.dialects.postgresql import ARRAY, JSONB, UUID
 from sqlalchemy.orm import Mapped, mapped_column, relationship
@@ -119,14 +119,29 @@ class MLModelVersion(Base):
     model = relationship("MLModel", back_populates="versions", foreign_keys=[model_id])
 
 
-PROMOTION_ACTIONS = ("promote", "roll_back", "automatic")
+# promote, roll_back and automatic are made by Promote, Roll back and the
+# quality gate; training, upload and edit by a save that makes its new version
+# Active at once (a new model, an edit, a model without an Active version).
+PROMOTION_ACTIONS = ("promote", "roll_back", "automatic", "training", "upload", "edit")
+
+# Postgres refuses to change or delete an entry, also for SQL that bypasses the
+# ORM. Created with the table (migration 00142, and create_all in tests).
+PROMOTIONS_APPEND_ONLY_SQL = (
+    "CREATE OR REPLACE FUNCTION ml_model_promotions_append_only() RETURNS trigger AS $$ "
+    "BEGIN RAISE EXCEPTION 'ml_model_promotions entries can''t be changed or deleted'; END; "
+    "$$ LANGUAGE plpgsql",
+    "CREATE TRIGGER ml_model_promotions_append_only BEFORE UPDATE OR DELETE ON ml_model_promotions "
+    "FOR EACH ROW EXECUTE FUNCTION ml_model_promotions_append_only()",
+)
 
 
 class MLModelPromotion(Base):
-    """One change of a model's Active version: from which version to which, and why.
+    """One change of a model's Active version: from which version to which, how and why.
 
-    created_by and created_at say who made the change and when. Rows are only
-    added: nothing in the app updates or deletes one, and the ORM refuses to.
+    created_by and created_at say who made the change and when. Entries are only
+    added: the ORM and a database trigger refuse to update or delete one, and
+    the keys don't cascade, so a model's history can't be removed with it (models
+    are soft-deleted). Version numbers are kept on the entry itself.
     """
 
     __tablename__ = "ml_model_promotions"
@@ -135,15 +150,15 @@ class MLModelPromotion(Base):
         Index("ix_ml_model_promotions_model_created", "model_id", "created_at"),
     )
 
-    model_id: Mapped[uuid.UUID] = mapped_column(
-        UUID(as_uuid=True), ForeignKey("ml_models.id", ondelete="CASCADE"), nullable=False
-    )
+    model_id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), ForeignKey("ml_models.id"), nullable=False)
     from_version_id: Mapped[Optional[uuid.UUID]] = mapped_column(
-        UUID(as_uuid=True), ForeignKey("ml_model_versions.id", ondelete="SET NULL"), nullable=True
+        UUID(as_uuid=True), ForeignKey("ml_model_versions.id"), nullable=True
     )
-    to_version_id: Mapped[Optional[uuid.UUID]] = mapped_column(
-        UUID(as_uuid=True), ForeignKey("ml_model_versions.id", ondelete="SET NULL"), nullable=True
+    from_version_number: Mapped[Optional[int]] = mapped_column(Integer, nullable=True)
+    to_version_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("ml_model_versions.id"), nullable=False
     )
+    to_version_number: Mapped[int] = mapped_column(Integer, nullable=False)
     action: Mapped[str] = mapped_column(String(16), nullable=False)
     reason: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
     pipeline_run_id: Mapped[Optional[uuid.UUID]] = mapped_column(
@@ -157,3 +172,5 @@ def _refuse_change(mapper, connection, target):
 
 event.listen(MLModelPromotion, "before_update", _refuse_change)
 event.listen(MLModelPromotion, "before_delete", _refuse_change)
+for _sql in PROMOTIONS_APPEND_ONLY_SQL:
+    event.listen(MLModelPromotion.__table__, "after_create", DDL(_sql).execute_if(dialect="postgresql"))

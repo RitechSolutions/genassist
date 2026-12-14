@@ -198,24 +198,35 @@ class MLModelVersionRead(BaseModel):
     created_at: datetime
     created_by: Optional[UUID] = None
     promoted_by: Optional[UUID] = Field(
-        default=None, description="Who last made this version Active by Promote or Roll back."
+        default=None,
+        description="Who last made this version Active (Promote, Roll back, or a save that made it Active).",
     )
     promoted_at: Optional[datetime] = Field(default=None, description="When that was.")
+    based_on_version_number: Optional[int] = Field(
+        default=None,
+        description=(
+            "For an edit: the version whose file and scores it keeps, with new settings. "
+            "Promoting a version whose settings were edited since it trained makes such an "
+            "edit on top of it, and the edit is what goes Active."
+        ),
+    )
 
     model_config = ConfigDict(from_attributes=True)
 
     @classmethod
-    def of(cls, version, active_version_id: Optional[UUID], promotion=None) -> "MLModelVersionRead":
-        """``promotion``: the latest entry that made this version Active, if any."""
-        data = {
-            field: getattr(version, field)
-            for field in cls.model_fields
-            if field not in ("stage", "promoted_by", "promoted_at")
-        }
+    def of(
+        cls, version, active_version_id: Optional[UUID], promotion=None, first_entry=None
+    ) -> "MLModelVersionRead":
+        """``promotion``: the latest history entry that made this version Active;
+        ``first_entry``: the first one, which for an edit names the version it edited."""
+        derived = ("stage", "promoted_by", "promoted_at", "based_on_version_number")
+        data = {field: getattr(version, field) for field in cls.model_fields if field not in derived}
         data["stage"] = "active" if version.id == active_version_id else version.stage
         if promotion is not None:
             data["promoted_by"] = promotion.created_by
             data["promoted_at"] = promotion.created_at
+        if version.source == "edit" and first_entry is not None and first_entry.action == "edit":
+            data["based_on_version_number"] = first_entry.from_version_number
         return cls(**data)
 
 
@@ -233,33 +244,22 @@ class MLModelVersionPromote(BaseModel):
 
 
 class MLModelPromotionRead(BaseModel):
-    """One change of a model's Active version. Entries are never changed or deleted."""
+    """One change of a model's Active version. Entries are never changed or deleted.
+
+    action: promote, roll_back or automatic (the quality gate); training, upload
+    or edit when a save made its new version Active at once.
+    """
 
     id: UUID
     model_id: UUID
-    action: Literal["promote", "roll_back", "automatic"]
+    action: Literal["promote", "roll_back", "automatic", "training", "upload", "edit"]
     from_version_id: Optional[UUID] = None
     from_version_number: Optional[int] = None
-    to_version_id: Optional[UUID] = None
-    to_version_number: Optional[int] = None
+    to_version_id: UUID
+    to_version_number: int
     reason: Optional[str] = None
     pipeline_run_id: Optional[UUID] = None
     created_by: Optional[UUID] = Field(default=None, description="Who; empty for an automatic promotion.")
     created_at: datetime
 
-    @classmethod
-    def of(cls, entry, numbers: dict) -> "MLModelPromotionRead":
-        """``numbers``: version id to version number, for the model's versions."""
-        return cls(
-            id=entry.id,
-            model_id=entry.model_id,
-            action=entry.action,
-            from_version_id=entry.from_version_id,
-            from_version_number=numbers.get(entry.from_version_id),
-            to_version_id=entry.to_version_id,
-            to_version_number=numbers.get(entry.to_version_id),
-            reason=entry.reason,
-            pipeline_run_id=entry.pipeline_run_id,
-            created_by=entry.created_by,
-            created_at=entry.created_at,
-        )
+    model_config = ConfigDict(from_attributes=True)

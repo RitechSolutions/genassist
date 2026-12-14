@@ -73,6 +73,18 @@ LEGACY_NODE_TEST_MARKER = re.compile(r"\[train-model-node:test-trainModelNode-\d
 NODE_TEST_WORKFLOW_ID = re.compile(r"test-trainModelNode-\d+")
 
 
+async def _ml_redesign_on() -> bool:
+    """Whether the ML redesign switch is on. Unreadable counts as off, the default."""
+    from app.dependencies.injector import injector
+    from app.services.feature_flag import ML_REDESIGN_FLAG, FeatureFlagService
+
+    try:
+        return await injector.get(FeatureFlagService).is_enabled(ML_REDESIGN_FLAG)
+    except Exception:
+        logger.warning("Could not read the %s switch; treating it as off", ML_REDESIGN_FLAG, exc_info=True)
+        return False
+
+
 def _owner_key(trained_by: tuple) -> tuple:
     workflow_id, node_id = trained_by
     return (str(workflow_id) if workflow_id is not None else None, node_id)
@@ -3205,13 +3217,26 @@ class TrainModelNode(BaseNode):
                     "the trained file is kept for Promote and no model was changed.",
                     registration_warnings,
                 )
-            if existing is not None and getattr(existing, "active_version_id", None):
-                # A retrain keeps its result as a candidate, from a pipeline run
-                # (scheduled or Run now) or a workflow run alike: the model's
-                # Active version, and so what Inference serves, changes only when
-                # someone promotes the version (or its run). A model with no
-                # Active version yet (a pipeline's model before its first run)
-                # has nothing to keep serving, so it goes Active below.
+            if (
+                existing is not None
+                and getattr(existing, "active_version_id", None)
+                and (pipeline_target is not None or await _ml_redesign_on())
+            ):
+                # A retrain keeps its result as a candidate: the model's Active
+                # version, and so what Inference serves, changes only when
+                # someone promotes the version (or its run). Pipeline runs always
+                # work this way (their runs have Promote). A workflow run does
+                # only with the ML redesign switch on, which shows Promote on the
+                # model's versions; with it off, it goes Active below, as before.
+                # A model with no Active version yet has nothing to keep serving,
+                # so it goes Active below too.
+                if trained_by is not None and _owner(existing) != _owner_key(trained_by):
+                    # A model found by name (one from before nodes owned their
+                    # models, or a copy's) becomes this node's, as a retrain that
+                    # went Active did before; its file and inputs don't change.
+                    # Done first: a failure here must not leave a candidate
+                    # pointing at a file the error path below deletes.
+                    await ml_service.update(existing.id, MLModelUpdate(), trained_by=trained_by)
                 version = await ml_service.register_candidate(
                     existing.id,
                     MLModelUpdate(**model_fields),
@@ -3220,14 +3245,15 @@ class TrainModelNode(BaseNode):
                     training_metrics=training_metrics,
                 )
                 self._remember_version(version)
-                if trained_by is not None and _owner(existing) != _owner_key(trained_by):
-                    # A model found by name (one from before nodes owned their
-                    # models, or a copy's) becomes this node's, as a retrain that
-                    # went Active did before; its file and inputs don't change.
-                    await ml_service.update(existing.id, MLModelUpdate(), trained_by=trained_by)
+                number = getattr(version, "version_number", None)
+                registration_warnings.append(
+                    f"{f'v{number}' if number else 'The new version'} is a candidate: Inference keeps "
+                    "using the model's Active version until it is promoted."
+                )
                 return str(existing.id), resolved_pkl_file_id, None, registration_warnings
             if existing:
-                # A model with no Active version takes the file at once.
+                # The file goes Active at once: a model with no Active version,
+                # or a workflow retrain with the ML redesign switch off.
                 updated = await ml_service.update(
                     existing.id,
                     MLModelUpdate(**model_fields),

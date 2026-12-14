@@ -190,6 +190,47 @@ async def test_a_workflow_retrain_is_a_candidate_and_reports_it(monkeypatch, tmp
     assert node._registered_version_output()["version_stage"] == "candidate"
 
 
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("switch_readable", [True, False])
+async def test_with_the_ml_redesign_switch_off_a_workflow_retrain_goes_active_as_before(
+    monkeypatch, tmp_path, switch_readable
+):
+    # Promote on a model's versions comes with the switch, so with it off (the
+    # default, or unreadable) a workflow retrain must not wait for a Promote
+    # nobody can press.
+    workflow_id = uuid.uuid4()
+    node = _make_node(workflow_id)
+    model = MagicMock(id=uuid.uuid4(), model_type="linear_regression", inference_params=None,
+                      active_version_id=uuid.uuid4(), description=f"[train-model-node:{node.node_id}]",
+                      trained_by_workflow_id=workflow_id, trained_by_node_id=node.node_id)
+    model.name = "my-model"
+    ml_service = MagicMock()
+    ml_service.get_by_name = AsyncMock(return_value=model)
+    ml_service.update = AsyncMock(return_value=model)
+    ml_service.register_candidate = AsyncMock()
+    ml_service.versions.get_version = AsyncMock(
+        return_value=MagicMock(id=model.active_version_id, version_number=5, stage="candidate")
+    )
+    _patch_dependencies(monkeypatch, ml_service, ml_redesign=False)
+    if not switch_readable:
+        from app.dependencies.injector import injector
+        from app.services.feature_flag import FeatureFlagService
+
+        get = injector.get
+        broken = MagicMock(is_enabled=AsyncMock(side_effect=RuntimeError("no database")))
+        monkeypatch.setattr(injector, "get", lambda cls: broken if cls is FeatureFlagService else get(cls))
+    path, _ = _trained_file(tmp_path)
+
+    _, _, error, warnings = await _register(node, path)
+
+    assert error is None
+    ml_service.register_candidate.assert_not_awaited()
+    ml_service.update.assert_awaited_once()
+    assert ml_service.update.await_args.kwargs["version_origin"].source == "training"
+    assert not any("is a candidate" in w for w in warnings)
+    assert node._registered_version_output()["version_stage"] == "active"
+
 def test_no_registration_means_no_version_in_the_output():
     assert _make_node(uuid.uuid4())._registered_version_output() == {"model_version": None}
 
