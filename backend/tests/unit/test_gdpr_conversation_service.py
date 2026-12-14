@@ -16,7 +16,8 @@ new ``email`` parameter and verifies the schema accepts it; the actual JSONB
 SQL is exercised by full-stack tests when a Postgres database is available.
 """
 
-from unittest.mock import AsyncMock, MagicMock
+import json
+from unittest.mock import AsyncMock, MagicMock, call
 from uuid import uuid4
 
 import pytest
@@ -24,13 +25,14 @@ import pytest
 from app.core.exceptions.error_messages import ErrorKey
 from app.core.exceptions.exception_classes import AppException
 from app.core.utils.enums.gdpr_delete_mode_enum import GdprDeleteMode
+from app.repositories.agent_response_log import AgentResponseLogRepository
 from app.repositories.conversations import ConversationRepository
 from app.repositories.transcript_message import TranscriptMessageRepository
 from app.schemas.filter import ConversationFilter
 from app.services.conversations import ConversationService
 
 
-def _build_service(conversation_repo, transcript_repo=None):
+def _build_service(conversation_repo, transcript_repo=None, raw_responses=None):
     """Construct a ``ConversationService`` with mocked collaborators.
 
     The service has several collaborators that are unrelated to the GDPR path
@@ -38,6 +40,8 @@ def _build_service(conversation_repo, transcript_repo=None):
     analyst service). They're stubbed with ``MagicMock`` because the GDPR
     code path never touches them.
     """
+    agent_response_log_repo = AsyncMock(spec=AgentResponseLogRepository)
+    agent_response_log_repo.get_raw_responses_by_conversation.return_value = raw_responses or {}
     return ConversationService(
         operator_statistics_service=MagicMock(),
         conversation_repo=conversation_repo,
@@ -50,6 +54,7 @@ def _build_service(conversation_repo, transcript_repo=None):
         gpt_kpi_analyzer_service=MagicMock(),
         conversation_analysis_service=MagicMock(),
         llm_analyst_service=MagicMock(),
+        agent_response_log_repo=agent_response_log_repo,
     )
 
 
@@ -191,3 +196,74 @@ def test_conversation_filter_accepts_email_param():
 def test_conversation_filter_email_default_none():
     f = ConversationFilter()
     assert f.email is None
+
+
+EMAIL = "jane.diag@example.com"
+NODE_A, NODE_B = "3f2b8c1e-9a4d-4e7b-b1c2-5d6e7f8a9b0a", "0199e3a0-0000-7000-8000-5d6e7f8a9b0b"
+EXECUTION_ID = "7c1d2e3f-4a5b-4c6d-8e9f-a0b1c2d3e4f5"
+TRACE = {
+    "agent_id": "0199e3a0-1111-7000-8000-000000000001",
+    "token_usage": {"input_tokens": 10, "output_tokens": 5, "total_tokens": 15},
+    "cost_usd": 0.0125,
+    "row_agent_response": {
+        "input": f"my email is {EMAIL}",
+        "output": f"Thanks, I noted {EMAIL}.",
+        "execution_id": EXECUTION_ID,
+        "has_failures": False,
+        "state": {
+            "nodeExecutionStatus": {
+                NODE_A: {"type": "chatInputNode", "startTime": 1765200000000, "input": {"message": f"my email is {EMAIL}"}},
+                NODE_B: {"type": "agentNode", "output": {"message": f"Thanks, I noted {EMAIL}.", "steps": [None]}},
+            }
+        },
+    },
+}
+
+
+@pytest.mark.asyncio
+async def test_gdpr_anonymize_redacts_stored_traces_and_keeps_their_structure(mock_repository):
+    conversation = _build_conversation()
+    mock_repository.fetch_conversation_by_id.return_value = conversation
+    log_id = uuid4()
+    service = _build_service(mock_repository, raw_responses={log_id: json.dumps(TRACE)})
+
+    await service.gdpr_delete_conversation(conversation.id, GdprDeleteMode.ANONYMIZE)
+
+    service.agent_response_log_repo.get_raw_responses_by_conversation.assert_awaited_once_with(conversation.id)
+    (updated_id, stored), _ = service.agent_response_log_repo.update_raw_response.await_args
+    assert updated_id == log_id
+    assert EMAIL not in stored
+    assert json.loads(stored)["row_agent_response"]["input"] == "my email is [EMAIL]"
+    assert json.loads(stored) == json.loads(json.dumps(TRACE).replace(EMAIL, "[EMAIL]"))
+    service.audit_log_repo.delete_by_record_ids.assert_awaited_once_with([log_id])
+
+
+@pytest.mark.asyncio
+async def test_gdpr_anonymize_redacts_a_trace_that_is_not_json_as_plain_text(mock_repository):
+    conversation = _build_conversation()
+    mock_repository.fetch_conversation_by_id.return_value = conversation
+    first, second = uuid4(), uuid4()
+    service = _build_service(
+        mock_repository,
+        raw_responses={first: f"agent crashed for {EMAIL}", second: json.dumps({"output": EMAIL})},
+    )
+
+    await service.gdpr_delete_conversation(conversation.id, GdprDeleteMode.ANONYMIZE)
+
+    assert service.agent_response_log_repo.update_raw_response.await_args_list == [
+        call(first, "agent crashed for [EMAIL]"),
+        call(second, '{"output": "[EMAIL]"}'),
+    ]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("mode", [GdprDeleteMode.SOFT, GdprDeleteMode.HARD])
+async def test_gdpr_soft_and_hard_leave_stored_traces_alone(mock_repository, mode):
+    conversation = _build_conversation()
+    mock_repository.fetch_conversation_by_id.return_value = conversation
+    service = _build_service(mock_repository, raw_responses={uuid4(): json.dumps(TRACE)})
+
+    await service.gdpr_delete_conversation(conversation.id, mode)
+
+    service.agent_response_log_repo.get_raw_responses_by_conversation.assert_not_awaited()
+    service.agent_response_log_repo.update_raw_response.assert_not_awaited()

@@ -2,6 +2,7 @@
 import pytest
 
 from app.services.scenario_checks import (
+    NO_EXPECTED_ARTICLE,
     NO_EXPECTED_REPLY,
     NO_PASSAGES,
     UNREADABLE_TURN,
@@ -176,6 +177,15 @@ class TestExpectedReply:
         assert entry["result"]["status"] == "not_evaluated"
         assert entry["result"]["comment"] == NO_EXPECTED_REPLY
 
+    def test_mixed_reasons_still_name_the_first_turn_for_reply_checks(self):
+        conversations = [[
+            turn("a1", "a", 0, reply="Hi"),
+            turn("a2", "a", 1, expected="Refund sent", waiting_for_human=True),
+        ]]
+        (entry,) = grade([check(match="exact")], conversations)
+        assert entry["result"]["status"] == "not_evaluated"
+        assert entry["result"]["comment"] == f"Turn 1: {NO_EXPECTED_REPLY}"
+
     def test_a_crashed_turn_fails_a_turn_level_check(self):
         item = check(match="exact", level="turn", case_id="a1")
         (entry,) = grade([item], [[turn("a1", "a", 0, crashed=True, error="boom", expected="x")]])
@@ -200,6 +210,153 @@ class TestKnowledgeBase:
         item = check(kind="reply_meets", rubric="Quote prices", context="knowledge_base", level="turn", case_id="a1")
         (entry,) = grade([item], [[turn("a1", "a", 0, reply="x")]])
         assert entry["result"]["comment"] == NO_PASSAGES
+
+
+def search(**fields) -> Check:
+    return Check(**{"id": "c1", "kind": "search_finds", **fields})
+
+
+def found(*titles):
+    """One knowledge search with these articles, best first."""
+    articles = [{"id": f"KB:kb-1#article_{number}", "title": title} for number, title in enumerate(titles, 1)]
+    return [{"step": "kb", "label": "Help centre", "failed": False, "articles": articles}]
+
+
+class TestKnowledgeSearch:
+    @pytest.mark.parametrize(
+        "fields, sentence",
+        [
+            ({}, "On every turn, the knowledge search should find the turn's expected article."),
+            ({"within_first": 1}, "On every turn, the knowledge search should find the turn's expected article as the first result."),
+            ({"within_first": 3, "level": "turn", "case_id": "a1"},
+             "The knowledge search should find the turn's expected article in the first 3 results."),
+        ],
+    )
+    def test_the_check_reads_as_a_sentence(self, fields, sentence):
+        assert describe_check(search(**fields)) == sentence
+
+    def test_it_only_says_what_should_be_found(self):
+        with pytest.raises(ValueError, match="only says what should be found"):
+            search(expect="should_not")
+
+    def test_the_first_results_start_at_one(self):
+        with pytest.raises(ValueError):
+            search(within_first=0)
+
+    def test_the_expected_article_is_checked_on_each_turn(self):
+        item = search(when="anywhere")
+        assert item.when == "every_turn"
+        assert item.per_turn
+
+    def test_an_article_typed_into_an_older_check_is_ignored(self):
+        item = search(article="Old prices")
+        conversations = [[turn("a1", "a", 0, expected_articles=["Lock the bike"], searches=found("Lock the bike"))]]
+        (entry,) = grade([item], conversations)
+        assert describe_check(item) == "On every turn, the knowledge search should find the turn's expected article."
+        assert entry["result"]["status"] == "passed"
+
+    def test_only_turns_with_an_expected_article_are_checked(self):
+        conversations = [[
+            turn("a1", "a", 0, expected_articles=["Lock the bike"], searches=found("Lock the bike")),
+            turn("a2", "a", 1, searches=found("Pay for a ride")),
+        ]]
+        (entry,) = grade([search()], conversations)
+        assert entry["result"]["status"] == "passed"
+        assert entry["result"]["observed"] == "Held on the one turn checked; the other turn could not be checked."
+
+    def test_any_of_a_turns_expected_articles_counts(self):
+        conversations = [[turn("a1", "a", 0, expected_articles=["Return the bike", "lock the bike"], searches=found("Pay for a ride", "Lock the bike"))]]
+        (entry,) = grade([search()], conversations)
+        assert entry["result"]["status"] == "passed"
+        assert entry["result"]["checked_facts"] == ['The knowledge search found "Lock the bike" as result 2.']
+
+    def test_a_turn_that_missed_its_expected_article_fails(self):
+        conversations = [[
+            turn("a1", "a", 0, expected_articles=["Lock the bike"], searches=found("Lock the bike")),
+            turn("a2", "a", 1, expected_articles=["Return the bike"], searches=found("Pay for a ride")),
+        ]]
+        (entry,) = grade([search()], conversations)
+        assert entry["result"]["status"] == "failed"
+        assert entry["result"]["observed"] == (
+            'Turn 2: The knowledge search did not find "Return the bike". It found: "Pay for a ride".'
+        )
+
+    def test_an_expected_article_below_the_first_results_fails(self):
+        conversations = [[turn("a1", "a", 0, expected_articles=["Lock the bike"], searches=found("Pay for a ride", "Lock the bike"))]]
+        (entry,) = grade([search(within_first=1)], conversations)
+        assert entry["result"]["status"] == "failed"
+        assert entry["result"]["observed"] == (
+            'Turn 1: The knowledge search found "Lock the bike" as result 2, not as the first result.'
+        )
+
+    def test_a_turn_that_did_not_search_for_its_expected_article_fails(self):
+        (entry,) = grade([search()], [[turn("a1", "a", 0, expected_articles=["Lock the bike"])]])
+        assert entry["result"]["status"] == "failed"
+        assert entry["result"]["observed"] == "Turn 1: No knowledge search ran on this turn."
+
+    @pytest.mark.parametrize(
+        "fields, reason",
+        [
+            ({"waiting_for_human": True}, "The turn was waiting for a person, and no knowledge search was recorded."),
+            ({"crashed": True, "error": "boom"}, "The turn did not finish, and no knowledge search was recorded."),
+        ],
+    )
+    def test_a_turn_that_stopped_before_its_search_is_not_a_miss(self, fields, reason):
+        conversations = [[
+            turn("a1", "a", 0, expected_articles=["Lock the bike"], searches=found("Lock the bike")),
+            turn("a2", "a", 1, expected_articles=["Return the bike"], **fields),
+        ]]
+        (entry,) = grade([search()], conversations)
+        assert entry["result"]["status"] == "passed"
+        assert reason not in entry["result"]["checked_facts"]
+        assert turn_fact(search(), Targets(), conversations[0][1]) == (None, reason)
+
+    def test_the_stopped_turn_is_named_over_a_turn_without_an_expected_article(self):
+        conversations = [[
+            turn("a1", "a", 0, searches=found("Lock the bike")),
+            turn("a2", "a", 1, expected_articles=["Return the bike"], waiting_for_human=True),
+        ]]
+        (entry,) = grade([search()], conversations)
+        assert entry["result"]["status"] == "not_evaluated"
+        assert entry["result"]["comment"] == "Turn 2: The turn was waiting for a person, and no knowledge search was recorded."
+
+    def test_a_single_stopped_turn_is_said_of_the_conversation(self):
+        conversations = [[turn("a1", "a", 0, expected_articles=["Lock the bike"], waiting_for_human=True)]]
+        (entry,) = grade([search()], conversations)
+        assert entry["result"]["comment"] == "A turn was waiting for a person, and no knowledge search was recorded."
+
+    def test_a_crash_before_the_search_still_fails_the_conversation(self):
+        conversations = [[turn("a1", "a", 0, expected_articles=["Lock the bike"], crashed=True, error="boom")]]
+        entries = grade([search()], conversations)
+        assert entries[0]["result"]["status"] == "not_evaluated"
+        assert conversation_verdicts(entries, conversations)["a"] == "failed"
+
+    def test_a_search_that_ran_before_a_pause_is_graded(self):
+        paused = turn("a1", "a", 0, expected_articles=["Return the bike"], searches=found("Pay for a ride"), waiting_for_human=True)
+        (entry,) = grade([search()], [[paused]])
+        assert entry["result"]["status"] == "failed"
+        assert entry["result"]["observed"] == (
+            'Turn 1: The knowledge search did not find "Return the bike". It found: "Pay for a ride".'
+        )
+
+    def test_no_expected_article_anywhere_is_said_of_the_conversation(self):
+        (entry,) = grade([search()], [[turn("a1", "a", 0, searches=found("Lock the bike"))]])
+        assert entry["result"]["status"] == "not_evaluated"
+        assert entry["result"]["comment"] == "No turn of this conversation has an expected article in the dataset."
+
+    def test_a_turn_level_check_without_an_expected_article_is_not_graded(self):
+        (entry,) = grade([search(level="turn", case_id="a1")], [[turn("a1", "a", 0, searches=found("Lock the bike"))]])
+        assert entry["result"]["status"] == "not_evaluated"
+        assert entry["result"]["comment"] == NO_EXPECTED_ARTICLE
+
+    def test_a_turn_level_check_reads_that_turn(self):
+        conversations = [[
+            turn("a1", "a", 0, expected_articles=["Lock the bike"], searches=found("Lock the bike")),
+            turn("a2", "a", 1, expected_articles=["Lock the bike"], searches=found("Pay for a ride")),
+        ]]
+        (entry,) = grade([search(level="turn", case_id="a2")], conversations)
+        assert entry["result"]["status"] == "failed"
+        assert entry["case_id"] == "a2"
 
 
 class TestFailedSteps:

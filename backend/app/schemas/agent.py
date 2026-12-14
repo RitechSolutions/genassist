@@ -171,6 +171,25 @@ class QueryRequest(BaseModel):
     metadata: Optional[Dict[str, Any]] = None
 
 
+class QueryFailedNode(BaseModel):
+    node_id: str
+    name: str = ""
+    type: str = ""
+
+
+class QueryResponse(BaseModel):
+    status: Optional[str] = None
+    response: Any = None
+    agent_id: str
+    thread_id: Optional[str] = None
+    rag_used: bool = False
+    # Past its size budget the engine's sanitizer swaps a value for a marker string
+    token_usage: Dict[str, Any] | str = Field(default_factory=dict)
+    cost_usd: float | str | None = None
+    has_failures: bool = False
+    failed_nodes: List[QueryFailedNode] = Field(default_factory=list)
+
+
 class AgentListItem(BaseModel):
     """Minimal agent data for list view - optimized for performance"""
     id: UUID
@@ -179,6 +198,8 @@ class AgentListItem(BaseModel):
     possible_queries: List[str] = Field(default_factory=list, description="FAQ queries")
     is_active: bool = False
     is_system: bool = False
+    # The signed-in user created it: the list offers "Save as template" on these and on system agents.
+    is_mine: bool = False
 
     model_config = ConfigDict(from_attributes=True)
 

@@ -300,10 +300,16 @@ export const submitConversationFeedback = async (
   }
 };
 
-export interface AgentResponseLog {
-  // Shape is backend-defined; keep flexible on the frontend.
-  // eslint-disable-next-line @typescript-eslint/no-explicit-any
-  [key: string]: any;
+export interface AgentResponseLog
+  extends Pick<
+    AgentResponseLogSummary,
+    "input_tokens" | "output_tokens" | "total_tokens" | "cost_usd" | "status" | "failed_steps" | "tool_calls"
+  > {
+  id: string;
+  conversation_id: string;
+  transcript_message_id: string;
+  raw_response: string;
+  logged_at: string | null;
 }
 
 export const fetchAgentResponseLog = async (
@@ -330,21 +336,25 @@ export interface AgentResponseLogSummary {
   output_tokens: number | null;
   total_tokens: number | null;
   cost_usd: number | null;
+  status: string | null;
+  response_time_ms: number | null;
+  step_count: number | null;
+  slowest_step: { name: string; ms: number } | null;
+  failed_steps: string[] | null;
+  tool_calls: { name: string; status: string | null }[] | null;
+  knowledge_articles: number | null;
 }
 
 export const fetchAgentResponseLogsByConversation = async (
   conversationId: string
 ): Promise<AgentResponseLogSummary[]> => {
-  try {
-    const data = await apiRequest<AgentResponseLogSummary[]>(
-      "GET",
-      `/conversations/${conversationId}/agent-response-logs`,
-      undefined
-    );
-    return data ?? [];
-  } catch (error) {
-    return [];
-  }
+  const data = await apiRequest<AgentResponseLogSummary[]>(
+    "GET",
+    `/conversations/${conversationId}/agent-response-logs`,
+    undefined
+  );
+  if (!Array.isArray(data)) throw new Error("Couldn't load reply details");
+  return data;
 };
 
 export const fetchGuardrailEventsByConversation = async (

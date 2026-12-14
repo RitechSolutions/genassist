@@ -109,6 +109,18 @@ class AgentRepository(DbRepository[AgentModel]):
         result = await self.db.execute(stmt)
         return result.scalars().first()
 
+    async def is_agent_user(self, user_id: UUID) -> bool:
+        # A deleted agent's keys still authenticate, so its user stays an agent user
+        stmt = (
+            select(AgentModel.id)
+            .join(OperatorModel)
+            .where(OperatorModel.user_id == user_id)
+            .limit(1)
+            .execution_options(**{GROUP_SCOPE_BYPASS_FLAG: True, SOFT_DELETE_FLAG: True})
+        )
+        result = await self.db.execute(stmt)
+        return result.first() is not None
+
     async def get_list_paginated(
         self, filter_obj: BaseFilterModel, is_system: bool | None = None
     ) -> Tuple[list[AgentModel], int]:
@@ -136,6 +148,7 @@ class AgentRepository(DbRepository[AgentModel]):
             AgentModel.possible_queries,
             AgentModel.is_active,
             AgentModel.is_system,
+            AgentModel.created_by,
         ).where(AgentModel.is_deleted == 0)
         if group_clause is not None:
             data_stmt = data_stmt.where(group_clause)

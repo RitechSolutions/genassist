@@ -175,7 +175,7 @@ private actor WebSocketManager {
     private var isConnected = false
     
     func connect(url: URL, headers: [String: String] = [:]) {
-        print("WebSocket: Connecting to \(url)")
+        GenassistLog.debug("WebSocket: Connecting to \(GenassistLog.redact(url.absoluteString))")
         var request = URLRequest(url: url)
         for (key, value) in headers {
             request.addValue(value, forHTTPHeaderField: key)
@@ -183,57 +183,56 @@ private actor WebSocketManager {
         webSocketTask = URLSession.shared.webSocketTask(with: request)
         webSocketTask?.resume()
         isConnected = true
-        print("WebSocket: Connected")
+        GenassistLog.debug("WebSocket: Connected")
     }
-    
+
     func disconnect() {
-        print("WebSocket: Disconnecting")
+        GenassistLog.debug("WebSocket: Disconnecting")
         webSocketTask?.cancel(with: .normalClosure, reason: nil)
         webSocketTask = nil
         isConnected = false
-        print("WebSocket: Disconnected")
+        GenassistLog.debug("WebSocket: Disconnected")
     }
-    
+
     func receiveMessage() async throws -> Message? {
         guard isConnected, let task = webSocketTask else {
-            print("WebSocket: Not connected or task is nil")
+            GenassistLog.debug("WebSocket: Not connected or task is nil")
             return nil
         }
-        
-        print("WebSocket: Waiting for message...")
+
+        GenassistLog.debug("WebSocket: Waiting for message...")
         let message = try await task.receive()
-        print("WebSocket: Received message type: \(message)")
-        
+
         switch message {
         case .string(let text):
-            print("WebSocket: Received string message: \(text)")
+            GenassistLog.debug("WebSocket: Received string frame (\(text.utf8.count) bytes)")
             if let data = text.data(using: .utf8) {
                 let json = try JSONSerialization.jsonObject(with: data) as? [String: Any]
-                print("WebSocket: Parsed JSON: \(String(describing: json))")
+                GenassistLog.debug("WebSocket: Frame type: \(json?["type"] as? String ?? "unknown")")
                 if let type = json?["type"] as? String,
                    type == "message",
                    let payload = json?["payload"] as? [String: Any] {
-                    print("WebSocket: Found message payload")
+                    GenassistLog.debug("WebSocket: Found message payload")
                     let messageData = try JSONSerialization.data(withJSONObject: payload)
                     return try JSONDecoder().decode(Message.self, from: messageData)
                 }
             }
         case .data(let data):
-            print("WebSocket: Received data message of size: \(data.count)")
+            GenassistLog.debug("WebSocket: Received data frame (\(data.count) bytes)")
             let json = try JSONSerialization.jsonObject(with: data) as? [String: Any]
-            print("WebSocket: Parsed JSON: \(String(describing: json))")
+            GenassistLog.debug("WebSocket: Frame type: \(json?["type"] as? String ?? "unknown")")
             if let type = json?["type"] as? String,
                type == "message",
                let payload = json?["payload"] as? [String: Any] {
-                print("WebSocket: Found message payload")
+                GenassistLog.debug("WebSocket: Found message payload")
                 let messageData = try JSONSerialization.data(withJSONObject: payload)
                 return try JSONDecoder().decode(Message.self, from: messageData)
             }
         @unknown default:
-            print("WebSocket: Received unknown message type")
+            GenassistLog.debug("WebSocket: Received unknown message type")
             return nil
         }
-        print("WebSocket: No valid message found in payload")
+        GenassistLog.debug("WebSocket: No valid message found in payload")
         return nil
     }
 }
@@ -278,7 +277,14 @@ public class ChatService {
     
 
     private var agentConfig: AgentConfiguration?
-    
+
+    /// Where the agent configuration is saved; it is kept out of UserDefaults, which is not encrypted.
+    private let keychain = KeychainStore()
+
+    /// True while the agent configuration in memory has not reached the Keychain yet,
+    /// because the last write was refused. `saveConversation()` then tries again.
+    private var agentConfigNeedsSave = false
+
     private var messageHandler: ((Message) -> Void)?
     private var messages: [Message] = []
     private var lastStartConversationTime: Date? // Track last startConversation time
@@ -333,13 +339,13 @@ public class ChatService {
     private func loadSavedConversation() {
         if let savedConversationId = UserDefaults.standard.string(forKey: storageKey) {
             self.conversationId = savedConversationId
-            print("Loaded saved conversation:", savedConversationId)
+            GenassistLog.debug("Loaded saved conversation")
 
            
         }
         if let lastStartTimeInterval = UserDefaults.standard.object(forKey: lastStartTimeKey) as? Double {
             self.lastStartConversationTime = Date(timeIntervalSince1970: lastStartTimeInterval)
-            print("Loaded last startConversation time: \(self.lastStartConversationTime!)")
+            GenassistLog.debug("Loaded last startConversation time: \(self.lastStartConversationTime!)")
         }
         if let messagesData = UserDefaults.standard.data(forKey: messagesKey) {
             do {
@@ -348,7 +354,7 @@ public class ChatService {
                 self.messages.forEach { message in
                     self.messageHandler?(message)
                 }
-                print("Loaded saved messages: \(decodedMessages.count)")
+                GenassistLog.debug("Loaded saved messages: \(decodedMessages.count)")
                 
                 // Find createTime of last local message, add 1 sec
                 let lastCreateTime: String? = self.messages.last?.createTime
@@ -388,18 +394,18 @@ public class ChatService {
                                     let filteredMsgs = newMsgs.filter { !existingIds.contains($0.createTime + $0.text) }
                                     self?.messages.append(contentsOf: filteredMsgs)
                                     filteredMsgs.forEach { self?.messageHandler?($0) }
-                                    print("Appended \(filteredMsgs.count) new messages from API"); self?.saveConversation()
+                                    GenassistLog.debug("Appended \(filteredMsgs.count) new messages from API"); self?.saveConversation()
                                 }
                             case .failure(let error):
-                                print("Failed to fetch new messages: \(error)")
+                                GenassistLog.debug("Failed to fetch new messages: \(GenassistLog.redact(error))")
                             }
                         }
                     }else {
-                        print("Failed to parse lastCreateTime: \(lastCreateTime)")
+                        GenassistLog.debug("Failed to parse lastCreateTime: \(lastCreateTime)")
                     }
                 }
             } catch {
-                print("Failed to decode saved messages: \(error)")
+                GenassistLog.debug("Failed to decode saved messages: \(GenassistLog.redact(error))")
                 self.messages = []
             }
         } else {
@@ -407,14 +413,14 @@ public class ChatService {
         }
         
         // Load the saved agent configuration (includes the possible queries)
-        if let savedConfig = UserDefaults.standard.data(forKey: agentConfigKey) {
+        if let savedConfig = loadAgentConfigData() {
             do {
             let decodedConfig = try JSONDecoder().decode(AgentConfiguration.self, from: savedConfig)
             
             self.agentConfig = decodedConfig
-            print("Loaded saved possible queries: \(decodedConfig)")
+            GenassistLog.debug("Loaded saved agent configuration")
             } catch {
-                print("Failed to decode savedConfig: \(error)")
+                GenassistLog.debug("Failed to decode saved agent configuration: \(GenassistLog.redact(error))")
                 self.agentConfig = nil
             }
         }
@@ -424,28 +430,59 @@ public class ChatService {
     private func saveConversation() {
         if let conversationId = conversationId {
             UserDefaults.standard.set(conversationId, forKey: storageKey)
-            print("Saved conversation:", conversationId)
+            GenassistLog.debug("Saved conversation")
         }
 
         if let lastStart = lastStartConversationTime {
             UserDefaults.standard.set(lastStart.timeIntervalSince1970, forKey: lastStartTimeKey)
-            print("Saved last startConversation time: \(lastStart)")
+            GenassistLog.debug("Saved last startConversation time: \(lastStart)")
         }
         do {
             let messagesData = try JSONEncoder().encode(messages)
             UserDefaults.standard.set(messagesData, forKey: messagesKey)
-            print("Saved messages: \(messages.count)")
+            GenassistLog.debug("Saved messages: \(messages.count)")
         } catch {
-            print("Failed to encode messages: \(error)")
+            GenassistLog.debug("Failed to encode messages: \(GenassistLog.redact(error))")
         }
-        do {
-            let agentConfigData = try JSONEncoder().encode(agentConfig)
-            UserDefaults.standard.set(agentConfigData, forKey: agentConfigKey)
-        } catch {
-            print("Failed to encode messages: \(error)")
+        // The configuration is written when a conversation starts. If the Keychain refused
+        // that write, try again here, so a relaunch still finds it.
+        if agentConfigNeedsSave {
+            saveAgentConfig()
         }
     }
-    
+
+    /// Returns the saved agent configuration from the Keychain. A copy that an earlier SDK
+    /// version left in UserDefaults is moved to the Keychain and removed from UserDefaults.
+    /// The UserDefaults copy is only removed once the Keychain holds the configuration,
+    /// so a failed Keychain write never loses it; the move is retried on the next launch.
+    private func loadAgentConfigData() -> Data? {
+        let defaults = UserDefaults.standard
+        guard let legacyData = defaults.data(forKey: agentConfigKey) else {
+            return keychain.data(forKey: agentConfigKey)
+        }
+        if let keychainData = keychain.data(forKey: agentConfigKey) {
+            defaults.removeObject(forKey: agentConfigKey)
+            return keychainData
+        }
+        if keychain.set(legacyData, forKey: agentConfigKey) {
+            defaults.removeObject(forKey: agentConfigKey)
+            GenassistLog.debug("Moved saved agent configuration to the Keychain")
+        }
+        return legacyData
+    }
+
+    private func saveAgentConfig() {
+        do {
+            let agentConfigData = try JSONEncoder().encode(agentConfig)
+            agentConfigNeedsSave = !keychain.set(agentConfigData, forKey: agentConfigKey)
+            if agentConfigNeedsSave {
+                GenassistLog.debug("Agent configuration not saved yet; will retry on the next save")
+            }
+        } catch {
+            GenassistLog.debug("Failed to encode agent configuration: \(GenassistLog.redact(error))")
+        }
+    }
+
     public func resetConversation() {
         messageTask?.cancel()
         messageTask = nil
@@ -458,6 +495,8 @@ public class ChatService {
         UserDefaults.standard.removeObject(forKey: storageKey)
         UserDefaults.standard.removeObject(forKey: messagesKey) 
         UserDefaults.standard.removeObject(forKey: agentConfigKey)
+        keychain.removeValue(forKey: agentConfigKey)
+        agentConfigNeedsSave = false
         UserDefaults.standard.removeObject(forKey: lastStartTimeKey)
     }
     
@@ -504,10 +543,10 @@ public class ChatService {
         request.httpBody = try JSONSerialization.data(withJSONObject: requestBody)
         
         let (data, _) = try await URLSession.shared.data(for: request)
-        print("Start conversation response: \(data)")
+        GenassistLog.debug("Start conversation response: \(data.count) bytes")
 
         let response = try JSONDecoder().decode(StartConversationResponse.self, from: data)
-        print("Start conversation response: \(response)")
+        GenassistLog.debug("Start conversation response decoded")
 
         self.conversationId = response.conversationId
         self.lastStartConversationTime = Date() // Update last startConversation time
@@ -521,12 +560,7 @@ public class ChatService {
             nil
         }
         self.agentConfig = AgentConfiguration(agentId: response.agentId, conversationId: response.conversationId, agentWelcomeMessage: response.agentWelcomeMessage, agentWelcomeTitle: response.agentWelcomeTitle, agentWelcomeImage: welcomeImage, agentPossibleQueries: response.agentPossibleQueries, agentThinkingPhrases: response.agentThinkingPhrases)
-        do{
-            let agentConfigData = try JSONEncoder().encode(agentConfig)
-            UserDefaults.standard.set(agentConfigData, forKey: agentConfigKey)
-        }catch{
-            print(error)
-        }
+        saveAgentConfig()
 
         
 //        // Create welcome message object
@@ -633,19 +667,19 @@ public class ChatService {
                     }
                 }
             } catch {
-                print("Failed to parse update conversation response: \(error)")
+                GenassistLog.debug("Failed to parse update conversation response: \(GenassistLog.redact(error))")
             }
         }
     }
     
     public func connectWebSocket() {
         guard useWs else {
-            print("WebSocket: WebSocket is disabled")
+            GenassistLog.debug("WebSocket: WebSocket is disabled")
             return
         }
         
         guard let conversationId = conversationId else {
-            print("WebSocket: No conversation ID available")
+            GenassistLog.debug("WebSocket: No conversation ID available")
             return
         }
         
@@ -654,11 +688,11 @@ public class ChatService {
             urlString += "&X-Tenant-Id=\(encodedTenant)"
         }
         guard let url = URL(string: urlString) else {
-            print("WebSocket: Invalid URL: \(urlString)")
+            GenassistLog.debug("WebSocket: Invalid URL: \(GenassistLog.redact(urlString))")
             return
         }
         
-        print("WebSocket: Connecting to URL: \(urlString)")
+        GenassistLog.debug("WebSocket: Connecting to URL: \(GenassistLog.redact(urlString))")
         messageTask?.cancel()
         
         var headers: [String: String] = [:]
@@ -672,12 +706,12 @@ public class ChatService {
             while !Task.isCancelled {
                 do {
                     if let message = try await webSocketManager.receiveMessage() {
-                        print("WebSocket: Processing received message")
+                        GenassistLog.debug("WebSocket: Processing received message")
                         messageHandler?(message)
                     }
                 } catch {
                     if !Task.isCancelled {
-                        print("WebSocket error: \(error)")
+                        GenassistLog.debug("WebSocket error: \(GenassistLog.redact(error))")
                     }
                     break
                 }
@@ -735,11 +769,8 @@ public class ChatService {
                     completion(.success([]))
                 }
             } catch {
-                // Log the actual error for debugging
-                if let jsonString = String(data: data, encoding: .utf8) {
-                    print("Failed to decode ConversationResponse. Error: \(error)")
-                    print("Response data: \(jsonString.prefix(500))")
-                }
+                // Log the error, never the response body (it holds the conversation)
+                GenassistLog.debug("Failed to decode ConversationResponse (\(data.count) bytes). Error: \(GenassistLog.redact(error))")
                 completion(.failure(error))
             }
         }

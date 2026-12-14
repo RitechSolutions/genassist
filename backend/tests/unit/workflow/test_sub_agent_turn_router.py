@@ -13,6 +13,7 @@ from app.modules.workflow.agents.sub_agents import session as sub_session
 from app.modules.workflow.agents.sub_agents.models import ParentResume, SubAgentFrame, SubAgentStack
 from app.modules.workflow.agents.sub_agents.turn_router import SubAgentTurnRouter
 from app.modules.workflow.engine.workflow_engine import WorkflowEngine
+from app.modules.workflow.engine.workflow_state import WorkflowState
 
 _ORCH = "app.modules.workflow.agents.sub_agents.orchestrator"
 
@@ -31,12 +32,10 @@ def _make_router(owner_id="agentA", nodes=_NODES, edges=_EDGES):
 
 
 def _fake_state(response, last_output=None):
-    return SimpleNamespace(
-        format_state_as_response=lambda: response,
-        get_last_node_output=lambda: last_output,
-        node_execution_status={},
-        guardrail_events=[],
-    )
+    state = WorkflowState(workflow={"nodes": _NODES, "edges": _EDGES}, thread_id="t1")
+    state.format_state_as_response = lambda: response
+    state.get_last_node_output = lambda: last_output
+    return state
 
 
 def _seed_stack(fingerprint=None, session=None):
@@ -219,6 +218,9 @@ async def test_failed_child_on_a_resumed_turn_hands_back_to_the_parent():
         get_last_node_output=lambda: {"message": "sorry", "error": "provider gone"},
         node_outputs={"child": {"message": "sorry", "error": "provider gone"}},
         node_execution_status={"child": {"status": "failed", "error": "provider gone"}},
+        tool_events=[],
+        guardrail_events=[],
+        llm_usage=[],
     )
     router.workflow_engine.execute_from_node = AsyncMock(
         return_value=_fake_state({"status": "success", "output": {"message": "parent takes over"}})
@@ -256,6 +258,9 @@ async def test_completed_child_resumes_parent_registry_managed():
                 "time_taken": 8.0,
             }
         },
+        tool_events=[],
+        guardrail_events=[],
+        llm_usage=[],
     )
     router.workflow_engine.execute_from_node = AsyncMock(
         return_value=_fake_state({"status": "success", "output": {"message": "parent final"}})
@@ -279,6 +284,7 @@ async def test_completed_child_resumes_parent_registry_managed():
         "status": "success",
         "input": {},
         "startTime": 1000,
+        "endTime": 9000,
         "time_taken": 8.0,
     }
     assert mem.metadata[sub_session.STACK_KEY] is None
@@ -323,6 +329,9 @@ async def test_completed_child_discards_child_memory():
         get_last_node_output=lambda: {"message": "child done"},
         node_outputs={"child": {"message": "child done"}},
         node_execution_status={},
+        tool_events=[],
+        guardrail_events=[],
+        llm_usage=[],
     )
     router.workflow_engine.execute_from_node = AsyncMock(
         return_value=_fake_state({"status": "success", "output": {"message": "parent final"}})
@@ -346,6 +355,9 @@ async def test_resume_passes_one_usage_context_to_child_and_parent():
         get_last_node_output=lambda: {"message": "child done"},
         node_outputs={"child": {"message": "child done"}},
         node_execution_status={},
+        tool_events=[],
+        guardrail_events=[],
+        llm_usage=[],
     )
     router.workflow_engine.execute_from_node = AsyncMock(
         return_value=_fake_state({"status": "success", "output": {"message": "parent final"}})
@@ -388,12 +400,18 @@ _CHILD_DIAG = {"requested": True, "applied": False}
 
 def _completed_child_state(**extra):
     return SimpleNamespace(
-        sub_agent_control={"result": "child done"},
-        get_last_node_output=lambda: {"message": "child done"},
-        node_outputs={"child": {"message": "child done"}},
-        node_execution_status={},
-        prompt_caching_diagnostics={},
-        **extra,
+        **{
+            "sub_agent_control": {"result": "child done"},
+            "get_last_node_output": lambda: {"message": "child done"},
+            "node_outputs": {"child": {"message": "child done"}},
+            "node_execution_status": {},
+            "prompt_caching_diagnostics": {},
+            "tool_events": [],
+            "guardrail_events": [],
+            "llm_usage": [],
+            "execution_start_time": 2000,
+            **extra,
+        }
     )
 
 
@@ -477,3 +495,50 @@ async def test_a_mid_conversation_turn_returns_the_childs_own_response():
 
     router.workflow_engine.execute_from_node.assert_not_awaited()
     assert result["state"]["nodeExecutionStatus"]["child"]["prompt_caching"] == _CHILD_DIAG
+
+
+_CHILD_TOOL_CALL = {"tool_name": "check_stock", "status": "succeeded", "workflow_path": ["wf1"]}
+
+
+def _finished_parent_state():
+    state = WorkflowState(workflow={"nodes": _NODES, "edges": _EDGES}, thread_id="t1")
+    state.llm_usage = [{"provider": "test", "model": "m", "input_tokens": 200, "output_tokens": 20, "total_tokens": 220}]
+    state.execution_start_time, state.execution_end_time, state.time_taken = 5000, 6000, 1000
+    return state
+
+
+@pytest.mark.asyncio
+async def test_a_finishing_turn_lists_the_childs_tool_calls():
+    parent = await _resume_with(_completed_child_state(tool_events=[_CHILD_TOOL_CALL]), _finished_parent_state())
+
+    assert parent.format_state_as_response()["tool_events"] == [_CHILD_TOOL_CALL]
+
+
+@pytest.mark.asyncio
+async def test_a_finishing_turn_counts_the_childs_tokens():
+    child_usage = {"provider": "test", "model": "m", "input_tokens": 1300, "output_tokens": 80, "total_tokens": 1380}
+
+    parent = await _resume_with(_completed_child_state(llm_usage=[child_usage]), _finished_parent_state())
+
+    token_usage = parent.format_state_as_response()["token_usage"]
+    assert token_usage["input_tokens"] == 1500
+    assert token_usage["output_tokens"] == 100
+
+
+@pytest.mark.asyncio
+async def test_a_finishing_turn_times_the_run_from_the_childs_start():
+    parent = await _resume_with(_completed_child_state(execution_start_time=2000), _finished_parent_state())
+
+    assert parent.time_taken == 4000
+    assert parent.execution_start_time == 2000
+
+
+@pytest.mark.asyncio
+async def test_a_parent_that_pauses_again_keeps_no_run_time():
+    parent = _finished_parent_state()
+    parent.execution_end_time, parent.time_taken = None, 0
+
+    await _resume_with(_completed_child_state(execution_start_time=2000), parent)
+
+    assert parent.time_taken == 0
+    assert parent.execution_start_time == 5000

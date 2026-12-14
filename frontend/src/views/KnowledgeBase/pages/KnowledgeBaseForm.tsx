@@ -117,7 +117,7 @@ const targetTypes = {
 
 const acceptedFileTypes = [
   '.pdf', '.docx', '.doc', '.txt', '.csv', '.xls', '.xlsx',
-  '.pptx', '.ppt', '.html', '.htm', '.yaml', '.yml', '.json', '.jsonl', '.md',
+  '.pptx', '.html', '.htm', '.yaml', '.yml', '.json', '.jsonl', '.md',
 ];
 
 function hasRestrictedArticlesSwitch(type: string): boolean {
@@ -296,6 +296,9 @@ const KnowledgeBaseForm: React.FC = () => {
       hasNewFiles: false,
     };
   }, []);
+
+  // The settings the knowledge base was saved with; a new one has none.
+  const savedRagConfig = editingItem ? ((editingItem.rag_config ?? {}) as RagConfigValues) : undefined;
 
   const hasSettingsChanged = useCallback(() => {
     if (!editingItem) return true;
@@ -1291,14 +1294,22 @@ const KnowledgeBaseForm: React.FC = () => {
                                               />
                                             </div>
                                             {formData.save_output && (
-                                              <Input
-                                                placeholder="Output path (e.g. /storage/out/)"
-                                                value={formData.save_output_path}
-                                                onChange={(e) =>
-                                                  setFormData((prev) => ({ ...prev, save_output_path: e.target.value }))
-                                                }
-                                                className="flex-1"
-                                              />
+                                              <>
+                                                <Input
+                                                  placeholder="Output path (e.g. /storage/out/)"
+                                                  value={formData.save_output_path}
+                                                  onChange={(e) =>
+                                                    setFormData((prev) => ({ ...prev, save_output_path: e.target.value }))
+                                                  }
+                                                  className="flex-1"
+                                                />
+                                                {formData.type === 's3' && (
+                                                  <p className="text-sm text-muted-foreground">
+                                                    Processed files are moved here. Needs AWS permission to write here and
+                                                    delete from the source folder.
+                                                  </p>
+                                                )}
+                                              </>
                                             )}
                                           </div>
                                         </div>
@@ -1317,6 +1328,7 @@ const KnowledgeBaseForm: React.FC = () => {
 
                     <DynamicRagConfigSection
                       ragConfig={dynamicRagConfig}
+                      savedRagConfig={savedRagConfig}
                       onChange={handleRagConfigChange}
                       showOnlyRequired={true}
                       knowledgeId={editingItem?.id}

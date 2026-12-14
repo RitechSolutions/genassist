@@ -19,6 +19,8 @@ interface NodeHeaderProps {
   hasError?: boolean;
   isSpecialNode?: boolean;
   deactivated?: boolean;
+  // Off on a read-only canvas, where the block can't be run or changed.
+  showActions?: boolean;
   onSettings?: () => void;
   onTest?: () => void;
   onHelpClick?: () => void;
@@ -28,6 +30,11 @@ interface NodeHeaderProps {
   onReplace: () => void;
   onCopy: () => void;
   onDuplicate: () => void;
+  onAiExplain?: () => void;
+  onAiImprovePrompt?: () => void;
+  onAiGenerate?: () => void;
+  onAiSuggestTests?: () => void;
+  onAiFix?: () => void;
 }
 
 const NodeHeader: React.FC<NodeHeaderProps> = ({
@@ -38,6 +45,7 @@ const NodeHeader: React.FC<NodeHeaderProps> = ({
   hasError,
   isSpecialNode,
   deactivated,
+  showActions = true,
   onSettings,
   onTest,
   onHelpClick,
@@ -47,6 +55,11 @@ const NodeHeader: React.FC<NodeHeaderProps> = ({
   onReplace,
   onCopy,
   onDuplicate,
+  onAiExplain,
+  onAiImprovePrompt,
+  onAiGenerate,
+  onAiSuggestTests,
+  onAiFix,
 }) => {
   const isSpecialNoError = isSpecialNode && !hasError;
   // Header text color. Special I/O nodes have a dark-blue header → white text.
@@ -88,7 +101,9 @@ const NodeHeader: React.FC<NodeHeaderProps> = ({
             )}
           </div>
         </div>
-        <div className="flex items-center space-x-1 nodrag nopan pointer-events-auto">
+        <div
+          className={`${showActions ? "flex" : "hidden"} items-center space-x-1 nodrag nopan pointer-events-auto`}
+        >
           {/* Order: play - settings - active/inactive - delete - more */}
           {onTest &&
             (deactivated ? (
@@ -152,6 +167,11 @@ const NodeHeader: React.FC<NodeHeaderProps> = ({
             onToggleActive={() => onToggleActive?.()}
             onCopy={onCopy}
             onDuplicate={onDuplicate}
+            onAiExplain={onAiExplain}
+            onAiImprovePrompt={onAiImprovePrompt}
+            onAiGenerate={onAiGenerate}
+            onAiSuggestTests={onAiSuggestTests}
+            onAiFix={onAiFix}
             onHelp={onHelpClick}
             onDelete={onDeleteClick}
             trigger={

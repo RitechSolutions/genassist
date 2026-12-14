@@ -292,13 +292,18 @@ describe("fetchAgentResponseLogsByConversation", () => {
     expect(result).toEqual(logs);
   });
 
-  it("returns an empty array when the response is null", async () => {
-    mockApiRequest.mockResolvedValue(null as never);
+  it("resolves an empty list for a conversation with no replies", async () => {
+    mockApiRequest.mockResolvedValue([] as never);
     await expect(fetchAgentResponseLogsByConversation("c1")).resolves.toEqual([]);
   });
 
-  it("returns an empty array on error", async () => {
+  it("rejects when the request is refused", async () => {
+    mockApiRequest.mockResolvedValue(null as never);
+    await expect(fetchAgentResponseLogsByConversation("c1")).rejects.toThrow();
+  });
+
+  it("rejects when the request fails", async () => {
     mockApiRequest.mockRejectedValue(new Error("boom"));
-    await expect(fetchAgentResponseLogsByConversation("c1")).resolves.toEqual([]);
+    await expect(fetchAgentResponseLogsByConversation("c1")).rejects.toThrow("boom");
   });
 });

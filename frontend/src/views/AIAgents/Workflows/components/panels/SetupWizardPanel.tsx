@@ -10,16 +10,7 @@ import {
   Play,
 } from "lucide-react";
 import { getAllNodeSchemas } from "@/services/workflows";
-import { getEmptyRequiredFields } from "../../utils/nodeValidation";
-import nodeRegistry from "../../registry/nodeRegistry";
-
-interface SetupStep {
-  nodeId: string;
-  nodeType: string;
-  label: string;
-  missingFields: string[];
-  completed: boolean;
-}
+import { buildSetupSteps, SetupStep } from "../../utils/setupSteps";
 
 interface SetupWizardPanelProps {
   nodes: Node[];
@@ -41,36 +32,10 @@ export const SetupWizardPanel = ({
   });
 
   /** Build setup steps from canvas nodes using real schema validation + registry labels */
-  const steps: SetupStep[] = useMemo(() => {
-    if (!nodeSchemas) return [];
-
-    const result: SetupStep[] = [];
-    for (const node of nodes) {
-      const nodeType = node.type ?? "";
-      const schema = nodeSchemas[nodeType];
-      if (!schema) continue;
-
-      const data = (node.data ?? {}) as Record<string, unknown>;
-      const missingFields = getEmptyRequiredFields(data, schema);
-
-      // Only show nodes that have required fields defined in their schema
-      const hasRequiredFields = schema.some((f) => f.required);
-      if (!hasRequiredFields) continue;
-
-      // Get label from the node registry (dynamic, no hardcoded map)
-      const regDef = nodeRegistry.getNodeType(nodeType);
-      const label = regDef?.label ?? nodeType.replace(/Node$/, "");
-
-      result.push({
-        nodeId: node.id,
-        nodeType,
-        label,
-        missingFields,
-        completed: missingFields.length === 0,
-      });
-    }
-    return result;
-  }, [nodes, nodeSchemas]);
+  const steps: SetupStep[] = useMemo(
+    () => (nodeSchemas ? buildSetupSteps(nodes, nodeSchemas) : []),
+    [nodes, nodeSchemas]
+  );
 
   const completedCount = steps.filter((s) => s.completed).length;
   const allDone = steps.length > 0 && completedCount === steps.length;

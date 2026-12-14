@@ -28,7 +28,7 @@ public class SoundManager {
     // Alternative method using custom audio files if needed
     public func playCustomSound(named soundName: String) {
         guard let url = Bundle.main.url(forResource: soundName, withExtension: "wav") else {
-            print("Sound file not found: \(soundName)")
+            GenassistLog.debug("Sound file not found: \(soundName)")
             return
         }
         
@@ -37,7 +37,7 @@ public class SoundManager {
             player.prepareToPlay()
             player.play()
         } catch {
-            print("Error playing sound: \(error)")
+            GenassistLog.debug("Error playing sound: \(error)")
         }
     }
 } 

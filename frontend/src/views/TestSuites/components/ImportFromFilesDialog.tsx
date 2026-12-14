@@ -38,6 +38,7 @@ import {
   MAX_IMPORT_FILES,
   addFiles,
   describeDroppedFiles,
+  changesDataset,
   describeReadableFile,
   fileKey,
   summarizeFileImportOutcome,
@@ -57,7 +58,8 @@ const FORMAT_EXAMPLE = `{
           },
           "expected_output": {
             "value": "Let me check. What's your order number?"
-          }
+          },
+          "expected_articles": ["Track an order"]
         }
       ]
     }
@@ -83,7 +85,7 @@ const FileStatusIcon: React.FC<{
   if (result.status !== "ok") {
     return <AlertCircle className="h-4 w-4 shrink-0 text-destructive" />;
   }
-  if (result.conversations === 0) {
+  if (!changesDataset(result)) {
     return <MinusCircle className="h-4 w-4 shrink-0 text-muted-foreground" />;
   }
   return <CheckCircle2 className="h-4 w-4 shrink-0 text-emerald-600 dark:text-emerald-400" />;
@@ -259,7 +261,7 @@ export const ImportFromFilesDialog: React.FC<ImportFromFilesDialogProps> = ({
       const outcome = summarizeFileImportOutcome(result);
       if (outcome.ok) toast.success(outcome.message);
       else toast.error(outcome.message);
-      if (result.conversations > 0) {
+      if (changesDataset(result)) {
         const cases = await listTestCases(suiteId).catch(() => null);
         if (cases) onDatasetChanged?.(suiteId, cases);
       }
@@ -299,8 +301,8 @@ export const ImportFromFilesDialog: React.FC<ImportFromFilesDialogProps> = ({
           <div className="space-y-2 text-sm text-muted-foreground">
             <DialogDescription>
               Choose dataset files in JSON. Each file lists conversations, and
-              each conversation lists its turns in order. Conversations this
-              dataset already holds are skipped.
+              each conversation lists its turns in order. Existing
+              conversations only get their expected articles updated.
             </DialogDescription>
             <div className="flex flex-wrap items-center gap-x-4 gap-y-1">
               <button
@@ -338,6 +340,11 @@ export const ImportFromFilesDialog: React.FC<ImportFromFilesDialogProps> = ({
                   <li>
                     <code>expected_output</code> is optional, for example{" "}
                     <code>{'{"value": "..."}'}</code>.
+                  </li>
+                  <li>
+                    <code>expected_articles</code> is optional: the titles or
+                    ids of the articles the knowledge search should find on
+                    the turn.
                   </li>
                   <li>
                     <code>tags</code> and <code>weight</code> are optional.

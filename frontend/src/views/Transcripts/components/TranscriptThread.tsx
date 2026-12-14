@@ -17,6 +17,7 @@ import type { GuardrailChip } from '@/helpers/guardrailChecks';
 import { ConversationEntryWrapper } from '@/views/ActiveConversations/common/ConversationEntryWrapper';
 import { MessageFeedbackPopover } from './MessageFeedbackPopover';
 import { formatMessageTime, formatCallTimestamp, formatDateTime } from '../helpers/formatting';
+import { isAgentSpeaker, isPersonReply, isTakeoverMarker } from '../helpers/replies';
 
 function MessageFeedbackButton({
   messageId,
@@ -132,7 +133,9 @@ type TranscriptThreadProps = {
   /** "Supervisor took over" markers. Off where only the messages matter. */
   showTakeoverMarkers?: boolean;
   showCosts?: boolean;
-  costsByMessageId?: Record<string, AgentResponseLogSummary>;
+  replySummaryByMessageId?: Record<string, AgentResponseLogSummary>;
+  selectedMessageId?: string | null;
+  selectionKey?: number;
   guardrailByMessageId?: Record<string, GuardrailChip>;
   onMessageFeedback?: (messageId: string, feedback: 'good' | 'bad') => void;
   /** Lets the comment popover write its result back into the owner's transcript state. */
@@ -156,7 +159,9 @@ export function TranscriptThread({
   showConversationMarkers = true,
   showTakeoverMarkers = true,
   showCosts = false,
-  costsByMessageId,
+  replySummaryByMessageId,
+  selectedMessageId = null,
+  selectionKey = 0,
   guardrailByMessageId,
   onMessageFeedback,
   onTranscriptChange,
@@ -170,23 +175,31 @@ export function TranscriptThread({
 
   const isInteractive = variant === 'full';
   const messages = useMemo(() => transcript.messages ?? [], [transcript.messages]);
-  const costs = costsByMessageId ?? {};
+  const costs = replySummaryByMessageId ?? {};
+  const takeoverIndex = useMemo(() => messages.findIndex(isTakeoverMarker), [messages]);
+  const scrollTarget = selectedMessageId ?? highlightMessageId;
 
   // Centre the flagged message inside this pane only — scrollIntoView() would walk up the
   // ancestor chain and drag the surrounding dialog along with it.
   useEffect(() => {
-    if (!highlightMessageId || !scrollEl) return;
+    if (!scrollTarget || !scrollEl) return;
 
     const raf = requestAnimationFrame(() => {
-      const node = messageRefs.current.get(highlightMessageId);
+      const node = messageRefs.current.get(scrollTarget);
       if (!node) return;
 
       const top = node.offsetTop - scrollEl.clientHeight / 2 + node.offsetHeight / 2;
       scrollEl.scrollTo({ top: Math.max(0, top), behavior: 'smooth' });
+
+      const paneTop = Math.min(Math.max(0, top), scrollEl.scrollHeight - scrollEl.clientHeight);
+      const nodeTop = scrollEl.getBoundingClientRect().top + node.offsetTop - paneTop;
+      if (selectionKey > 0 && (nodeTop < 0 || nodeTop + node.offsetHeight > window.innerHeight)) {
+        scrollEl.scrollIntoView({ block: 'start', behavior: 'smooth' });
+      }
     });
 
     return () => cancelAnimationFrame(raf);
-  }, [highlightMessageId, transcript.id, messages.length, scrollEl]);
+  }, [scrollTarget, selectionKey, transcript.id, messages.length, scrollEl]);
 
   return (
     <div
@@ -204,12 +217,8 @@ export function TranscriptThread({
         )}
         {messages.map((entry, index) => {
           const entryObj = typeof entry === 'string' ? JSON.parse(entry) : entry;
-          const entryType = entryObj.type || '';
 
-          if (
-            entryType === 'takeover' ||
-            (entryObj.speaker === 'Unknown' && entryObj.text === '' && entryObj.start_time === 0)
-          ) {
+          if (isTakeoverMarker(entryObj)) {
             if (!showTakeoverMarkers) return null;
             return (
               <div className="flex justify-center my-3" key={`takeover-${index}-${entryObj.create_time || index}`}>
@@ -226,7 +235,7 @@ export function TranscriptThread({
             return null;
           }
 
-          const isAgent = ['Agent', 'agent'].includes(entryObj.speaker);
+          const isAgent = isAgentSpeaker(entryObj);
           const messageId = entryObj.message_id as string | undefined;
           const messageFeedbackArr = Array.isArray(entryObj.feedback)
             ? (entryObj.feedback as ConversationFeedbackEntry[])
@@ -237,8 +246,10 @@ export function TranscriptThread({
           // Keep the controls pinned once there's any feedback (rating or comment),
           // so the comment indicator doesn't vanish when the hover ends.
           const hasFeedback = hasGood || hasBad || hasComment;
-          const speakerName = isAgent ? 'Operator' : 'Customer';
+          const isPerson = isPersonReply(entryObj, takeoverIndex >= 0 && index > takeoverIndex, costs);
+          const speakerName = !isAgent ? 'Customer' : isCall ? 'Operator' : isPerson ? 'Supervisor' : 'Agent';
           const isHighlighted = Boolean(messageId && messageId === highlightMessageId);
+          const isSelected = Boolean(messageId && messageId === selectedMessageId);
           const guardrailChip = messageId ? guardrailByMessageId?.[messageId] : undefined;
 
           return (
@@ -326,7 +337,8 @@ export function TranscriptThread({
                         ? 'bg-blue-600 text-white rounded-tl-lg rounded-tr-none'
                         : 'bg-muted text-foreground rounded-tr-lg rounded-tl-none',
                       isHighlighted &&
-                        'ring-2 ring-amber-400 ring-offset-2 ring-offset-background dark:ring-amber-500'
+                        'ring-2 ring-amber-400 ring-offset-2 ring-offset-background dark:ring-amber-500',
+                      isSelected && 'ring-2 ring-primary ring-offset-2 ring-offset-background'
                     )}
                   >
                     <ConversationEntryWrapper entry={entryObj} conversationId={transcript.id} />
@@ -342,7 +354,7 @@ export function TranscriptThread({
                     </div>
                   </div>
 
-                  {isInteractive && isAgent && messageId && (
+                  {isInteractive && isAgent && messageId && !isPerson && (
                     <div className="flex flex-row gap-1 px-3 py-2 pt-3 rounded-b-lg justify-between w-full bg-gray-300/50 text-black/80 -mt-3 z-9">
                       <button
                         type="button"

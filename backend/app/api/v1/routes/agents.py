@@ -8,18 +8,22 @@ from fastapi import APIRouter, Depends, HTTPException
 from fastapi_injector import Injected
 from app.core.permissions.constants import Permissions as P
 from app.auth.dependencies import auth, permissions
+from app.auth.dependencies_agent_security import require_own_agent
 from app.auth.utils import api_key_header
 from app.cache.redis_cache import invalidate_agent_cache
 from app.core.exceptions.error_messages import ErrorKey
 from app.core.exceptions.exception_classes import AppException
 from app.core.utils.db_connection_utils import release_idle_connection
+from app.modules.workflow.engine.pii_anonymizer import PIIAnonymizer
 from app.modules.workflow.registry import RegistryItem
-from app.schemas.agent import QueryRequest
+from app.schemas.agent import QueryRequest, QueryResponse
 from app.services.agent_config import AgentConfigService
 from app.services.guardrails import record_events_without_conversation
 
 logger = logging.getLogger(__name__)
 router = APIRouter()
+_pii_redactor = PIIAnonymizer(entities=["CREDIT_CARD", "IBAN_CODE", "US_SSN"])
+_RESERVED_METADATA_ROOTS = {"message", "session", "initial_values", "__dict__"}
 
 
 @router.post("/switch/{agent_id}", response_model=Dict[str, Any], dependencies=[
@@ -54,8 +58,9 @@ async def switch_agent(
         return {"status": "success", "message": "Agent switched to active"}
 
 
-@router.post("/{agent_id}/query/{thread_id}", response_model=Dict[str, Any], dependencies=[
+@router.post("/{agent_id}/query/{thread_id}", response_model=QueryResponse, dependencies=[
         Depends(auth),
+        Depends(require_own_agent),
     ])
 async def query_agent(
         agent_id: UUID,
@@ -66,8 +71,14 @@ async def query_agent(
 ):
     if api_key and thread_id == api_key:
         logger.warning("API key used as thread_id for agent %s; send a per-conversation id instead", str(agent_id)[:8])
-    result = await run_query_agent_logic(agent_service, str(agent_id), request.query, {**(request.metadata if
-                                                                                          request.metadata else {}), "thread_id": thread_id})
+    metadata = {
+        key: value
+        for key, value in (request.metadata or {}).items()
+        if key.split(".")[0] not in _RESERVED_METADATA_ROOTS and "live_result" not in key.split(".")
+    }
+    result = await run_query_agent_logic(
+        agent_service, str(agent_id), _pii_redactor.redact(request.query), {**metadata, "thread_id": thread_id}
+    )
     record_events_without_conversation(agent_id, result.get("row_agent_response") or {})
     return result
 

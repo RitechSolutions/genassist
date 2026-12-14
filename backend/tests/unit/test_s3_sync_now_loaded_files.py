@@ -185,12 +185,17 @@ class _S3Folder:
         self.moved = []
         self.events = []
         self.keys_the_store_refuses = set()
+        self.keys_where_the_store_is_unreachable = set()
         self.keys_that_cannot_be_downloaded = set()
         self.row_exists = True
         self.row_save_error = None
         self.row_saves = 0
         self.after_the_sync_read_the_kb = None
         self.on_download = None
+        self.listing_error = None
+        self.keeps_moved_copies = False
+        self.read_errors = {}
+        self.modes_read_with = []
 
     def upload(self, key, text="text", modified_at=FIRST_UPLOAD, etag=None):
         self.files[key] = (text, modified_at)
@@ -238,6 +243,8 @@ class _S3Folder:
 
     def _add_document(self, kb, doc_id, content, metadata, legra_finalize=False):
         file_key = doc_id.split("#", 1)[1]
+        if file_key in self.keys_where_the_store_is_unreachable:
+            return {}
         if file_key in self.keys_the_store_refuses:
             self.documents.pop(doc_id, None)
             return {"vector": False}
@@ -260,11 +267,21 @@ class _S3Folder:
         return file_key
 
     def _extract(self, mode, file):
+        self.modes_read_with.append(mode)
+        if file in self.read_errors:
+            raise self.read_errors[file]
         return {"content": self.files[file][0], "file_name": file.split("/")[-1], "metadata": {}}
+
+    def _list(self, listed_files):
+        if self.listing_error:
+            raise self.listing_error
+        return {"files": listed_files}
 
     def _move(self, **kwargs):
         self.moved.append(kwargs["item"])
-        self.files.pop(kwargs["item"])
+        moved_file = self.files.pop(kwargs["item"])
+        if self.keeps_moved_copies:
+            self.files[kwargs["destination"]] = moved_file
 
     def _current_row(self, kb_service, kb_id):
         if self.row_save_error:
@@ -299,7 +316,7 @@ class _S3Folder:
             for key, (text, modified_at) in sorted(self.files.items())
         ]
         with patch.object(kb_batch_tasks, "injector") as fake_injector, patch.object(
-            kb_batch_tasks, "s3_list_source", AsyncMock(return_value={"files": listed_files})
+            kb_batch_tasks, "s3_list_source", AsyncMock(side_effect=lambda **_: self._list(listed_files))
         ), patch.object(kb_batch_tasks, "s3_download_file", AsyncMock(side_effect=self._download)), patch.object(
             kb_batch_tasks, "get_content_from_file", AsyncMock(side_effect=self._extract)
         ), patch.object(kb_batch_tasks, "s3_move_file", AsyncMock(side_effect=self._move)), patch.object(
@@ -464,7 +481,9 @@ async def test_file_that_failed_to_load_is_reported_and_tried_again():
     result = await folder.sync_now()
 
     assert result["status"] == "error"
-    assert result["message"].startswith("1 file(s) could not be loaded")
+    assert result["message"] == (
+        "1 of 2 file(s) were not synced. docs/a.txt: a.txt was not loaded into the knowledge base (vector)."
+    )
     assert folder.recorded_keys() == {"docs/b.txt"}
 
     folder.forget_calls()
@@ -490,18 +509,37 @@ async def test_changed_file_that_failed_to_load_is_no_longer_recorded():
 async def test_files_loaded_before_a_run_stopped_are_skipped_on_the_next_run():
     folder = _folder_with_two_files()
     folder.upload("docs/c.txt")
+    folder.keys_where_the_store_is_unreachable = {"docs/b.txt"}
+
+    result = await folder.sync_now()
+
+    assert result["status"] == "error"
+    assert folder.downloaded == ["docs/a.txt", "docs/b.txt"]
+    assert folder.recorded_keys() == {"docs/a.txt"}
+
+    folder.forget_calls()
+    folder.keys_where_the_store_is_unreachable = set()
+    await folder.sync_now()
+
+    assert folder.downloaded == ["docs/b.txt", "docs/c.txt"]
+
+
+@pytest.mark.asyncio
+async def test_file_that_cannot_be_downloaded_is_tried_again_while_the_other_files_stay_loaded():
+    folder = _folder_with_two_files()
+    folder.upload("docs/c.txt")
     folder.keys_that_cannot_be_downloaded = {"docs/b.txt"}
 
-    with pytest.raises(RuntimeError, match="connection reset"):
-        await folder.sync_now()
+    result = await folder.sync_now()
 
-    assert folder.recorded_keys() == {"docs/a.txt"}
+    assert result["message"] == "1 of 3 file(s) were not synced. docs/b.txt: unexpected error (RuntimeError)."
+    assert folder.recorded_keys() == {"docs/a.txt", "docs/c.txt"}
 
     folder.forget_calls()
     folder.keys_that_cannot_be_downloaded = set()
     await folder.sync_now()
 
-    assert folder.downloaded == ["docs/b.txt", "docs/c.txt"]
+    assert folder.downloaded == ["docs/b.txt"]
 
 
 @pytest.mark.asyncio
@@ -805,3 +843,136 @@ async def test_update_route_empties_the_stored_versions_when_the_save_clears_the
 
     rag_manager.clear_documents.assert_awaited_once()
     assert knowledge_service.update.await_args.args[1].extra_metadata[LOADED_FILES_KEY] == {}
+
+
+def _read_error(cause):
+    """An error the way the file reader raises it: wrapped, with the real cause attached."""
+    error = Exception("Failed to process file")
+    error.__cause__ = cause
+    return error
+
+
+def _s3_error(code):
+    from botocore.exceptions import ClientError
+
+    return ClientError({"Error": {"Code": code, "Message": code}}, "ListObjectsV2")
+
+
+def _folder_with_three_files(**extra_metadata):
+    folder = _S3Folder(**extra_metadata)
+    for name in ("a", "b", "c"):
+        folder.upload(f"docs/{name}.txt", text=f"text {name}")
+    return folder
+
+
+@pytest.mark.asyncio
+async def test_file_that_cannot_be_read_is_reported_and_the_other_files_still_load():
+    from app.core.exceptions.error_messages import ErrorKey
+    from app.core.exceptions.exception_classes import AppException
+
+    folder = _folder_with_three_files()
+    folder.read_errors["docs/b.txt"] = _read_error(AppException(ErrorKey.ERROR_TIMEOUT_WHISPER_SERVICE))
+
+    result = await folder.sync_now()
+
+    assert folder.added() == [folder.id_of("docs/a.txt"), folder.id_of("docs/c.txt")]
+    assert folder.recorded_keys() == {"docs/a.txt", "docs/c.txt"}
+    assert result["failed_kb"] == 1
+    assert result["message"] == (
+        "1 of 3 file(s) were not synced. docs/b.txt: transcription took longer than 200 seconds."
+    )
+
+
+@pytest.mark.asyncio
+async def test_file_that_could_not_be_read_is_read_again_on_the_next_sync():
+    folder = _folder_with_three_files()
+    folder.read_errors["docs/b.txt"] = _read_error(RuntimeError("broken audio"))
+    await folder.sync_now()
+    folder.forget_calls()
+    folder.read_errors = {}
+
+    result = await folder.sync_now()
+
+    assert folder.downloaded == ["docs/b.txt"]
+    assert "status" not in result
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "listing_error, reason",
+    [
+        (_s3_error("AccessDenied"), "access denied by S3"),
+        (_s3_error("NoSuchBucket"), "the bucket does not exist"),
+    ],
+    ids=["access denied", "missing bucket"],
+)
+async def test_refused_listing_names_the_bucket_and_the_reason(listing_error, reason):
+    folder = _folder_with_three_files()
+    folder.listing_error = listing_error
+
+    result = await folder.sync_now()
+
+    assert folder.downloaded == []
+    assert result["status"] == "error"
+    assert result["message"] == f"Could not read the files in bucket acme: {reason}."
+
+
+@pytest.mark.asyncio
+async def test_server_without_aws_access_is_named_as_the_reason():
+    from botocore.exceptions import NoCredentialsError
+
+    folder = _folder_with_three_files()
+    folder.listing_error = NoCredentialsError()
+
+    result = await folder.sync_now()
+
+    assert result["message"] == "Could not read the files in bucket acme: the server has no AWS access."
+
+
+@pytest.mark.asyncio
+async def test_processing_mode_left_empty_reads_files_as_plain_text():
+    folder = _S3Folder(processing_mode=None)
+    folder.upload("docs/a.txt")
+
+    result = await folder.sync_now()
+
+    assert folder.modes_read_with == ["none"]
+    assert folder.added() == [folder.id_of("docs/a.txt")]
+    assert "status" not in result
+
+
+@pytest.mark.asyncio
+async def test_files_an_earlier_sync_moved_to_the_output_folder_are_not_loaded_again():
+    folder = _S3Folder(save_output_path="docs/processed/")
+    folder.upload("docs/a.txt")
+    folder.upload("docs/processed/20261201090000_moved_old.txt")
+
+    result = await folder.sync_now()
+
+    assert folder.downloaded == ["docs/a.txt"]
+    assert folder.moved == ["docs/a.txt"]
+    assert result["processed_kbs"] == 1
+    assert result["skipped_kbs"] == 1
+
+
+@pytest.mark.asyncio
+async def test_output_folder_that_is_the_input_folder_loads_the_originals_once():
+    folder = _S3Folder(save_output_path="docs/")
+    folder.keeps_moved_copies = True
+    folder.upload("docs/a.txt", text="text a")
+
+    first = await folder.sync_now()
+
+    assert folder.added() == [folder.id_of("docs/a.txt")]
+    assert folder.moved == ["docs/a.txt"]
+    assert first["processed_kbs"] == 1
+    moved_copy = next(iter(folder.files))
+    assert moved_copy.startswith("docs/") and moved_copy.endswith("_moved_a.txt")
+
+    folder.forget_calls()
+    folder.moved = []
+    second = await folder.sync_now()
+
+    assert folder.downloaded == []
+    assert folder.moved == []
+    assert second["skipped_kbs"] == 1

@@ -27,7 +27,7 @@ const AgentTopPanel = ({data, onUpdated}: {data?: AgentConfig, onUpdated?: () =>
         <>
           <div 
             className="flex flex-col items-center justify-center bg-background/80 backdrop-blur-sm rounded-full shadow-sm px-6 w-full max-w-[360px] h-[44px] cursor-pointer hover:shadow-md transition-shadow gap-0.5"
-            onClick={() => setIsEditDialogOpen(true)}
+            onClick={() => data && setIsEditDialogOpen(true)}
           >
             <div className="text-sm font-bold text-foreground truncate w-full text-center">
               {data?.name}

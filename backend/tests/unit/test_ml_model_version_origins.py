@@ -1,0 +1,131 @@
+"""Train Model and pipeline promotion say where a model's new version comes from."""
+
+import hashlib
+import uuid
+from unittest.mock import AsyncMock, MagicMock
+
+import pytest
+
+from app.schemas.ml_model_pipeline import MLModelPipelineRunPromote
+from app.services.ml_model_versions import VersionOrigin
+from tests.unit.test_ml_model_pipeline_promote import _make_service
+from tests.unit.test_register_trained_model_ratio_params import _make_node, _patch_dependencies
+
+
+def _trained_file(tmp_path):
+    path = tmp_path / "model.pkl"
+    path.write_bytes(b"synthetic model bytes")
+    return str(path), hashlib.sha256(b"synthetic model bytes").hexdigest()
+
+
+async def _register(node, path):
+    return await node._register_trained_model(
+        name="my-model", model_type="linear_regression", feature_columns=["x"],
+        target_column="y", local_pkl_path=path,
+    )
+
+
+@pytest.mark.asyncio
+async def test_a_new_model_from_train_model_is_a_training_version_with_its_checksum(monkeypatch, tmp_path):
+    ml_service = MagicMock()
+    ml_service.get_by_name = AsyncMock(return_value=None)
+    ml_service.create = AsyncMock(return_value=MagicMock(id=uuid.uuid4()))
+    _patch_dependencies(monkeypatch, ml_service)
+    workflow_id = uuid.uuid4()
+    node = _make_node(workflow_id)
+    path, sha = _trained_file(tmp_path)
+
+    _, _, error, _ = await _register(node, path)
+
+    assert error is None
+    origin = ml_service.create.await_args.kwargs["version_origin"]
+    assert origin == VersionOrigin(source="training", trained_by=(workflow_id, node.node_id), file_sha256=sha)
+
+
+@pytest.mark.asyncio
+async def test_a_pipeline_retrain_records_its_workflow_but_keeps_the_models_owner(monkeypatch, tmp_path):
+    workflow_id = uuid.uuid4()
+    model = MagicMock(id=uuid.uuid4(), model_type="linear_regression", inference_params=None)
+    model.name = "my-model"
+    ml_service = MagicMock()
+    ml_service.get_by_id = AsyncMock(return_value=model)
+    ml_service.update = AsyncMock(return_value=model)
+    _patch_dependencies(monkeypatch, ml_service)
+    node = _make_node(workflow_id)
+    path, sha = _trained_file(tmp_path)
+
+    _, _, error, _ = await node._register_trained_model(
+        name="my-model", model_type="linear_regression", feature_columns=["x"],
+        target_column="y", local_pkl_path=path, target_model_id=str(model.id),
+    )
+
+    assert error is None
+    kwargs = ml_service.update.await_args.kwargs
+    assert kwargs["trained_by"] is None
+    assert kwargs["version_origin"] == VersionOrigin(
+        source="training", trained_by=(workflow_id, node.node_id), file_sha256=sha
+    )
+
+
+@pytest.mark.asyncio
+async def test_a_pipeline_run_names_itself_on_the_version_it_trains(monkeypatch, tmp_path):
+    model = MagicMock(id=uuid.uuid4(), model_type="linear_regression", inference_params=None)
+    model.name = "my-model"
+    ml_service = MagicMock()
+    ml_service.get_by_id = AsyncMock(return_value=model)
+    ml_service.update = AsyncMock(return_value=model)
+    _patch_dependencies(monkeypatch, ml_service)
+    node = _make_node(uuid.uuid4())
+    run_id = uuid.uuid4()
+    node.state.initial_values = {"model_id": str(model.id), "pipeline_run_id": str(run_id)}
+    path, _ = _trained_file(tmp_path)
+
+    _, _, error, _ = await node._register_trained_model(
+        name="my-model", model_type="linear_regression", feature_columns=["x"],
+        target_column="y", local_pkl_path=path, target_model_id=str(model.id),
+    )
+
+    assert error is None
+    assert ml_service.update.await_args.kwargs["version_origin"].pipeline_run_id == run_id
+
+
+@pytest.mark.asyncio
+async def test_a_run_id_in_a_chat_input_is_ignored_without_a_target_model(monkeypatch, tmp_path):
+    ml_service = MagicMock()
+    ml_service.get_by_name = AsyncMock(return_value=None)
+    ml_service.create = AsyncMock(return_value=MagicMock(id=uuid.uuid4()))
+    _patch_dependencies(monkeypatch, ml_service)
+    node = _make_node(uuid.uuid4())
+    node.state.initial_values = {"pipeline_run_id": str(uuid.uuid4())}
+    path, _ = _trained_file(tmp_path)
+
+    await _register(node, path)
+
+    assert ml_service.create.await_args.kwargs["version_origin"].pipeline_run_id is None
+
+
+@pytest.mark.asyncio
+async def test_an_unreadable_local_file_leaves_the_checksum_to_the_service(monkeypatch):
+    ml_service = MagicMock()
+    ml_service.get_by_name = AsyncMock(return_value=None)
+    ml_service.create = AsyncMock(return_value=MagicMock(id=uuid.uuid4()))
+    _patch_dependencies(monkeypatch, ml_service)
+
+    _, _, error, _ = await _register(_make_node(uuid.uuid4()), "/nonexistent/model.pkl")
+
+    assert error is None
+    assert ml_service.create.await_args.kwargs["version_origin"].file_sha256 is None
+
+
+@pytest.mark.asyncio
+async def test_promoting_a_run_makes_a_training_version_that_names_the_run():
+    service, model_service, _, model_id, run_id = _make_service(
+        {"model_file_path": "/data/ml_models/m.pkl", "feature_columns": ["x"], "target_column": "y"}
+    )
+    run = await service.run_repository.get_by_id(run_id)
+
+    await service.promote_run(model_id, run_id, MLModelPipelineRunPromote())
+
+    assert model_service.update.await_args.kwargs["version_origin"] == VersionOrigin(
+        source="training", trained_by=(run.workflow_id, None), pipeline_run_id=run_id, promoted_run=True
+    )

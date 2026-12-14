@@ -1,21 +1,18 @@
 import React from "react";
-import {
-  ArrowRight,
-  BadgeCheck,
-  Globe,
-  Loader2,
-  Pencil,
-  Trash2,
-  Undo2,
-  Upload,
-} from "lucide-react";
+import { Link } from "react-router-dom";
+import { ArrowRight, Loader2, Trash2, Undo2, Upload } from "lucide-react";
 import { cn } from "@/helpers/utils";
 import { Button } from "@/components/button";
 import { TemplateListItem } from "@/interfaces/template.interface";
 import { capabilities, categoryColor, iconFor } from "../templateMeta";
+import { rejectionNote } from "../templateCopy";
+import { templateOrigin } from "../templateDetail";
+import { TemplateOriginBadge } from "./TemplateOriginBadge";
 
 interface TemplateCardProps {
   template: TemplateListItem;
+  // The template's page. Without it the card opens nothing, as in the review queue.
+  href?: string;
   onUse?: (template: TemplateListItem) => void;
   onDelete?: (template: TemplateListItem) => void;
   onPublish?: (template: TemplateListItem) => void;
@@ -23,7 +20,6 @@ interface TemplateCardProps {
   onRemove?: (template: TemplateListItem) => void;
   onApprove?: (template: TemplateListItem) => void;
   onReject?: (template: TemplateListItem) => void;
-  installing?: boolean;
   busy?: boolean;
 }
 
@@ -35,6 +31,7 @@ const STATUS_PILL: Record<string, { label: string; cls: string }> = {
 
 export function TemplateCard({
   template,
+  href,
   onUse,
   onDelete,
   onPublish,
@@ -42,10 +39,9 @@ export function TemplateCard({
   onRemove,
   onApprove,
   onReject,
-  installing,
   busy,
 }: TemplateCardProps) {
-  const Icon = iconFor(template.icon);
+  const Icon = iconFor(template.icon, template.category);
   const color = categoryColor(template.category);
   const caps = capabilities(template.node_types).slice(0, 3);
 
@@ -61,6 +57,8 @@ export function TemplateCard({
     template.publish_status && !template.is_global
       ? STATUS_PILL[template.publish_status]
       : null;
+  const reason = rejectionNote(template);
+  const origin = templateOrigin(template);
 
   return (
     <div
@@ -77,21 +75,21 @@ export function TemplateCard({
             style={{ color: "var(--cat)" }}
           />
           <h3 className="truncate text-[16px] font-semibold leading-tight tracking-tight text-foreground">
-            {template.title}
+            {href ? (
+              // The link covers the whole card; the buttons sit above it.
+              <Link
+                to={href}
+                className="after:absolute after:inset-0 after:rounded-2xl after:content-[''] focus-visible:outline-none focus-visible:after:ring-2 focus-visible:after:ring-ring"
+              >
+                {template.title}
+              </Link>
+            ) : (
+              template.title
+            )}
           </h3>
         </div>
         <div className="flex-none">
-          {template.is_official ? (
-            <span className="inline-flex items-center gap-1 rounded-full bg-brand-50 px-2 py-0.5 text-[11px] font-bold text-brand-600">
-              <BadgeCheck className="h-3 w-3" />
-              Official
-            </span>
-          ) : template.is_global ? (
-            <span className="inline-flex items-center gap-1 rounded-full border bg-muted/60 px-2 py-0.5 text-[11px] font-semibold text-muted-foreground">
-              <Globe className="h-3 w-3" />
-              Community
-            </span>
-          ) : statusPill ? (
+          {origin === "mine" && statusPill ? (
             <span
               className={cn(
                 "inline-flex items-center rounded-full px-2 py-0.5 text-[11px] font-semibold",
@@ -101,10 +99,7 @@ export function TemplateCard({
               {statusPill.label}
             </span>
           ) : (
-            <span className="inline-flex items-center gap-1 rounded-full border bg-muted px-2 py-0.5 text-[11px] font-semibold text-muted-foreground">
-              <Pencil className="h-2.5 w-2.5" />
-              My template
-            </span>
+            <TemplateOriginBadge origin={origin} />
           )}
         </div>
       </div>
@@ -130,6 +125,16 @@ export function TemplateCard({
       >
         {template.description || "No description yet."}
       </p>
+
+      {reason ? (
+        // Above the card link, so hovering still shows the whole reason.
+        <p
+          className="relative z-10 mb-4 line-clamp-3 rounded-md bg-red-50 px-2 py-1.5 text-[12px] text-red-700"
+          title={reason}
+        >
+          Reason: {reason}
+        </p>
+      ) : null}
 
       {caps.length ? (
         <div className="mb-4 flex flex-wrap gap-1.5">
@@ -184,13 +189,13 @@ export function TemplateCard({
             </Button>
           </div>
         ) : (
-          <div className="flex items-center gap-2">
+          <div className="relative z-10 flex items-center gap-2">
             {unpublishable ? (
               <button
                 type="button"
                 onClick={() => onUnpublish?.(template)}
-                aria-label="Remove from the global library"
-                title="Remove from the global library"
+                aria-label="Withdraw from the library"
+                title="Withdraw from the library"
                 className="grid h-9 w-9 place-items-center rounded-lg border bg-card text-muted-foreground transition-colors hover:border-primary/40 hover:text-primary"
               >
                 <Undo2 className="h-4 w-4" />
@@ -228,20 +233,9 @@ export function TemplateCard({
               </button>
             ) : null}
             {onUse ? (
-              <Button
-                size="sm"
-                className="gap-1.5 rounded-lg"
-                onClick={() => onUse(template)}
-                disabled={installing}
-              >
-                {installing ? (
-                  <Loader2 className="h-4 w-4 animate-spin" />
-                ) : (
-                  <>
-                    Use
-                    <ArrowRight className="h-4 w-4 transition-transform duration-200 group-hover:translate-x-0.5" />
-                  </>
-                )}
+              <Button size="sm" className="gap-1.5 rounded-lg" onClick={() => onUse(template)}>
+                Use
+                <ArrowRight className="h-4 w-4 transition-transform duration-200 group-hover:translate-x-0.5" />
               </Button>
             ) : null}
           </div>

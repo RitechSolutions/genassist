@@ -610,6 +610,34 @@ async def test_resume_rehydrates_outputs_and_continues():
 
 
 @pytest.mark.asyncio
+async def test_a_resumed_parent_keeps_the_start_of_this_turn():
+    resume = {
+        "node_outputs": {},
+        "node_execution_status": {"parent": {"status": "running", "startTime": 1000, "input": "first turn"}},
+        "request_context": {},
+        "completed_count": 0,
+        "accumulated_steps": [],
+        "accumulated_tools_used": [],
+        "child_node_id": "child",
+        "mode": "task",
+        "child_task": "do x",
+        "child_result": "child final result",
+    }
+    node = _parent_node(
+        mode="task", initial_values={"message": "hi", "agent_id": "agentA", "__sub_agent_resume": resume}
+    )
+    node.get_state().node_execution_status["parent"] = {"status": "running", "startTime": 50000}
+    dmap = {"request_task_child": {"child_node_id": "child", "mode": "task"}}
+    await _run_loop(node, [_rr("final after resume")], delegation_map=dmap)
+
+    assert node.get_state().node_execution_status["parent"] == {
+        "status": "running",
+        "startTime": 50000,
+        "input": "first turn",
+    }
+
+
+@pytest.mark.asyncio
 async def test_completed_child_tool_removed_after_one_call():
     node = _parent_node()
     all_tools = [_Tool("request_task_child"), _Tool("other_tool")]
@@ -729,6 +757,8 @@ async def test_completed_delegation_discards_child_memory():
         get_last_node_output=lambda: {"message": "child answer"},
         node_execution_status={},
         sub_agent_control=None,
+        tool_events=[],
+        guardrail_events=[],
     )
     fn = node._make_delegation_function(child_id="child", mode="single_turn", timeout_seconds=120)
     with (
@@ -1015,6 +1045,8 @@ def _child_state_with_diagnostic(node_id="child", diagnostic=None):
         prompt_caching_diagnostics={node_id: diagnostic or _CHILD_DIAG},
         sub_agent_control={"result": "child answer"},
         get_memory=MagicMock(return_value=MagicMock(add_input_output=AsyncMock())),
+        tool_events=[],
+        guardrail_events=[],
     )
 
 
@@ -1071,6 +1103,19 @@ async def test_an_in_turn_delegation_does_not_count_the_childs_time_twice():
     response = state.format_state_as_response()
     assert response["performance_metrics"]["totalExecutionTime"] == 10000
     assert state.node_execution_status["child"]["time_taken"] == 6000
+
+
+@pytest.mark.asyncio
+async def test_in_turn_delegation_lists_the_childs_tool_calls_once():
+    node = _parent_node(thread_id="t-tools")
+    child = _child_state_with_diagnostic()
+    child.tool_events = [{"tool_name": "check_stock", "status": "succeeded", "workflow_path": ["wf1"]}]
+
+    await _delegate_once(node, child)
+
+    assert node.get_state().format_state_as_response()["tool_events"] == [
+        {"tool_name": "check_stock", "status": "succeeded", "workflow_path": ["wf1", "wf1"]}
+    ]
 
 
 @pytest.mark.asyncio

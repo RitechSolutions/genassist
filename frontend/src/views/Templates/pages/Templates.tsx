@@ -20,17 +20,21 @@ import {
 import { Textarea } from "@/components/ui/textarea";
 import { Label } from "@/components/label";
 import { cn } from "@/helpers/utils";
+import { extractErrorMessage } from "@/helpers/apiError";
 import { usePermissions } from "@/context/PermissionContext";
 import { currentTenantIsMaster, userHasPermission } from "@/services/auth";
 import { TemplateCard } from "../components/TemplateCard";
 import { FeaturedTemplate } from "../components/FeaturedTemplate";
+import { UseTemplateDialog } from "../components/UseTemplateDialog";
 import { categoryColor } from "../templateMeta";
+import { templateActionAccess } from "../templateAccess";
+import { deleteConfirmation, withdrawConfirmation } from "../templateCopy";
+import { templatePath } from "../templateDetail";
 import {
   approveTemplate,
   deleteTemplate,
   getReviewQueue,
   getTemplates,
-  installTemplate,
   publishTemplate,
   rejectTemplate,
   removeGlobalTemplate,
@@ -46,13 +50,13 @@ export default function TemplatesPage() {
   const canApprove =
     currentTenantIsMaster() &&
     userHasPermission(permissions, "approve:template");
+  const access = useMemo(() => templateActionAccess(permissions), [permissions]);
 
   const [templates, setTemplates] = useState<TemplateListItem[]>([]);
   const [loading, setLoading] = useState(true);
   const [search, setSearch] = useState("");
   const [tab, setTab] = useState<Tab>("all");
   const [selectedCats, setSelectedCats] = useState<Set<string>>(new Set());
-  const [installingId, setInstallingId] = useState<string | null>(null);
 
   const [reviewItems, setReviewItems] = useState<TemplateListItem[]>([]);
   const [reviewLoading, setReviewLoading] = useState(false);
@@ -64,13 +68,21 @@ export default function TemplatesPage() {
   const [rejectReason, setRejectReason] = useState("");
   const [removeTarget, setRemoveTarget] = useState<TemplateListItem | null>(null);
   const [removing, setRemoving] = useState(false);
+  // The target stays set while its dialog closes, so the dialog's text doesn't change mid-animation.
+  const [deleteTarget, setDeleteTarget] = useState<TemplateListItem | null>(null);
+  const [deleteOpen, setDeleteOpen] = useState(false);
+  const [deleting, setDeleting] = useState(false);
+  const [withdrawTarget, setWithdrawTarget] = useState<TemplateListItem | null>(null);
+  const [withdrawOpen, setWithdrawOpen] = useState(false);
+  const [withdrawing, setWithdrawing] = useState(false);
+  const [useTarget, setUseTarget] = useState<TemplateListItem | null>(null);
 
   const loadTemplates = useCallback(async () => {
     setLoading(true);
     try {
       setTemplates(await getTemplates());
-    } catch {
-      toast.error("Failed to load templates");
+    } catch (err) {
+      toast.error(extractErrorMessage(err, "Failed to load templates"));
     } finally {
       setLoading(false);
     }
@@ -80,8 +92,8 @@ export default function TemplatesPage() {
     setReviewLoading(true);
     try {
       setReviewItems(await getReviewQueue());
-    } catch {
-      toast.error("Failed to load the review queue");
+    } catch (err) {
+      toast.error(extractErrorMessage(err, "Failed to load the review queue"));
     } finally {
       setReviewLoading(false);
     }
@@ -134,6 +146,7 @@ export default function TemplatesPage() {
     ? filtered.filter((t) => t.id !== featured.id)
     : filtered;
   const showSaveTile =
+    access.save &&
     (tab === "all" || tab === "mine") && selectedCats.size === 0 && !search.trim();
   const isSearchingOrFiltering = search.trim() !== "" || selectedCats.size > 0;
 
@@ -146,38 +159,44 @@ export default function TemplatesPage() {
     });
   };
 
-  const handleUse = async (template: TemplateListItem) => {
-    setInstallingId(template.id);
-    try {
-      const res = await installTemplate(template.id);
-      toast.success(
-        `"${template.title}" added as an inactive draft — review it, then activate or delete it.`
-      );
-      navigate(`/ai-agents/workflow/${res.agent_id}?setup=true`);
-    } catch {
-      toast.error("Failed to create from template");
-    } finally {
-      setInstallingId(null);
-    }
+  const openDelete = (template: TemplateListItem) => {
+    setDeleteTarget(template);
+    setDeleteOpen(true);
   };
 
-  const handleDelete = async (template: TemplateListItem) => {
+  const openWithdraw = (template: TemplateListItem) => {
+    setWithdrawTarget(template);
+    setWithdrawOpen(true);
+  };
+
+  const confirmDelete = async () => {
+    if (!deleteTarget) return;
+    const template = deleteTarget;
+    setDeleting(true);
     try {
       await deleteTemplate(template.id);
       toast.success("Template deleted");
+      setDeleteOpen(false);
       setTemplates((prev) => prev.filter((t) => t.id !== template.id));
-    } catch {
-      toast.error("Failed to delete template");
+    } catch (err) {
+      toast.error(extractErrorMessage(err, "Failed to delete template"));
+    } finally {
+      setDeleting(false);
     }
   };
 
-  const handleUnpublish = async (template: TemplateListItem) => {
+  const confirmWithdraw = async () => {
+    if (!withdrawTarget) return;
+    setWithdrawing(true);
     try {
-      await unpublishTemplate(template.id);
-      toast.success("Removed from the global library");
+      await unpublishTemplate(withdrawTarget.id);
+      toast.success("Template withdrawn");
+      setWithdrawOpen(false);
       loadTemplates();
-    } catch {
-      toast.error("Failed to remove from the library");
+    } catch (err) {
+      toast.error(extractErrorMessage(err, "Failed to withdraw the template"));
+    } finally {
+      setWithdrawing(false);
     }
   };
 
@@ -190,8 +209,8 @@ export default function TemplatesPage() {
       setRemoveTarget(null);
       loadTemplates();
       if (tab === "review") loadReview();
-    } catch {
-      toast.error("Failed to remove");
+    } catch (err) {
+      toast.error(extractErrorMessage(err, "Failed to remove"));
     } finally {
       setRemoving(false);
     }
@@ -205,8 +224,8 @@ export default function TemplatesPage() {
       toast.success("Submitted for review — a master admin will approve it.");
       setPublishTarget(null);
       loadTemplates();
-    } catch {
-      toast.error("Failed to submit for review");
+    } catch (err) {
+      toast.error(extractErrorMessage(err, "Failed to submit for review"));
     } finally {
       setPublishing(false);
     }
@@ -219,8 +238,8 @@ export default function TemplatesPage() {
       toast.success(`"${template.title}" published to all tenants`);
       loadReview();
       loadTemplates();
-    } catch {
-      toast.error("Failed to approve");
+    } catch (err) {
+      toast.error(extractErrorMessage(err, "Failed to approve"));
     } finally {
       setBusyReviewId(null);
     }
@@ -235,12 +254,15 @@ export default function TemplatesPage() {
       setRejectTarget(null);
       setRejectReason("");
       loadReview();
-    } catch {
-      toast.error("Failed to reject");
+    } catch (err) {
+      toast.error(extractErrorMessage(err, "Failed to reject"));
     } finally {
       setBusyReviewId(null);
     }
   };
+
+  const deleteCopy = deleteConfirmation(deleteTarget ?? {});
+  const withdrawCopy = withdrawConfirmation(withdrawTarget ?? {});
 
   const hasOfficial = templates.some((t) => t.is_official);
   const tabs: { key: Tab; label: string }[] = [
@@ -360,8 +382,8 @@ export default function TemplatesPage() {
             <FeaturedTemplate
               template={featured}
               installs={featured.install_count}
-              onUse={handleUse}
-              installing={installingId === featured.id}
+              href={templatePath(featured.id)}
+              onUse={access.use ? setUseTarget : undefined}
             />
           ) : null}
 
@@ -410,12 +432,12 @@ export default function TemplatesPage() {
                 <TemplateCard
                   key={t.id}
                   template={t}
-                  onUse={handleUse}
-                  onDelete={handleDelete}
-                  onPublish={setPublishTarget}
-                  onUnpublish={handleUnpublish}
+                  href={templatePath(t.id)}
+                  onUse={access.use ? setUseTarget : undefined}
+                  onDelete={access.delete ? openDelete : undefined}
+                  onPublish={access.publish ? setPublishTarget : undefined}
+                  onUnpublish={access.publish ? openWithdraw : undefined}
                   onRemove={canApprove ? setRemoveTarget : undefined}
-                  installing={installingId === t.id}
                 />
               ))}
 
@@ -453,6 +475,28 @@ export default function TemplatesPage() {
         title="Publish to the global library?"
         description="A master admin reviews it before other tenants can see it. Provider, knowledge base, and secret values are not shared."
         itemName={publishTarget?.title}
+      />
+
+      <ConfirmDialog
+        isOpen={deleteOpen}
+        onOpenChange={setDeleteOpen}
+        onConfirm={confirmDelete}
+        isInProgress={deleting}
+        primaryButtonText="Delete"
+        title={deleteCopy.title}
+        description={deleteCopy.description}
+        itemName={deleteTarget?.title}
+      />
+
+      <ConfirmDialog
+        isOpen={withdrawOpen}
+        onOpenChange={setWithdrawOpen}
+        onConfirm={confirmWithdraw}
+        isInProgress={withdrawing}
+        primaryButtonText="Withdraw"
+        title={withdrawCopy.title}
+        description={withdrawCopy.description}
+        itemName={withdrawTarget?.title}
       />
 
       <ConfirmDialog
@@ -517,6 +561,8 @@ export default function TemplatesPage() {
           </DialogFooter>
         </DialogContent>
       </Dialog>
+
+      <UseTemplateDialog template={useTarget} onClose={() => setUseTarget(null)} />
     </PageLayout>
   );
 }
