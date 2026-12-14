@@ -398,7 +398,7 @@ class MLModelsService:
 
         The same checks as ``update`` run on the result, but the model row and its
         Active version don't change: Inference keeps serving the Active version
-        until the candidate is activated (Promote on its pipeline run). Returns
+        until the candidate is promoted (on the version, or on its pipeline run). Returns
         the new version.
         """
         prepared = await self._prepare_update(

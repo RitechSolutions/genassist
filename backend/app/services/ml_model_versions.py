@@ -178,6 +178,29 @@ def _remove_quietly(path: Optional[str]) -> None:
 
 
 @inject
+def input_differences(active: Any, version: Any) -> List[str]:
+    """How a version's inputs and target differ from the Active version's, in words.
+
+    Inference nodes send the Active version's inputs, so a version that adds or
+    drops one, or predicts something else, can break them. Order doesn't matter.
+    """
+    old, new = list(active.features or []), list(version.features or [])
+    differences = []
+    added = [name for name in new if name not in old]
+    dropped = [name for name in old if name not in new]
+    if added:
+        differences.append("adds " + ", ".join(added))
+    if dropped:
+        differences.append("drops " + ", ".join(dropped))
+    if version.target_variable != active.target_variable:
+        differences.append(f"predicts {version.target_variable} instead of {active.target_variable}")
+    return differences
+
+
+def _not_promotable(detail: str) -> AppException:
+    return AppException(error_key=ErrorKey.ML_MODEL_VERSION_NOT_PROMOTABLE, status_code=409, error_detail=detail)
+
+
 class MLModelVersionsService:
     def __init__(self, repository: MLModelVersionsRepository):
         self.repository = repository
@@ -229,15 +252,16 @@ class MLModelVersionsService:
         version changes, so Inference keeps serving the Active version until the
         candidate is activated. Call in the caller's transaction.
 
-        Only Promote on its pipeline run activates a candidate, so ``origin`` must
-        name a run of this model; otherwise nothing is stored.
+        A candidate is made Active by Promote on the version (or on its pipeline
+        run). A pipeline run ``origin`` names must be a run of this model;
+        otherwise nothing is stored.
         """
         run_id = origin.pipeline_run_id
-        if run_id is None or not await self.repository.is_run_of_model(run_id, model_id):
+        if run_id is not None and not await self.repository.is_run_of_model(run_id, model_id):
             raise AppException(
                 error_key=ErrorKey.ML_PIPELINE_RUN_NOT_PROMOTABLE,
                 status_code=400,
-                error_detail="A candidate version needs a pipeline run of this model, so it can be promoted.",
+                error_detail="A candidate version can only name a pipeline run of its own model.",
             )
         model = await self.repository.lock_model(model_id)
         current = {field: getattr(model, field, None) for field in VERSIONED_FIELDS}
@@ -346,26 +370,42 @@ class MLModelVersionsService:
         reason: Optional[str] = None,
         pipeline_run_id: Optional[UUID] = None,
         automatic: bool = False,
+        expect: Optional[str] = None,
+        confirm: bool = True,
     ) -> MLModelPromotion:
         """Make a version Active and record who did it, when, from which version and why.
 
         Promote, Roll back, Promote on a pipeline run and automatic promotions all
         come here. A retired version going Active again is a roll back; a
-        candidate is a promotion. The Active version can't be promoted again.
-        Call in the caller's transaction; the caller clears the model cache.
+        candidate is a promotion. ``expect`` ("promote" or "roll_back") refuses the
+        other kind, so each button does only what it says. With ``confirm`` false,
+        a version whose inputs or target differ from the Active version's is
+        refused with the differences, for the person to confirm. Call in the
+        caller's transaction; the caller clears the model cache.
         """
         model = await self.repository.lock_model(model_id)
         version = await self.repository.get_for_model(model_id, version_id)
+        name = f"v{version.version_number}"
         if model.active_version_id == version.id:
-            raise AppException(
-                error_key=ErrorKey.ML_MODEL_VERSION_IS_ACTIVE,
-                status_code=409,
-                error_detail="This version is already Active.",
-            )
+            raise _not_promotable(f"{name} is already Active.")
+        if await self.repository.is_failed_run_version(version):
+            raise _not_promotable(f"{name} comes from a pipeline run that did not complete, so it can't be made Active.")
         if automatic:
             action = "automatic"
         else:
             action = "roll_back" if version.stage == "retired" else "promote"
+        if expect == "promote" and action == "roll_back":
+            raise _not_promotable(f"{name} was retired. Roll back to it instead.")
+        if expect == "roll_back" and action == "promote":
+            raise _not_promotable(f"{name} has not been Active. Promote it instead.")
+        active = await self._active(model)
+        differences = input_differences(active, version) if active is not None else []
+        if differences and not confirm:
+            raise AppException(
+                error_key=ErrorKey.ML_MODEL_VERSION_INPUTS_DIFFER,
+                status_code=409,
+                error_detail=f"{name} " + "; ".join(differences) + ".",
+            )
         from_version_id = model.active_version_id
         await self.activate(model_id, version.id)
         # A newer model is live: older candidates are no longer on offer.

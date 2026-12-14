@@ -367,9 +367,11 @@ async def test_node_own_ad_hoc_model_follows_the_node_type_but_keeps_description
 
     assert error is None
     assert ml_model_id == str(own.id)
-    update = ml_service.update.await_args.args[1]
-    assert update.model_type.value == "ridge_regression"
-    assert "description" not in update.model_fields_set
+    candidate = ml_service.register_candidate.await_args.args[1]
+    assert candidate.model_type.value == "ridge_regression"
+    assert "description" not in candidate.model_fields_set
+    # The model found by name becomes this node's; its file waits for Promote.
+    assert ml_service.update.await_args.args[1].model_fields_set == set()
     assert ml_service.update.await_args.kwargs["trained_by"] == (workflow_id, node.node_id)
 
 
@@ -546,7 +548,10 @@ async def test_a_renamed_copy_trains_its_own_model_and_the_original_retrains_its
     assert (copy_row.trained_by_workflow_id, copy_row.trained_by_node_id) == (copy, NODE)
     original_row = owners.registry.rows[uuid.UUID(original_id)]
     assert again_id == original_id
-    assert (original_row.pkl_file_id, original_row.updated_at) == (again_file, 3)
+    # The retrain is a candidate of the original's model; the row waits for Promote.
+    assert original_row.updated_at == 1
+    (candidate_model, candidate, _), = owners.registry.candidates
+    assert (candidate_model, candidate.pkl_file_id) == (original_row.id, again_file)
     assert copy_row.updated_at == 2
 
 

@@ -73,6 +73,16 @@ LEGACY_NODE_TEST_MARKER = re.compile(r"\[train-model-node:test-trainModelNode-\d
 NODE_TEST_WORKFLOW_ID = re.compile(r"test-trainModelNode-\d+")
 
 
+def _owner_key(trained_by: tuple) -> tuple:
+    workflow_id, node_id = trained_by
+    return (str(workflow_id) if workflow_id is not None else None, node_id)
+
+
+def _owner(model: Any) -> tuple:
+    """The workflow and node a registered model records as its trainer."""
+    return _owner_key((getattr(model, "trained_by_workflow_id", None), getattr(model, "trained_by_node_id", None)))
+
+
 def adopts_legacy_test_model(model: Any, workflow_id: Optional[str], target_column: str) -> bool:
     """Whether this run may take over a model registered by an old single-node test.
 
@@ -3195,18 +3205,13 @@ class TrainModelNode(BaseNode):
                     "the trained file is kept for Promote and no model was changed.",
                     registration_warnings,
                 )
-            if (
-                pipeline_target is not None
-                and self._pipeline_run_id() is not None
-                and getattr(existing, "active_version_id", None)
-            ):
-                # A pipeline run (scheduled or Run now) keeps its result as a
-                # candidate: the model's Active version, and so what Inference
-                # serves, changes only when the run is promoted. Only a pipeline
-                # run can be promoted, so a run that merely names a model_id, or
-                # whose target was found by name instead, updates it as before. A
-                # model with no Active version yet (a pipeline's model before its
-                # first run) has nothing to keep serving, so it goes Active below.
+            if existing is not None and getattr(existing, "active_version_id", None):
+                # A retrain keeps its result as a candidate, from a pipeline run
+                # (scheduled or Run now) or a workflow run alike: the model's
+                # Active version, and so what Inference serves, changes only when
+                # someone promotes the version (or its run). A model with no
+                # Active version yet (a pipeline's model before its first run)
+                # has nothing to keep serving, so it goes Active below.
                 version = await ml_service.register_candidate(
                     existing.id,
                     MLModelUpdate(**model_fields),
@@ -3215,10 +3220,14 @@ class TrainModelNode(BaseNode):
                     training_metrics=training_metrics,
                 )
                 self._remember_version(version)
+                if trained_by is not None and _owner(existing) != _owner_key(trained_by):
+                    # A model found by name (one from before nodes owned their
+                    # models, or a copy's) becomes this node's, as a retrain that
+                    # went Active did before; its file and inputs don't change.
+                    await ml_service.update(existing.id, MLModelUpdate(), trained_by=trained_by)
                 return str(existing.id), resolved_pkl_file_id, None, registration_warnings
             if existing:
-                # A workflow run retrains its own model, which goes Active at once,
-                # so the workflow's Inference node serves what it just trained.
+                # A model with no Active version takes the file at once.
                 updated = await ml_service.update(
                     existing.id,
                     MLModelUpdate(**model_fields),

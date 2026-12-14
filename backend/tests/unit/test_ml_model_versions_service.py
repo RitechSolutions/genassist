@@ -835,22 +835,28 @@ class TestCandidates:
 
 
     @pytest.mark.asyncio
-    async def test_a_candidate_needs_a_pipeline_run_of_its_model(self, sessions, no_file_reads):
-        # Only Promote on its run activates a candidate: one with no run, or another
-        # model's run, could never be promoted, so nothing is stored.
+    async def test_a_candidate_names_only_a_run_of_its_own_model(self, sessions, no_file_reads):
+        # A workflow run's candidate has no run (Promote on the version makes it
+        # Active); one naming another model's run is refused, so nothing is stored.
         async with sessions() as session:
             service, _ = _services(session)
             model = await service.create(_create())
             other = await service.create(_create(name=f"other {uuid.uuid4().hex[:6]}"))
             others_run = await _pipeline_run(session, other.id)
             await session.commit()
-            for origin in (_training(), _training(others_run)):
-                with pytest.raises(AppException) as excinfo:
-                    await service.register_candidate(model.id, MLModelUpdate(pkl_file_id=str(uuid.uuid4())), origin)
-                assert excinfo.value.error_key == ErrorKey.ML_PIPELINE_RUN_NOT_PROMOTABLE
+            with pytest.raises(AppException) as excinfo:
+                await service.register_candidate(
+                    model.id, MLModelUpdate(pkl_file_id=str(uuid.uuid4())), _training(others_run)
+                )
+            assert excinfo.value.error_key == ErrorKey.ML_PIPELINE_RUN_NOT_PROMOTABLE
+            await service.register_candidate(model.id, MLModelUpdate(pkl_file_id=str(uuid.uuid4())), _training())
             await session.commit()
             versions = await _versions(session, model.id)
-        assert [v.version_number for v in versions] == [1]
+        assert [(v.version_number, v.stage, v.pipeline_run_id) for v in versions] == [
+            (1, "candidate", None), (2, "candidate", None)
+        ]
+        assert model.active_version_id == versions[0].id
+
 
 class TestFailedRunCandidates:
     @pytest.mark.asyncio
@@ -1219,7 +1225,7 @@ class TestPromotions:
                 await versions.promote(model_id, model.active_version_id)
             await session.rollback()
 
-            assert exc_info.value.error_key is ErrorKey.ML_MODEL_VERSION_IS_ACTIVE
+            assert exc_info.value.error_key is ErrorKey.ML_MODEL_VERSION_NOT_PROMOTABLE
             assert exc_info.value.status_code == 409
             assert await _promotions(session, model_id) == []
 
@@ -1305,3 +1311,97 @@ class TestPromotions:
         assert [(e.action, e.to_version_id) for e in entries] == [
             ("promote", first.id), ("promote", second.id), ("roll_back", first.id)
         ]
+
+
+class TestPromoteRules:
+    """Each button does only what it says, and asks before inputs change."""
+
+    @pytest.mark.asyncio
+    async def test_promote_refuses_a_retired_version_and_roll_back_a_candidate(self, sessions, no_file_reads):
+        async with sessions() as session:
+            models, versions = _services(session)
+            model = await models.create(_create())
+            run, candidate = await _trained_run(session, models, model)
+            v1_id = model.active_version_id
+            await session.commit()
+            model_id, candidate_id = model.id, candidate.id
+
+            with pytest.raises(AppException) as as_roll_back:
+                await versions.promote(model_id, candidate_id, expect="roll_back")
+            await session.rollback()
+            await versions.promote(model_id, candidate_id, expect="promote")
+            await session.commit()
+            with pytest.raises(AppException) as as_promote:
+                await versions.promote(model_id, v1_id, expect="promote")
+            await session.rollback()
+            entries = await _promotions(session, model_id)
+
+        assert as_roll_back.value.error_key is ErrorKey.ML_MODEL_VERSION_NOT_PROMOTABLE
+        assert as_roll_back.value.error_detail == "v2 has not been Active. Promote it instead."
+        assert as_promote.value.error_detail == "v1 was retired. Roll back to it instead."
+        assert [e.action for e in entries] == ["promote"]
+
+    @pytest.mark.asyncio
+    async def test_a_version_from_a_run_that_did_not_complete_cant_go_active(self, sessions, no_file_reads):
+        from app.db.models.ml_model_pipeline import PipelineRunStatus
+
+        async with sessions() as session:
+            models, versions = _services(session)
+            model = await models.create(_create())
+            run, candidate = await _trained_run(session, models, model)
+            run.status = PipelineRunStatus.FAILED
+            await versions.retire_run_candidates(run.id)
+            await session.commit()
+            model_id, v1_id = model.id, model.active_version_id
+
+            with pytest.raises(AppException) as exc_info:
+                await versions.promote(model_id, candidate.id)
+            await session.rollback()
+            model = await models.get_by_id(model_id)
+
+        assert exc_info.value.error_key is ErrorKey.ML_MODEL_VERSION_NOT_PROMOTABLE
+        assert "did not complete" in exc_info.value.error_detail
+        assert model.active_version_id == v1_id
+
+    @pytest.mark.asyncio
+    async def test_different_inputs_need_confirming(self, sessions, no_file_reads):
+        async with sessions() as session:
+            models, versions = _services(session)
+            model = await models.create(_create())
+            candidate = await models.register_candidate(
+                model.id,
+                MLModelUpdate(features=["a", "c"], target_variable="z", pkl_file_id=str(uuid.uuid4()), pkl_file=None),
+                _training(),
+            )
+            await session.commit()
+            model_id, v1_id, candidate_id = model.id, model.active_version_id, candidate.id
+
+            with pytest.raises(AppException) as exc_info:
+                await versions.promote(model_id, candidate_id, confirm=False)
+            await session.rollback()
+            model = await models.get_by_id(model_id)
+            unchanged = model.active_version_id
+
+            entry = await versions.promote(model_id, candidate_id, confirm=True)
+            await session.commit()
+
+        assert exc_info.value.error_key is ErrorKey.ML_MODEL_VERSION_INPUTS_DIFFER
+        assert exc_info.value.status_code == 409
+        assert exc_info.value.error_detail == "v2 adds c; drops b; predicts z instead of y."
+        assert unchanged == v1_id
+        assert (entry.action, entry.to_version_id) == ("promote", candidate_id)
+
+    @pytest.mark.asyncio
+    async def test_same_inputs_in_another_order_need_no_confirming(self, sessions, no_file_reads):
+        async with sessions() as session:
+            models, versions = _services(session)
+            model = await models.create(_create())
+            candidate = await models.register_candidate(
+                model.id,
+                MLModelUpdate(features=["b", "a"], target_variable="y", pkl_file_id=str(uuid.uuid4()), pkl_file=None),
+                _training(),
+            )
+            entry = await versions.promote(model.id, candidate.id, confirm=False)
+            await session.commit()
+
+        assert entry.to_version_id == candidate.id

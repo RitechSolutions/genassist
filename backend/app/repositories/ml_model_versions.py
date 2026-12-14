@@ -192,3 +192,13 @@ class MLModelVersionsRepository(DbRepository[MLModelVersion]):
             .order_by(MLModelPromotion.created_at.desc(), MLModelPromotion.id.desc())
         )
         return list(result.scalars().all())
+
+    async def is_failed_run_version(self, version: MLModelVersion) -> bool:
+        """True when the version was trained by a pipeline run that didn't complete."""
+        if version.pipeline_run_id is None:
+            return False
+        result = await self.db.execute(
+            select(MLModelPipelineRun.status).where(MLModelPipelineRun.id == version.pipeline_run_id)
+        )
+        status = result.scalar_one_or_none()
+        return status is not None and getattr(status, "value", status) != "completed"
