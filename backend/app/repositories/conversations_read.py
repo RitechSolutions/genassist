@@ -1,7 +1,7 @@
 from typing import List
 
 from injector import inject
-from sqlalchemy import String, and_, asc, cast, desc, distinct, func, nulls_last, or_
+from sqlalchemy import String, and_, asc, cast, desc, distinct, func, literal_column, nulls_last, or_
 from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.future import select
 from sqlalchemy.orm import contains_eager, joinedload, selectinload
@@ -17,14 +17,16 @@ from app.core.utils.bi_utils import (
 from app.core.utils.enums.conversation_status_enum import ConversationStatus
 from app.core.utils.enums.sentiment_enum import Sentiment
 from app.core.utils.enums.sort_direction_enum import SortDirection
+from app.core.utils.enums.sort_field_enum import SortField
 from app.core.utils.sql_alchemy_utils import add_dynamic_ordering, add_pagination
 from app.db.events.group_scope import get_group_scope_clause
 from app.db.models import AgentModel
+from app.db.models.agent_response_log import AgentResponseLogModel
 from app.db.models.conversation import ConversationAnalysisModel, ConversationModel
 from app.db.models.message_model import TranscriptMessageModel
 from app.db.models.operator import OperatorModel
 from app.db.session_types import ReadOnlySession
-from app.schemas.filter import ConversationFilter
+from app.schemas.filter import ConversationFilter, ToolOptionsFilter
 
 # KPI score fields on ConversationAnalysisModel (0-10 scale).
 # Used for sorting, filtering, and join detection.
@@ -34,6 +36,27 @@ ANALYSIS_SCORE_FIELDS = frozenset({
     "resolution_rate",
     "efficiency",
 })
+
+# Literals, not bound values: the partial reply indexes only match a predicate the planner can read
+_LIVE_REPLY = AgentResponseLogModel.is_deleted == literal_column("0")
+_FAILED_REPLY = or_(
+    AgentResponseLogModel.status == literal_column("'failed'"),
+    AgentResponseLogModel.failed_steps != literal_column("'[]'::jsonb"),
+)
+
+
+def _replies_of_conversation(column, *conditions):
+    return select(column).where(
+        AgentResponseLogModel.conversation_id == ConversationModel.id,
+        _LIVE_REPLY,
+        *conditions,
+    )
+
+
+_REPLY_SORTS = {
+    SortField.SLOWEST_REPLY: func.max(AgentResponseLogModel.response_time_ms),
+    SortField.TOTAL_COST: func.sum(AgentResponseLogModel.cost_usd),
+}
 
 
 @inject
@@ -162,6 +185,18 @@ class ConversationReadRepository:
                 ),
             )
 
+        if conversation_filter.failed_step:
+            query = query.where(_replies_of_conversation(AgentResponseLogModel.id, _FAILED_REPLY).exists())
+
+        tool_call = {}
+        if conversation_filter.tool:
+            tool_call["name"] = conversation_filter.tool
+        if conversation_filter.tool_failed:
+            tool_call["status"] = "failed"
+        if tool_call:
+            called = AgentResponseLogModel.tool_calls.contains([tool_call])
+            query = query.where(_replies_of_conversation(AgentResponseLogModel.id, called).exists())
+
         return query
 
     @staticmethod
@@ -246,7 +281,13 @@ class ConversationReadRepository:
             )
             query = filter_conversation_messages_create_time(conversation_filter, query)
         # ——— dynamic ordering ———
-        if (
+        if conversation_filter.order_by in _REPLY_SORTS:
+            value = _replies_of_conversation(_REPLY_SORTS[conversation_filter.order_by]).scalar_subquery()
+            direction = desc if conversation_filter.sort_direction == SortDirection.DESC else asc
+            query = query.order_by(
+                nulls_last(direction(value)), ConversationModel.created_at.desc(), ConversationModel.id.desc()
+            )
+        elif (
             conversation_filter.order_by
             and conversation_filter.order_by.value in ANALYSIS_SCORE_FIELDS
         ):
@@ -265,7 +306,32 @@ class ConversationReadRepository:
         # The analysis outerjoin (needs_join branch) can emit one row per
         # (conversation, analysis) pair when a conversation has more than one
         # analysis row, so collapse duplicate ConversationModel identities.
-        return result.unique().scalars().all()
+        conversations = result.unique().scalars().all()
+        if conversations and conversation_filter.order_by in _REPLY_SORTS:
+            await self._attach_reply_stats(conversations)
+        return conversations
+
+    async def _attach_reply_stats(self, conversations: List[ConversationModel]) -> None:
+        rows = await self.db.execute(
+            select(
+                AgentResponseLogModel.conversation_id,
+                _REPLY_SORTS[SortField.SLOWEST_REPLY],
+                _REPLY_SORTS[SortField.TOTAL_COST],
+                func.bool_or(AgentResponseLogModel.cost_usd.is_(None)),
+            )
+            .where(
+                AgentResponseLogModel.conversation_id.in_([conversation.id for conversation in conversations]),
+                _LIVE_REPLY,
+            )
+            .group_by(AgentResponseLogModel.conversation_id)
+        )
+        stats = {conversation_id: values for conversation_id, *values in rows}
+        for conversation in conversations:
+            (
+                conversation.slowest_reply_ms,
+                conversation.total_cost_usd,
+                conversation.cost_incomplete,
+            ) = stats.get(conversation.id, (None, None, False))
 
     @staticmethod
     def _sentiment_predicate(conversation_filter: ConversationFilter):
@@ -349,3 +415,21 @@ class ConversationReadRepository:
 
         result = await self.db.execute(query)
         return result.scalar_one()
+
+    async def get_tool_names(self, tool_filter: ToolOptionsFilter) -> list[str]:
+        tool_call = func.jsonb_array_elements(AgentResponseLogModel.tool_calls, type_=JSONB).column_valued("tool_call")
+        query = (
+            select(tool_call["name"].astext)
+            .select_from(ConversationModel)
+            .join(AgentResponseLogModel, AgentResponseLogModel.conversation_id == ConversationModel.id)
+            .distinct()
+        )
+        query = filter_conversation_date(tool_filter, query)
+        if tool_filter.agent_id:
+            query = (
+                query.join(OperatorModel, ConversationModel.operator_id == OperatorModel.id)
+                .join(AgentModel, AgentModel.operator_id == OperatorModel.id)
+                .where(AgentModel.id == tool_filter.agent_id)
+            )
+        result = await self.db.execute(query)
+        return sorted(name for name in result.scalars().all() if name)
