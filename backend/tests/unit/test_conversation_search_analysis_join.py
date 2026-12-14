@@ -138,3 +138,61 @@ async def test_topic_filters_match_free_strings(repository_call):
     assert "lower(trim(conversations.topic)) IN ('technical support')" in sql
     assert "lower(trim(conversation_analysis.subtopic)) IN ('login')" in sql
     assert "conversations.subtopic" not in sql
+
+
+REPLY_FILTERS = [
+    pytest.param({"failed_step": True}, "EXISTS (SELECT agent_response_logs.id", id="failed"),
+    pytest.param({"tool": "look_up_order", "tool_failed": True}, "EXISTS (SELECT agent_response_logs.id", id="tool"),
+    pytest.param({"tool_failed": True}, "EXISTS (SELECT agent_response_logs.id", id="any-failed-tool"),
+]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("repository_call", REPOSITORY_CALLS)
+@pytest.mark.parametrize("reply_filter,subquery_start", REPLY_FILTERS)
+async def test_reply_filters_are_correlated_and_keep_literal_predicates(repository_call, reply_filter, subquery_start):
+    repo, db = _repo()
+
+    await repository_call(repo, _filter(**reply_filter))
+
+    sql = _sql(db.statements[0])
+    correlation = r"(conversations\.id = agent_response_logs\.conversation_id|agent_response_logs\.conversation_id = conversations\.id)"
+    pattern = rf"{re.escape(subquery_start)}[^()]*?\s+FROM agent_response_logs\s+WHERE {correlation}"
+    assert re.search(pattern, sql), sql
+    assert "agent_response_logs.is_deleted = 0" in sql
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("repository_call", REPOSITORY_CALLS)
+async def test_failed_reply_filter_keeps_index_predicate_literals(repository_call):
+    repo, db = _repo()
+
+    await repository_call(repo, _filter(failed_step=True))
+
+    sql = _sql(db.statements[0])
+    assert "agent_response_logs.status = 'failed'" in sql
+    assert "'[]'::jsonb" in sql
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("repository_call", REPOSITORY_CALLS)
+async def test_no_reply_filter_leaves_reply_logs_out(repository_call):
+    repo, db = _repo()
+
+    await repository_call(repo, _filter(tool=""))
+
+    assert "agent_response_logs" not in _sql(db.statements[0])
+
+
+@pytest.mark.asyncio
+async def test_reply_sort_stays_out_of_the_count():
+    repo, db = _repo()
+    conversation_filter = _filter(order_by=SortField.SLOWEST_REPLY)
+
+    await _list(repo, conversation_filter)
+    await _count(repo, conversation_filter)
+
+    list_sql, count_sql = _sql(db.statements[0]), _sql(db.statements[1])
+    assert "ORDER BY (SELECT max(agent_response_logs.response_time_ms)" in list_sql
+    assert "NULLS LAST" in list_sql
+    assert "agent_response_logs" not in count_sql
