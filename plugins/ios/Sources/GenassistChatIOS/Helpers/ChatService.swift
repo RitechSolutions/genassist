@@ -263,7 +263,17 @@ public class ChatService {
     private var agentConfigKey: String {
         return "genassist_agent_config\(keySuffix)"
     }
-    
+
+    /// UserDefaults flag (not sensitive) set on an install's first run, once the Keychain is ready.
+    private var secureStoreReadyKey: String {
+        return "genassist_secure_store_ready\(keySuffix)"
+    }
+
+    /// Sensitive values (the conversation ID and the agent configuration) live here, not in UserDefaults.
+    private let secureStore: any SecureValueStore
+    /// The last value written to the Keychain per key, to skip rewriting it on every message.
+    private var secureValuesWritten: [String: Data] = [:]
+
     private var keySuffix: String {
         var components: [String] = []
         if let tenant = tenant {
@@ -278,13 +288,6 @@ public class ChatService {
 
     private var agentConfig: AgentConfiguration?
 
-    /// Where the agent configuration is saved; it is kept out of UserDefaults, which is not encrypted.
-    private let keychain = KeychainStore()
-
-    /// True while the agent configuration in memory has not reached the Keychain yet,
-    /// because the last write was refused. `saveConversation()` then tries again.
-    private var agentConfigNeedsSave = false
-
     private var messageHandler: ((Message) -> Void)?
     private var messages: [Message] = []
     private var lastStartConversationTime: Date? // Track last startConversation time
@@ -292,7 +295,14 @@ public class ChatService {
     private var updateConversationPath: String?
     private let useWs: Bool
     
-    public init(baseURL: String, apiKey: String, metadata: ChatMetadata, startConversationPath: String? = nil, updateConversationPath: String? = nil, useWs: Bool = true, tenant: String? = nil, customerId: String? = nil) {
+    public convenience init(baseURL: String, apiKey: String, metadata: ChatMetadata, startConversationPath: String? = nil, updateConversationPath: String? = nil, useWs: Bool = true, tenant: String? = nil, customerId: String? = nil) {
+        self.init(baseURL: baseURL, apiKey: apiKey, metadata: metadata, startConversationPath: startConversationPath, updateConversationPath: updateConversationPath, useWs: useWs, tenant: tenant, customerId: customerId, secureStore: KeychainStore())
+    }
+    
+    /// `secureStore` is the Keychain in apps; tests pass an in-memory store, since a test
+    /// process has no Keychain entitlement.
+    init(baseURL: String, apiKey: String, metadata: ChatMetadata, startConversationPath: String? = nil, updateConversationPath: String? = nil, useWs: Bool = true, tenant: String? = nil, customerId: String? = nil, secureStore: any SecureValueStore) {
+        self.secureStore = secureStore
         self.baseURL = baseURL.hasSuffix("/") ? String(baseURL.dropLast()) : baseURL
         self.apiKey = apiKey
         self.metadata = metadata
@@ -336,8 +346,67 @@ public class ChatService {
     
 
     
+    /// Readies the Keychain for this tenant and customer.
+    ///
+    /// Keychain items outlive the app: they are still there after it is deleted and
+    /// installed again, while UserDefaults are not. So on an install's first run, any item
+    /// already in the Keychain belongs to an earlier install and is removed.
+    ///
+    /// Returns true once that is done. It is marked done only when both items are gone: a
+    /// launch in the background before the device's first unlock cannot touch the Keychain,
+    /// and the clean-up is then tried again on the next read or write.
+    @discardableResult
+    private func prepareSecureStore() -> Bool {
+        let defaults = UserDefaults.standard
+        if defaults.bool(forKey: secureStoreReadyKey) { return true }
+        let conversationRemoved = secureStore.remove(forKey: storageKey)
+        let agentConfigRemoved = secureStore.remove(forKey: agentConfigKey)
+        guard conversationRemoved && agentConfigRemoved else { return false }
+        defaults.set(true, forKey: secureStoreReadyKey)
+        return true
+    }
+
+    /// Reads a sensitive value from the Keychain. If an older SDK version left it in
+    /// UserDefaults, it is moved to the Keychain first and removed from UserDefaults.
+    /// When the move fails, the old value is still returned so the chat keeps working,
+    /// and the move is tried again on the next start.
+    private func loadSecureValue(forKey key: String) -> Data? {
+        let defaults = UserDefaults.standard
+        let storeReady = prepareSecureStore()
+        if let legacy = defaults.object(forKey: key) {
+            if let data = (legacy as? Data) ?? (legacy as? String).map({ Data($0.utf8) }) {
+                if storeReady, secureStore.set(data, forKey: key) {
+                    defaults.removeObject(forKey: key)
+                    secureValuesWritten[key] = data
+                }
+                return data
+            }
+            // Not a value this SDK wrote: drop it and read the Keychain instead. UserDefaults
+            // is not read again, since a value from the registration domain cannot be removed.
+            defaults.removeObject(forKey: key)
+        }
+        // Until the clean-up is done, an item in the Keychain may belong to an earlier install.
+        guard storeReady else { return nil }
+        let data = secureStore.data(forKey: key)
+        secureValuesWritten[key] = data
+        return data
+    }
+
+    /// Writes a sensitive value to the Keychain, unless that exact value is already there.
+    /// A refused write is tried again on the next save, since the value is then not marked written.
+    private func saveSecureValue(_ data: Data, forKey key: String) {
+        guard secureValuesWritten[key] != data else { return }
+        // The clean-up runs first, so it can never remove the value written here.
+        guard prepareSecureStore(), secureStore.set(data, forKey: key) else { return }
+        secureValuesWritten[key] = data
+        // A copy an older SDK version left (when moving it failed) would be read first on the
+        // next launch and win over this newer value, and it would stay readable in UserDefaults.
+        UserDefaults.standard.removeObject(forKey: key)
+    }
+
     private func loadSavedConversation() {
-        if let savedConversationId = UserDefaults.standard.string(forKey: storageKey) {
+        if let savedConversationIdData = loadSecureValue(forKey: storageKey),
+           let savedConversationId = String(data: savedConversationIdData, encoding: .utf8) {
             self.conversationId = savedConversationId
             GenassistLog.debug("Loaded saved conversation")
 
@@ -413,7 +482,7 @@ public class ChatService {
         }
         
         // Load the saved agent configuration (includes the possible queries)
-        if let savedConfig = loadAgentConfigData() {
+        if let savedConfig = loadSecureValue(forKey: agentConfigKey) {
             do {
             let decodedConfig = try JSONDecoder().decode(AgentConfiguration.self, from: savedConfig)
             
@@ -429,7 +498,7 @@ public class ChatService {
     
     private func saveConversation() {
         if let conversationId = conversationId {
-            UserDefaults.standard.set(conversationId, forKey: storageKey)
+            saveSecureValue(Data(conversationId.utf8), forKey: storageKey)
             GenassistLog.debug("Saved conversation")
         }
 
@@ -444,40 +513,18 @@ public class ChatService {
         } catch {
             GenassistLog.debug("Failed to encode messages: \(GenassistLog.redact(error))")
         }
-        // The configuration is written when a conversation starts. If the Keychain refused
-        // that write, try again here, so a relaunch still finds it.
-        if agentConfigNeedsSave {
-            saveAgentConfig()
-        }
+        saveAgentConfig()
     }
 
-    /// Returns the saved agent configuration from the Keychain. A copy that an earlier SDK
-    /// version left in UserDefaults is moved to the Keychain and removed from UserDefaults.
-    /// The UserDefaults copy is only removed once the Keychain holds the configuration,
-    /// so a failed Keychain write never loses it; the move is retried on the next launch.
-    private func loadAgentConfigData() -> Data? {
-        let defaults = UserDefaults.standard
-        guard let legacyData = defaults.data(forKey: agentConfigKey) else {
-            return keychain.data(forKey: agentConfigKey)
-        }
-        if let keychainData = keychain.data(forKey: agentConfigKey) {
-            defaults.removeObject(forKey: agentConfigKey)
-            return keychainData
-        }
-        if keychain.set(legacyData, forKey: agentConfigKey) {
-            defaults.removeObject(forKey: agentConfigKey)
-            GenassistLog.debug("Moved saved agent configuration to the Keychain")
-        }
-        return legacyData
-    }
-
+    /// Saves the agent configuration to the Keychain. It holds the agent and conversation IDs.
+    /// A refused write is tried again on the next save, since the value is then not marked written.
     private func saveAgentConfig() {
+        guard let agentConfig else { return }
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = .sortedKeys // same bytes for the same config, so unchanged values are not rewritten
         do {
-            let agentConfigData = try JSONEncoder().encode(agentConfig)
-            agentConfigNeedsSave = !keychain.set(agentConfigData, forKey: agentConfigKey)
-            if agentConfigNeedsSave {
-                GenassistLog.debug("Agent configuration not saved yet; will retry on the next save")
-            }
+            let agentConfigData = try encoder.encode(agentConfig)
+            saveSecureValue(agentConfigData, forKey: agentConfigKey)
         } catch {
             GenassistLog.debug("Failed to encode agent configuration: \(GenassistLog.redact(error))")
         }
@@ -492,11 +539,12 @@ public class ChatService {
         conversationId = nil
         messages = []
         lastStartConversationTime = nil
+        secureStore.remove(forKey: storageKey)
+        secureStore.remove(forKey: agentConfigKey)
+        secureValuesWritten = [:]
         UserDefaults.standard.removeObject(forKey: storageKey)
         UserDefaults.standard.removeObject(forKey: messagesKey) 
         UserDefaults.standard.removeObject(forKey: agentConfigKey)
-        keychain.removeValue(forKey: agentConfigKey)
-        agentConfigNeedsSave = false
         UserDefaults.standard.removeObject(forKey: lastStartTimeKey)
     }
     
