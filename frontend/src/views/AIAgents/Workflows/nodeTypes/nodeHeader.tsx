@@ -19,6 +19,8 @@ interface NodeHeaderProps {
   hasError?: boolean;
   isSpecialNode?: boolean;
   deactivated?: boolean;
+  // Off on a read-only canvas, where the block can't be run or changed.
+  showActions?: boolean;
   onSettings?: () => void;
   onTest?: () => void;
   onHelpClick?: () => void;
@@ -43,6 +45,7 @@ const NodeHeader: React.FC<NodeHeaderProps> = ({
   hasError,
   isSpecialNode,
   deactivated,
+  showActions = true,
   onSettings,
   onTest,
   onHelpClick,
@@ -98,7 +101,9 @@ const NodeHeader: React.FC<NodeHeaderProps> = ({
             )}
           </div>
         </div>
-        <div className="flex items-center space-x-1 nodrag nopan pointer-events-auto">
+        <div
+          className={`${showActions ? "flex" : "hidden"} items-center space-x-1 nodrag nopan pointer-events-auto`}
+        >
           {/* Order: play - settings - active/inactive - delete - more */}
           {onTest &&
             (deactivated ? (

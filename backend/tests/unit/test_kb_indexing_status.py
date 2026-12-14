@@ -624,7 +624,9 @@ async def test_a_linked_file_is_downloaded_and_a_local_one_is_read_from_disk():
     ):
         await manager.load_knowledge_items([_file_kb([linked, PRICES_FILE])], action="update")
 
-    download.assert_awaited_once_with("https://files.example.com/9f3a-guide.pdf?sig=abc", extractor, delete_file=True)
+    download.assert_awaited_once_with(
+        "https://files.example.com/9f3a-guide.pdf?sig=abc", extractor, delete_file=True, suffix=".pdf"
+    )
     read_from_disk.assert_called_once_with(path=PRICES_FILE)
     assert [call.args[1] for call in service.add_document.await_args_list] == ["Acme guide text", "Globex price list"]
 

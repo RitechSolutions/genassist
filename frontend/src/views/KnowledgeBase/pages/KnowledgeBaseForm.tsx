@@ -117,7 +117,7 @@ const targetTypes = {
 
 const acceptedFileTypes = [
   '.pdf', '.docx', '.doc', '.txt', '.csv', '.xls', '.xlsx',
-  '.pptx', '.ppt', '.html', '.htm', '.yaml', '.yml', '.json', '.jsonl', '.md',
+  '.pptx', '.html', '.htm', '.yaml', '.yml', '.json', '.jsonl', '.md',
 ];
 
 function hasRestrictedArticlesSwitch(type: string): boolean {

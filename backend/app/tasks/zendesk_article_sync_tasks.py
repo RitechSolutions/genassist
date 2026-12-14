@@ -553,8 +553,7 @@ async def import_zendesk_articles_to_kb_async(
                         "section_id": str(article.get("section_id", "")),
                     }
 
-                    # Delete and re-add to update
-                    await rag_manager.delete_document(kb, article_id)
+                    # Loading replaces the stored version only once the new one is ready
                     warning = await load_document(rag_manager, kb, article_id, content, metadata, article_title)
                     if warning:
                         kb_errors.append(warning)
