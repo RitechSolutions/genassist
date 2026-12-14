@@ -16,8 +16,8 @@ import {
   Zap,
   SlidersHorizontal,
   Tag,
-  ArrowDownWideNarrow,
-  ArrowUpNarrowWide,
+  ArrowUpDown,
+  EyeOff,
   CircleDollarSign,
   Timer,
 } from "lucide-react";
@@ -36,8 +36,8 @@ import {
   DropdownMenu,
   DropdownMenuContent,
   DropdownMenuItem,
+  DropdownMenuSeparator,
   DropdownMenuSub,
-  DropdownMenuSubContent,
   DropdownMenuSubTrigger,
   DropdownMenuTrigger,
 } from "@/components/dropdown-menu";
@@ -45,12 +45,13 @@ import { useState, useEffect, useMemo, useCallback, useRef, type ReactNode } fro
 import { BackendTranscript, Transcript } from "@/interfaces/transcript.interface";
 import { TranscriptDialog } from "../components/TranscriptDialog";
 import { RepliesFilterChip } from "../components/RepliesFilterChip";
+import { FilterSubContent } from "../components/FilterSubContent";
 import { ActiveConversationDialog } from "@/views/ActiveConversations/components/ActiveConversationDialog";
 import { enrichConversationItem } from "@/views/ActiveConversations/pages/ActiveConversations";
 import { useWebSocketDashboardContext } from "@/context/WebSocketDashboardContext";
 import { useTranscriptData } from "../hooks/useTranscriptData";
-import { useReflowingBar } from "../hooks/useReflowingBar";
 import {
+  NO_REPLY_FILTERS,
   activeReplyFilterCount,
   readReplyFilters,
   replyFilterParams,
@@ -75,8 +76,6 @@ import type { DateRange } from "react-day-picker";
 import { lastDaysDateRange, toInclusiveDateParams } from "@/helpers/dateRange";
 import { usePersistedDateRange } from "@/hooks/usePersistedDateRange";
 import { useHasPermission } from "@/hooks/useHasPermission";
-import { Switch } from "@/components/switch";
-import { Label } from "@/components/label";
 import { fetchCustomAttributeKeys } from "@/services/analyticsReports";
 import { apiRequest } from "@/config/api";
 import { PageListSkeleton } from "@/components/skeletons";
@@ -118,6 +117,13 @@ const QUALITY_RANGES: Record<QualityLevel, { min?: number; max?: number }> = {
   high: { min: 7, max: 10 },
 };
 
+const NO_QUALITY_FILTERS: QualityFilterState = {
+  customer_satisfaction: "all",
+  quality_of_service: "all",
+  resolution_rate: "all",
+  efficiency: "all",
+};
+
 // Icons & colors aligned with AnalyticsMetricsSection
 const QUALITY_METRICS: { key: QualityFilterKey; label: string; shortLabel: string; icon: ReactNode; color: string }[] = [
   { key: "customer_satisfaction", label: "Customer Satisfaction", shortLabel: "Satisfaction", icon: <SmileIcon className="h-3.5 w-3.5" style={{ color: METRIC_COLORS.satisfaction }} />, color: METRIC_COLORS.satisfaction },
@@ -128,17 +134,24 @@ const QUALITY_METRICS: { key: QualityFilterKey; label: string; shortLabel: strin
 
 type StatusFilter = "all" | "live" | "finalized";
 
+const STATUS_OPTIONS: { value: StatusFilter; label: string; icon?: ReactNode }[] = [
+  { value: "all", label: "All Status" },
+  { value: "live", label: "Live", icon: <Radio className="w-3 h-3 text-green-500" /> },
+  { value: "finalized", label: "Finalized", icon: <CheckCircle className="w-3 h-3 text-blue-500" /> },
+];
+
 const formatScorePercentage = (value: number) =>
   value > 0 ? `${Math.round((value / 10) * 100)}%` : "—";
 
-// useReflowingBar sets data-layout to row, rows or stack; row is the default
-const BAR_CLASSES = {
-  bar: "group/bar grid grid-cols-[max-content_1fr_max-content] gap-x-1.5 data-[layout=rows]:flex data-[layout=rows]:flex-wrap data-[layout=rows]:justify-end data-[layout=rows]:gap-y-2 data-[layout=stack]:flex data-[layout=stack]:flex-wrap data-[layout=stack]:gap-2",
-  lead: "basis-full",
-  items:
-    "justify-end justify-self-end group-data-[layout=rows]/bar:flex-wrap group-data-[layout=stack]/bar:flex-wrap group-data-[layout=stack]/bar:basis-full group-data-[layout=stack]/bar:justify-start",
-  actions: "group-data-[layout=stack]/bar:ml-auto",
-};
+const pillClass = (active: boolean) =>
+  `flex h-8 shrink-0 items-center gap-1.5 whitespace-nowrap rounded-full border px-2.5 text-xs ring-offset-background focus:outline-none focus:ring-2 focus:ring-ring focus:ring-offset-1 transition-colors ${
+    active
+      ? "border-primary/30 bg-primary/5 text-foreground"
+      : "border-input bg-card text-muted-foreground hover:bg-muted"
+  }`;
+const ROW_BADGE = "ml-auto max-w-[9rem] truncate px-1 py-0 text-[10px]";
+const selectionLabel = (labels: string[]) =>
+  labels.length > 1 ? `${labels.length} selected` : labels[0];
 
 const Transcripts = () => {
   const location = useLocation();
@@ -191,12 +204,7 @@ const Transcripts = () => {
   const [selectedAgentId, setSelectedAgentId] = useState(searchParams.get("agent_id") || "all");
   const [replyFilters, setReplyFilters] = useState<ReplyFilters>(() => readReplyFilters(searchParams));
   const [hideEmpty, setHideEmpty] = useState(true);
-  const [qualityFilters, setQualityFilters] = useState<QualityFilterState>({
-    customer_satisfaction: "all",
-    quality_of_service: "all",
-    resolution_rate: "all",
-    efficiency: "all",
-  });
+  const [qualityFilters, setQualityFilters] = useState<QualityFilterState>(NO_QUALITY_FILTERS);
 
   // Custom attribute filters
   const [customAttrFilters, setCustomAttrFilters] = useState<Record<string, string>>({});
@@ -293,7 +301,6 @@ const Transcripts = () => {
     custom_attributes: activeCustomAttrCount > 0 ? customAttrFilters : undefined,
     search: committedSearch.trim() || undefined,
   });
-  const reflow = useReflowingBar();
 
   const isMobile = useIsMobile();
   const apiTranscripts = Array.isArray(data) ? data : [];
@@ -403,6 +410,7 @@ const Transcripts = () => {
   };
 
   const handleStatusFilterChange = (value: string) => {
+    if (value === statusFilter) return;
     const v = value as StatusFilter;
     setStatusFilter(v);
     setCurrentPage(1);
@@ -546,12 +554,14 @@ const Transcripts = () => {
   };
 
   const handleSupportTypeChange = (value: string) => {
+    if (value === supportType) return;
     changeTopic(value);
     setCurrentPage(1);
     updateUrlParams({ type: value === "all" ? null : value, subtype: null, page: 1 });
   };
 
   const handleSubTypeChange = (value: string) => {
+    if (value === subtopicFilter) return;
     changeSubtopic(value);
     setCurrentPage(1);
     updateUrlParams({ subtype: value === "all" ? null : value, page: 1 });
@@ -626,25 +636,54 @@ const Transcripts = () => {
     updateUrlParams({ page: 1 });
   }, [updateUrlParams]);
 
-  const getSortLabel = (): { label: string; icon: ReactNode; dir: string } | null => {
+  const clearTypesAndSort = () => {
+    setStatusFilter("all");
+    changeTopic("all");
+    setOrderBy("");
+    setSortDirection("desc");
+    setCurrentPage(1);
+    updateUrlParams({ status: null, type: null, subtype: null, page: 1 });
+  };
+
+  const clearQualityAndDetails = () => {
+    setQualityFilters(NO_QUALITY_FILTERS);
+    setCustomAttrFilters({});
+    handleReplyFilters(NO_REPLY_FILTERS);
+  };
+
+  const getSortLabel = (): { label: string; dir: string } | null => {
     if (!orderBy) return null;
     const dir = sortDirection === "desc" ? "high to low" : "low to high";
-    const sortMap: Record<string, { label: string; icon: ReactNode }> = {
-      thumbs_down_count: { label: "Thumbs Down", icon: <ThumbsDown className="h-4 w-4 text-red-600 dark:text-red-400 shrink-0" /> },
-      thumbs_up_count: { label: "Thumbs Up", icon: <ThumbsUp className="h-4 w-4 text-green-600 dark:text-green-400 shrink-0" /> },
-      customer_satisfaction: { label: "Satisfaction", icon: <SmileIcon className="h-4 w-4 shrink-0" style={{ color: METRIC_COLORS.satisfaction }} /> },
-      quality_of_service: { label: "Quality", icon: <Award className="h-4 w-4 shrink-0" style={{ color: METRIC_COLORS.serviceQuality }} /> },
-      resolution_rate: { label: "Resolution", icon: <CheckCircle className="h-4 w-4 shrink-0" style={{ color: METRIC_COLORS.resolutionRate }} /> },
-      efficiency: { label: "Efficiency", icon: <Zap className="h-4 w-4 shrink-0" style={{ color: METRIC_COLORS.efficiency }} /> },
-      slowest_reply: { label: "Slowest reply", icon: <Timer className="h-4 w-4 shrink-0 text-amber-600 dark:text-amber-400" /> },
-      total_cost: { label: "Total cost", icon: <CircleDollarSign className="h-4 w-4 shrink-0 text-muted-foreground" /> },
+    const sortMap: Record<string, string> = {
+      thumbs_down_count: "Thumbs Down",
+      thumbs_up_count: "Thumbs Up",
+      customer_satisfaction: "Satisfaction",
+      quality_of_service: "Quality",
+      resolution_rate: "Resolution",
+      efficiency: "Efficiency",
+      slowest_reply: "Slowest reply",
+      total_cost: "Total cost",
     };
-    return sortMap[orderBy] ? { ...sortMap[orderBy], dir } : null;
+    return sortMap[orderBy] ? { label: sortMap[orderBy], dir } : null;
   };
 
   const activeSort = getSortLabel();
-  const DirIcon = sortDirection === "desc" ? ArrowDownWideNarrow : ArrowUpNarrowWide;
-  const sortName = activeSort ? `Sorted by ${activeSort.label}, ${activeSort.dir}` : undefined;
+  const shownSubtopic = isLiveFeed ? "all" : subtopicFilter;
+  const typesSortCount = [
+    statusFilter !== "all",
+    supportType !== "all",
+    shownSubtopic !== "all",
+    activeSort !== null,
+  ].filter(Boolean).length;
+  const qualityDetailsCount = activeQualityCount + activeReplyCount + activeCustomAttrCount;
+  const qualityBadge = selectionLabel(
+    QUALITY_METRICS.filter((metric) => qualityFilters[metric.key] !== "all").map(
+      (metric) => `${metric.shortLabel} ${qualityFilters[metric.key]}`,
+    ),
+  );
+  const attrBadge = selectionLabel(
+    Object.entries(customAttrFilters).map(([key, value]) => `${key}: ${value}`),
+  );
 
   const hasNarrowingFilters = useMemo(
     () =>
@@ -855,420 +894,450 @@ const Transcripts = () => {
               </div>
 
               {/* Filter bar */}
-              <div
-                ref={reflow.bar}
-                className={`w-full content-start items-center rounded-3xl bg-card dark:bg-zinc-900 border border-border px-3 py-2 sm:py-1.5 shadow-sm ${BAR_CLASSES.bar}`}
-              >
-                <div className={BAR_CLASSES.lead}>
-                  <Tabs
-                    value={activeTab}
-                    className="min-w-0"
-                    onValueChange={handleSentimentChange}
-                  >
-                    <TabsList ref={reflow.lead} className="flex-wrap justify-start gap-1">
-                      <TabsTrigger value="all" className="flex items-center gap-1.5 text-xs">
-                        <CheckCircle className="w-3.5 h-3.5" />
-                        All
-                      </TabsTrigger>
-                      <TabsTrigger value="positive" className="flex items-center gap-1.5 text-xs">
-                        <CheckCircle className="w-3.5 h-3.5 text-green-500" />
-                        Positive
-                      </TabsTrigger>
-                      <TabsTrigger value="neutral" className="flex items-center gap-1.5 text-xs">
-                        <MinusCircle className="w-3.5 h-3.5 text-yellow-500" />
-                        Neutral
-                      </TabsTrigger>
-                      <TabsTrigger value="negative" className="flex items-center gap-1.5 text-xs">
-                        <AlertCircle className="w-3.5 h-3.5 text-orange-400" />
-                        Bad
-                      </TabsTrigger>
-                    </TabsList>
-                  </Tabs>
-                </div>
-
-                <div
-                  ref={reflow.items}
-                  className={`flex items-center gap-1.5 ${BAR_CLASSES.items}`}
+              <div className="flex w-full flex-wrap items-center gap-x-1.5 gap-y-2 rounded-3xl bg-card dark:bg-zinc-900 border border-border px-3 py-2 sm:py-1.5 shadow-sm">
+                <Tabs
+                  value={activeTab}
+                  className="min-w-0"
+                  onValueChange={handleSentimentChange}
                 >
-                  <Select value={statusFilter} onValueChange={handleStatusFilterChange}>
-                    <SelectTrigger className="w-[120px] bg-card h-8 rounded-full text-xs">
-                      <SelectValue placeholder="Status" />
-                    </SelectTrigger>
-                    <SelectContent>
-                      <SelectItem value="all">All Status</SelectItem>
-                      <SelectItem value="live">
-                        <span className="flex items-center gap-1.5">
-                          <Radio className="w-3 h-3 text-green-500" />
-                          Live
-                        </span>
-                      </SelectItem>
-                      <SelectItem value="finalized">
-                        <span className="flex items-center gap-1.5">
-                          <CheckCircle className="w-3 h-3 text-blue-500" />
-                          Finalized
-                        </span>
-                      </SelectItem>
-                    </SelectContent>
-                  </Select>
-                  <Select value={supportType} onValueChange={handleSupportTypeChange}>
-                    <SelectTrigger className="w-[130px] bg-card h-8 rounded-full text-xs">
-                      <SelectValue placeholder="Topic" />
-                    </SelectTrigger>
-                    <SelectContent>
-                      <SelectItem value="all">All Topics</SelectItem>
-                      {topicChoices.map((option) => (
-                        <SelectItem key={option.name} value={option.name}>
-                          {option.name}
-                        </SelectItem>
-                      ))}
-                    </SelectContent>
-                  </Select>
-                  {subtopicChoices.length > 0 && (
-                    <Select
-                      value={isLiveFeed ? "all" : subtopicFilter}
-                      onValueChange={handleSubTypeChange}
-                    >
-                      <SelectTrigger
-                        className="w-[130px] bg-card h-8 rounded-full text-xs"
-                        disabled={isLiveFeed}
-                      >
-                        <SelectValue placeholder="Sub-topic" />
-                      </SelectTrigger>
-                      <SelectContent>
-                        <SelectItem value="all">All Sub-topics</SelectItem>
-                        {subtopicChoices.map((subtopic) => (
-                          <SelectItem key={subtopic} value={subtopic}>
-                            {subtopic}
-                          </SelectItem>
-                        ))}
-                      </SelectContent>
-                    </Select>
-                  )}
-                  {/* Quality filter dropdown */}
+                  <TabsList className="flex-wrap justify-start gap-1">
+                    <TabsTrigger value="all" className="flex items-center gap-1.5 text-xs">
+                      <CheckCircle className="w-3.5 h-3.5" />
+                      All
+                    </TabsTrigger>
+                    <TabsTrigger value="positive" className="flex items-center gap-1.5 text-xs">
+                      <CheckCircle className="w-3.5 h-3.5 text-green-500" />
+                      Positive
+                    </TabsTrigger>
+                    <TabsTrigger value="neutral" className="flex items-center gap-1.5 text-xs">
+                      <MinusCircle className="w-3.5 h-3.5 text-yellow-500" />
+                      Neutral
+                    </TabsTrigger>
+                    <TabsTrigger value="negative" className="flex items-center gap-1.5 text-xs">
+                      <AlertCircle className="w-3.5 h-3.5 text-orange-400" />
+                      Bad
+                    </TabsTrigger>
+                  </TabsList>
+                </Tabs>
+
+                <div className="ml-auto flex flex-wrap items-center justify-end gap-1.5 max-sm:w-full">
                   <DropdownMenu>
                     <DropdownMenuTrigger asChild>
                       <button
                         type="button"
-                        className={`flex h-8 shrink-0 items-center gap-1.5 rounded-full border px-2.5 text-xs ring-offset-background focus:outline-none focus:ring-2 focus:ring-ring focus:ring-offset-1 transition-colors ${
-                          activeQualityCount > 0
-                            ? "border-primary/30 bg-primary/5 text-foreground"
-                            : "border-input bg-card text-muted-foreground hover:bg-muted"
-                        }`}
+                        aria-label={`Types & Sort${typesSortCount > 0 ? `, ${typesSortCount} active` : ""}`}
+                        className={`${pillClass(typesSortCount > 0)} max-sm:flex-auto`}
                       >
-                        <SlidersHorizontal className="h-3.5 w-3.5 shrink-0" />
-                        <span>Quality</span>
-                        {activeQualityCount > 0 && (
+                        <ArrowUpDown className="h-3.5 w-3.5 shrink-0" />
+                        <span>Types & Sort</span>
+                        {typesSortCount > 0 && (
                           <span className="flex h-4 min-w-[16px] items-center justify-center rounded-full bg-primary px-1 text-[10px] font-medium text-primary-foreground">
-                            {activeQualityCount}
+                            {typesSortCount}
                           </span>
                         )}
                         <ChevronDown className="h-3 w-3 shrink-0 opacity-50" />
                       </button>
                     </DropdownMenuTrigger>
-                    <DropdownMenuContent align="end" className="min-w-[12rem]">
-                      {activeQualityCount > 0 && (
-                        <DropdownMenuItem
-                          onClick={() => {
-                            setQualityFilters({
-                              customer_satisfaction: "all",
-                              quality_of_service: "all",
-                              resolution_rate: "all",
-                              efficiency: "all",
-                            });
-                            setCurrentPage(1);
-                            updateUrlParams({ page: 1 });
-                          }}
-                          className="text-muted-foreground"
-                        >
-                          Clear quality filters
-                        </DropdownMenuItem>
-                      )}
-                      {QUALITY_METRICS.map((metric) => (
-                        <DropdownMenuSub key={metric.key}>
+                    <DropdownMenuContent
+                      align={isMobile ? "start" : "end"}
+                      className="min-w-[12rem]"
+                    >
+                      <DropdownMenuSub>
+                        <DropdownMenuSubTrigger className="flex items-center gap-2">
+                          <span className="shrink-0">Status</span>
+                          {statusFilter !== "all" && (
+                            <Badge variant="outline" className={ROW_BADGE}>
+                              {STATUS_OPTIONS.find((option) => option.value === statusFilter)?.label}
+                            </Badge>
+                          )}
+                        </DropdownMenuSubTrigger>
+                        <FilterSubContent>
+                          {STATUS_OPTIONS.map((option) => (
+                            <DropdownMenuItem
+                              key={option.value}
+                              onClick={() => handleStatusFilterChange(option.value)}
+                            >
+                              {option.icon ? (
+                                <span className="flex items-center gap-1.5">
+                                  {option.icon}
+                                  {option.label}
+                                </span>
+                              ) : (
+                                option.label
+                              )}
+                              {statusFilter === option.value && <span className="ml-auto pl-2">✓</span>}
+                            </DropdownMenuItem>
+                          ))}
+                        </FilterSubContent>
+                      </DropdownMenuSub>
+                      <DropdownMenuSub>
+                        <DropdownMenuSubTrigger className="flex items-center gap-2">
+                          <span className="shrink-0">Topic</span>
+                          {supportType !== "all" && (
+                            <Badge variant="outline" className={ROW_BADGE}>
+                              {supportType}
+                            </Badge>
+                          )}
+                        </DropdownMenuSubTrigger>
+                        <FilterSubContent className="max-w-[16rem] max-md:max-w-[14rem]">
+                          <div className="max-h-64 overflow-y-auto">
+                            <DropdownMenuItem onClick={() => handleSupportTypeChange("all")}>
+                              <span className="truncate">All Topics</span>
+                              {supportType === "all" && <span className="ml-auto pl-2">✓</span>}
+                            </DropdownMenuItem>
+                            {topicChoices.map((option) => (
+                              <DropdownMenuItem
+                                key={option.name}
+                                onClick={() => handleSupportTypeChange(option.name)}
+                              >
+                                <span className="truncate" title={option.name}>
+                                  {option.name}
+                                </span>
+                                {supportType === option.name && <span className="ml-auto pl-2">✓</span>}
+                              </DropdownMenuItem>
+                            ))}
+                          </div>
+                          {subtopicChoices.length > 0 && (
+                            <>
+                              <DropdownMenuSeparator />
+                              <DropdownMenuSub>
+                                <DropdownMenuSubTrigger className="flex items-center gap-2" disabled={isLiveFeed}>
+                                  <span className="shrink-0">Sub-topic</span>
+                                  {shownSubtopic !== "all" && (
+                                    <Badge variant="outline" className={ROW_BADGE}>
+                                      {shownSubtopic}
+                                    </Badge>
+                                  )}
+                                </DropdownMenuSubTrigger>
+                                <FilterSubContent className="max-w-[16rem] max-md:max-w-[14rem]">
+                                  <div className="max-h-64 overflow-y-auto">
+                                    <DropdownMenuItem onClick={() => handleSubTypeChange("all")}>
+                                      <span className="truncate">All Sub-topics</span>
+                                      {shownSubtopic === "all" && <span className="ml-auto pl-2">✓</span>}
+                                    </DropdownMenuItem>
+                                    {subtopicChoices.map((subtopic) => (
+                                      <DropdownMenuItem
+                                        key={subtopic}
+                                        onClick={() => handleSubTypeChange(subtopic)}
+                                      >
+                                        <span className="truncate" title={subtopic}>
+                                          {subtopic}
+                                        </span>
+                                        {shownSubtopic === subtopic && <span className="ml-auto pl-2">✓</span>}
+                                      </DropdownMenuItem>
+                                    ))}
+                                  </div>
+                                </FilterSubContent>
+                              </DropdownMenuSub>
+                            </>
+                          )}
+                        </FilterSubContent>
+                      </DropdownMenuSub>
+                      <DropdownMenuSub>
+                        <DropdownMenuSubTrigger className="flex items-center gap-2">
+                          <span className="shrink-0">Sort by</span>
+                          {activeSort && (
+                            <Badge variant="outline" className={ROW_BADGE}>
+                              {activeSort.label}, {activeSort.dir}
+                            </Badge>
+                          )}
+                        </DropdownMenuSubTrigger>
+                        <FilterSubContent className="min-w-[10rem]">
+                          {activeSort && (
+                            <DropdownMenuItem
+                              onClick={() => {
+                                setOrderBy("");
+                                setSortDirection("desc");
+                                setCurrentPage(1);
+                                updateUrlParams({ page: 1 });
+                              }}
+                              className="text-muted-foreground"
+                            >
+                              Clear sort
+                            </DropdownMenuItem>
+                          )}
+                          <DropdownMenuSub>
+                            <DropdownMenuSubTrigger className="flex items-center gap-2">
+                              <ThumbsDown className="h-4 w-4 text-red-600 dark:text-red-400" />
+                              Thumbs Down
+                            </DropdownMenuSubTrigger>
+                            <FilterSubContent>
+                              <DropdownMenuItem onClick={() => applySort("thumbs_down_count", "desc")}>
+                                High to low
+                              </DropdownMenuItem>
+                              <DropdownMenuItem onClick={() => applySort("thumbs_down_count", "asc")}>
+                                Low to high
+                              </DropdownMenuItem>
+                            </FilterSubContent>
+                          </DropdownMenuSub>
+                          <DropdownMenuSub>
+                            <DropdownMenuSubTrigger className="flex items-center gap-2">
+                              <ThumbsUp className="h-4 w-4 text-green-600 dark:text-green-400" />
+                              Thumbs Up
+                            </DropdownMenuSubTrigger>
+                            <FilterSubContent>
+                              <DropdownMenuItem onClick={() => applySort("thumbs_up_count", "desc")}>
+                                High to low
+                              </DropdownMenuItem>
+                              <DropdownMenuItem onClick={() => applySort("thumbs_up_count", "asc")}>
+                                Low to high
+                              </DropdownMenuItem>
+                            </FilterSubContent>
+                          </DropdownMenuSub>
+                          <DropdownMenuSub>
+                            <DropdownMenuSubTrigger className="flex items-center gap-2">
+                              <SmileIcon className="h-4 w-4" style={{ color: METRIC_COLORS.satisfaction }} />
+                              Customer Satisfaction
+                            </DropdownMenuSubTrigger>
+                            <FilterSubContent>
+                              <DropdownMenuItem onClick={() => applySort("customer_satisfaction", "desc")}>
+                                High to low
+                              </DropdownMenuItem>
+                              <DropdownMenuItem onClick={() => applySort("customer_satisfaction", "asc")}>
+                                Low to high
+                              </DropdownMenuItem>
+                            </FilterSubContent>
+                          </DropdownMenuSub>
+                          <DropdownMenuSub>
+                            <DropdownMenuSubTrigger className="flex items-center gap-2">
+                              <Award className="h-4 w-4" style={{ color: METRIC_COLORS.serviceQuality }} />
+                              Quality of Service
+                            </DropdownMenuSubTrigger>
+                            <FilterSubContent>
+                              <DropdownMenuItem onClick={() => applySort("quality_of_service", "desc")}>
+                                High to low
+                              </DropdownMenuItem>
+                              <DropdownMenuItem onClick={() => applySort("quality_of_service", "asc")}>
+                                Low to high
+                              </DropdownMenuItem>
+                            </FilterSubContent>
+                          </DropdownMenuSub>
+                          <DropdownMenuSub>
+                            <DropdownMenuSubTrigger className="flex items-center gap-2">
+                              <CheckCircle className="h-4 w-4" style={{ color: METRIC_COLORS.resolutionRate }} />
+                              Resolution Rate
+                            </DropdownMenuSubTrigger>
+                            <FilterSubContent>
+                              <DropdownMenuItem onClick={() => applySort("resolution_rate", "desc")}>
+                                High to low
+                              </DropdownMenuItem>
+                              <DropdownMenuItem onClick={() => applySort("resolution_rate", "asc")}>
+                                Low to high
+                              </DropdownMenuItem>
+                            </FilterSubContent>
+                          </DropdownMenuSub>
+                          <DropdownMenuSub>
+                            <DropdownMenuSubTrigger className="flex items-center gap-2">
+                              <Zap className="h-4 w-4" style={{ color: METRIC_COLORS.efficiency }} />
+                              Efficiency
+                            </DropdownMenuSubTrigger>
+                            <FilterSubContent>
+                              <DropdownMenuItem onClick={() => applySort("efficiency", "desc")}>
+                                High to low
+                              </DropdownMenuItem>
+                              <DropdownMenuItem onClick={() => applySort("efficiency", "asc")}>
+                                Low to high
+                              </DropdownMenuItem>
+                            </FilterSubContent>
+                          </DropdownMenuSub>
+                          {(
+                            [
+                              ["slowest_reply", "Slowest reply", <Timer key="icon" className="h-4 w-4 text-amber-600 dark:text-amber-400" />],
+                              ["total_cost", "Total cost", <CircleDollarSign key="icon" className="h-4 w-4 text-muted-foreground" />],
+                            ] as const
+                          ).map(([field, label, icon]) => (
+                            <DropdownMenuSub key={field}>
+                              <DropdownMenuSubTrigger className="flex items-center gap-2">
+                                {icon}
+                                {label}
+                              </DropdownMenuSubTrigger>
+                              <FilterSubContent>
+                                <DropdownMenuItem onClick={() => applySort(field, "desc")}>
+                                  High to low
+                                </DropdownMenuItem>
+                                <DropdownMenuItem onClick={() => applySort(field, "asc")}>
+                                  Low to high
+                                </DropdownMenuItem>
+                              </FilterSubContent>
+                            </DropdownMenuSub>
+                          ))}
+                        </FilterSubContent>
+                      </DropdownMenuSub>
+                      <DropdownMenuSeparator />
+                      <DropdownMenuItem
+                        disabled={typesSortCount === 0}
+                        onSelect={clearTypesAndSort}
+                        className="text-muted-foreground"
+                      >
+                        Clear all
+                      </DropdownMenuItem>
+                    </DropdownMenuContent>
+                  </DropdownMenu>
+
+                  <DropdownMenu>
+                    <DropdownMenuTrigger asChild>
+                      <button
+                        type="button"
+                        aria-label={`Quality & Details${qualityDetailsCount > 0 ? `, ${qualityDetailsCount} active` : ""}`}
+                        className={`${pillClass(qualityDetailsCount > 0)} max-sm:flex-auto`}
+                      >
+                        <SlidersHorizontal className="h-3.5 w-3.5 shrink-0" />
+                        <span>Quality & Details</span>
+                        {qualityDetailsCount > 0 && (
+                          <span className="flex h-4 min-w-[16px] items-center justify-center rounded-full bg-primary px-1 text-[10px] font-medium text-primary-foreground">
+                            {qualityDetailsCount}
+                          </span>
+                        )}
+                        <ChevronDown className="h-3 w-3 shrink-0 opacity-50" />
+                      </button>
+                    </DropdownMenuTrigger>
+                    <DropdownMenuContent
+                      align={isMobile ? "start" : "end"}
+                      className="min-w-[12rem]"
+                    >
+                      <DropdownMenuSub>
+                        <DropdownMenuSubTrigger className="flex items-center gap-2">
+                          <span className="shrink-0">Quality</span>
+                          {qualityBadge && (
+                            <Badge variant="outline" className={ROW_BADGE}>
+                              {qualityBadge}
+                            </Badge>
+                          )}
+                        </DropdownMenuSubTrigger>
+                        <FilterSubContent className="min-w-[12rem]">
+                          {activeQualityCount > 0 && (
+                            <DropdownMenuItem
+                              onClick={() => {
+                                setQualityFilters(NO_QUALITY_FILTERS);
+                                setCurrentPage(1);
+                                updateUrlParams({ page: 1 });
+                              }}
+                              className="text-muted-foreground"
+                            >
+                              Clear quality filters
+                            </DropdownMenuItem>
+                          )}
+                          {QUALITY_METRICS.map((metric) => (
+                            <DropdownMenuSub key={metric.key}>
+                              <DropdownMenuSubTrigger className="flex items-center gap-2">
+                                {metric.icon}
+                                {metric.label}
+                                {qualityFilters[metric.key] !== "all" && (
+                                  <Badge variant="outline" className="ml-auto text-[10px] px-1 py-0">
+                                    {qualityFilters[metric.key]}
+                                  </Badge>
+                                )}
+                              </DropdownMenuSubTrigger>
+                              <FilterSubContent>
+                                <DropdownMenuItem onClick={() => handleQualityFilter(metric.key, "all")}>
+                                  All {qualityFilters[metric.key] === "all" && "\u2713"}
+                                </DropdownMenuItem>
+                                <DropdownMenuItem onClick={() => handleQualityFilter(metric.key, "low")}>
+                                  Low (0-30%) {qualityFilters[metric.key] === "low" && "\u2713"}
+                                </DropdownMenuItem>
+                                <DropdownMenuItem onClick={() => handleQualityFilter(metric.key, "medium")}>
+                                  Medium (40-60%) {qualityFilters[metric.key] === "medium" && "\u2713"}
+                                </DropdownMenuItem>
+                                <DropdownMenuItem onClick={() => handleQualityFilter(metric.key, "high")}>
+                                  High (70-100%) {qualityFilters[metric.key] === "high" && "\u2713"}
+                                </DropdownMenuItem>
+                              </FilterSubContent>
+                            </DropdownMenuSub>
+                          ))}
+                        </FilterSubContent>
+                      </DropdownMenuSub>
+
+                      <RepliesFilterChip
+                        filters={replyFilters}
+                        onChange={handleReplyFilters}
+                        toolScope={{
+                          agent_id: selectedAgentId !== "all" ? selectedAgentId : undefined,
+                          ...toInclusiveDateParams(dateRange),
+                        }}
+                      />
+
+                      {availableAttrKeys.length > 0 && (
+                        <DropdownMenuSub>
                           <DropdownMenuSubTrigger className="flex items-center gap-2">
-                            {metric.icon}
-                            {metric.label}
-                            {qualityFilters[metric.key] !== "all" && (
-                              <Badge variant="outline" className="ml-auto text-[10px] px-1 py-0">
-                                {qualityFilters[metric.key]}
+                            <span className="shrink-0">Attributes</span>
+                            {attrBadge && (
+                              <Badge variant="outline" className={ROW_BADGE}>
+                                {attrBadge}
                               </Badge>
                             )}
                           </DropdownMenuSubTrigger>
-                          <DropdownMenuSubContent>
-                            <DropdownMenuItem onClick={() => handleQualityFilter(metric.key, "all")}>
-                              All {qualityFilters[metric.key] === "all" && "\u2713"}
-                            </DropdownMenuItem>
-                            <DropdownMenuItem onClick={() => handleQualityFilter(metric.key, "low")}>
-                              Low (0-30%) {qualityFilters[metric.key] === "low" && "\u2713"}
-                            </DropdownMenuItem>
-                            <DropdownMenuItem onClick={() => handleQualityFilter(metric.key, "medium")}>
-                              Medium (40-60%) {qualityFilters[metric.key] === "medium" && "\u2713"}
-                            </DropdownMenuItem>
-                            <DropdownMenuItem onClick={() => handleQualityFilter(metric.key, "high")}>
-                              High (70-100%) {qualityFilters[metric.key] === "high" && "\u2713"}
-                            </DropdownMenuItem>
-                          </DropdownMenuSubContent>
-                        </DropdownMenuSub>
-                      ))}
-                    </DropdownMenuContent>
-                  </DropdownMenu>
-
-                  <RepliesFilterChip
-                    filters={replyFilters}
-                    onChange={handleReplyFilters}
-                    toolScope={{
-                      agent_id: selectedAgentId !== "all" ? selectedAgentId : undefined,
-                      ...toInclusiveDateParams(dateRange),
-                    }}
-                  />
-
-                  {/* Custom attributes filter */}
-                  {availableAttrKeys.length > 0 && (
-                    <DropdownMenu>
-                      <DropdownMenuTrigger asChild>
-                        <button
-                          type="button"
-                          className={`flex h-8 shrink-0 items-center gap-1.5 rounded-full border px-2.5 text-xs ring-offset-background focus:outline-none focus:ring-2 focus:ring-ring focus:ring-offset-1 transition-colors ${
-                            activeCustomAttrCount > 0
-                              ? "border-primary/30 bg-primary/5 text-foreground"
-                              : "border-input bg-card text-muted-foreground hover:bg-muted"
-                          }`}
-                        >
-                          <Tag className="h-3.5 w-3.5 shrink-0" />
-                          <span>Attributes</span>
-                          {activeCustomAttrCount > 0 && (
-                            <span className="flex h-4 min-w-[16px] items-center justify-center rounded-full bg-primary px-1 text-[10px] font-medium text-primary-foreground">
-                              {activeCustomAttrCount}
-                            </span>
-                          )}
-                          <ChevronDown className="h-3 w-3 shrink-0 opacity-50" />
-                        </button>
-                      </DropdownMenuTrigger>
-                      <DropdownMenuContent align="end" className="min-w-[12rem]">
-                        {activeCustomAttrCount > 0 && (
-                          <DropdownMenuItem
-                            onClick={() => {
-                              setCustomAttrFilters({});
-                              setCurrentPage(1);
-                              updateUrlParams({ page: 1 });
-                            }}
-                            className="text-muted-foreground"
-                          >
-                            Clear attribute filters
-                          </DropdownMenuItem>
-                        )}
-                        {availableAttrKeys.map((attrKey) => (
-                          <DropdownMenuSub key={attrKey}>
-                            <DropdownMenuSubTrigger className="flex items-center gap-2">
-                              <Tag className="h-3.5 w-3.5 text-muted-foreground" />
-                              {attrKey}
-                              {customAttrFilters[attrKey] && (
-                                <Badge variant="outline" className="ml-auto text-[10px] px-1 py-0">
-                                  {customAttrFilters[attrKey]}
-                                </Badge>
-                              )}
-                            </DropdownMenuSubTrigger>
-                            <DropdownMenuSubContent>
-                              <DropdownMenuItem onClick={() => handleCustomAttrFilter(attrKey, "")}>
-                                All {!customAttrFilters[attrKey] && "\u2713"}
+                          <FilterSubContent className="min-w-[12rem]">
+                            {activeCustomAttrCount > 0 && (
+                              <DropdownMenuItem
+                                onClick={() => {
+                                  setCustomAttrFilters({});
+                                  setCurrentPage(1);
+                                  updateUrlParams({ page: 1 });
+                                }}
+                                className="text-muted-foreground"
+                              >
+                                Clear attribute filters
                               </DropdownMenuItem>
-                              {/* Values are entered as text - user types the value they want to filter by */}
-                              <div className="px-2 py-1.5">
-                                <input
-                                  type="text"
-                                  placeholder={`Filter by ${attrKey}...`}
-                                  defaultValue={customAttrFilters[attrKey] || ""}
-                                  className="w-full rounded border border-input px-2 py-1 text-xs focus:outline-none focus:ring-1 focus:ring-ring"
-                                  onKeyDown={(e) => {
-                                    if (e.key === "Enter") {
-                                      handleCustomAttrFilter(attrKey, (e.target as HTMLInputElement).value);
-                                    }
-                                  }}
-                                />
-                              </div>
-                            </DropdownMenuSubContent>
-                          </DropdownMenuSub>
-                        ))}
-                      </DropdownMenuContent>
-                    </DropdownMenu>
-                  )}
-                </div>
-
-                <div
-                  ref={reflow.actions}
-                  className={`flex shrink-0 items-center gap-1.5 whitespace-nowrap ${BAR_CLASSES.actions}`}
-                >
-                  {/* Sort dropdown */}
-                  <DropdownMenu>
-                    <Tooltip>
-                      <TooltipTrigger asChild>
-                        <DropdownMenuTrigger asChild>
-                          <button
-                            type="button"
-                            aria-label={sortName}
-                            className={`flex h-8 shrink-0 items-center gap-1.5 rounded-full border px-2.5 text-xs ring-offset-background focus:outline-none focus:ring-2 focus:ring-ring focus:ring-offset-1 transition-colors ${
-                              activeSort
-                                ? "border-primary/30 bg-primary/5 text-foreground"
-                                : "border-input bg-card text-muted-foreground hover:bg-muted"
-                            }`}
-                          >
-                            <span className="flex min-w-0 items-center gap-1.5">
-                              {activeSort ? (
-                                <>
-                                  {activeSort.icon}
-                                  <span className="truncate max-w-[140px]">{activeSort.label}</span>
-                                  <DirIcon className="h-3.5 w-3.5 shrink-0" aria-hidden />
-                                </>
-                              ) : (
-                                <span>Sort by</span>
-                              )}
-                            </span>
-                            <ChevronDown className="h-3 w-3 shrink-0 opacity-50" />
-                          </button>
-                        </DropdownMenuTrigger>
-                      </TooltipTrigger>
-                      {sortName && (
-                        <TooltipContent>
-                          <p>{sortName}</p>
-                        </TooltipContent>
-                      )}
-                    </Tooltip>
-                    <DropdownMenuContent align="end" className="min-w-[10rem]">
-                      {activeSort && (
-                        <DropdownMenuItem
-                          onClick={() => {
-                            setOrderBy("");
-                            setSortDirection("desc");
-                            setCurrentPage(1);
-                            updateUrlParams({ page: 1 });
-                          }}
-                          className="text-muted-foreground"
-                        >
-                          Clear sort
-                        </DropdownMenuItem>
-                      )}
-                      <DropdownMenuSub>
-                        <DropdownMenuSubTrigger className="flex items-center gap-2">
-                          <ThumbsDown className="h-4 w-4 text-red-600 dark:text-red-400" />
-                          Thumbs Down
-                        </DropdownMenuSubTrigger>
-                        <DropdownMenuSubContent>
-                          <DropdownMenuItem onClick={() => applySort("thumbs_down_count", "desc")}>
-                            High to low
-                          </DropdownMenuItem>
-                          <DropdownMenuItem onClick={() => applySort("thumbs_down_count", "asc")}>
-                            Low to high
-                          </DropdownMenuItem>
-                        </DropdownMenuSubContent>
-                      </DropdownMenuSub>
-                      <DropdownMenuSub>
-                        <DropdownMenuSubTrigger className="flex items-center gap-2">
-                          <ThumbsUp className="h-4 w-4 text-green-600 dark:text-green-400" />
-                          Thumbs Up
-                        </DropdownMenuSubTrigger>
-                        <DropdownMenuSubContent>
-                          <DropdownMenuItem onClick={() => applySort("thumbs_up_count", "desc")}>
-                            High to low
-                          </DropdownMenuItem>
-                          <DropdownMenuItem onClick={() => applySort("thumbs_up_count", "asc")}>
-                            Low to high
-                          </DropdownMenuItem>
-                        </DropdownMenuSubContent>
-                      </DropdownMenuSub>
-                      <DropdownMenuSub>
-                        <DropdownMenuSubTrigger className="flex items-center gap-2">
-                          <SmileIcon className="h-4 w-4" style={{ color: METRIC_COLORS.satisfaction }} />
-                          Customer Satisfaction
-                        </DropdownMenuSubTrigger>
-                        <DropdownMenuSubContent>
-                          <DropdownMenuItem onClick={() => applySort("customer_satisfaction", "desc")}>
-                            High to low
-                          </DropdownMenuItem>
-                          <DropdownMenuItem onClick={() => applySort("customer_satisfaction", "asc")}>
-                            Low to high
-                          </DropdownMenuItem>
-                        </DropdownMenuSubContent>
-                      </DropdownMenuSub>
-                      <DropdownMenuSub>
-                        <DropdownMenuSubTrigger className="flex items-center gap-2">
-                          <Award className="h-4 w-4" style={{ color: METRIC_COLORS.serviceQuality }} />
-                          Quality of Service
-                        </DropdownMenuSubTrigger>
-                        <DropdownMenuSubContent>
-                          <DropdownMenuItem onClick={() => applySort("quality_of_service", "desc")}>
-                            High to low
-                          </DropdownMenuItem>
-                          <DropdownMenuItem onClick={() => applySort("quality_of_service", "asc")}>
-                            Low to high
-                          </DropdownMenuItem>
-                        </DropdownMenuSubContent>
-                      </DropdownMenuSub>
-                      <DropdownMenuSub>
-                        <DropdownMenuSubTrigger className="flex items-center gap-2">
-                          <CheckCircle className="h-4 w-4" style={{ color: METRIC_COLORS.resolutionRate }} />
-                          Resolution Rate
-                        </DropdownMenuSubTrigger>
-                        <DropdownMenuSubContent>
-                          <DropdownMenuItem onClick={() => applySort("resolution_rate", "desc")}>
-                            High to low
-                          </DropdownMenuItem>
-                          <DropdownMenuItem onClick={() => applySort("resolution_rate", "asc")}>
-                            Low to high
-                          </DropdownMenuItem>
-                        </DropdownMenuSubContent>
-                      </DropdownMenuSub>
-                      <DropdownMenuSub>
-                        <DropdownMenuSubTrigger className="flex items-center gap-2">
-                          <Zap className="h-4 w-4" style={{ color: METRIC_COLORS.efficiency }} />
-                          Efficiency
-                        </DropdownMenuSubTrigger>
-                        <DropdownMenuSubContent>
-                          <DropdownMenuItem onClick={() => applySort("efficiency", "desc")}>
-                            High to low
-                          </DropdownMenuItem>
-                          <DropdownMenuItem onClick={() => applySort("efficiency", "asc")}>
-                            Low to high
-                          </DropdownMenuItem>
-                        </DropdownMenuSubContent>
-                      </DropdownMenuSub>
-                      {(
-                        [
-                          ["slowest_reply", "Slowest reply", <Timer key="icon" className="h-4 w-4 text-amber-600 dark:text-amber-400" />],
-                          ["total_cost", "Total cost", <CircleDollarSign key="icon" className="h-4 w-4 text-muted-foreground" />],
-                        ] as const
-                      ).map(([field, label, icon]) => (
-                        <DropdownMenuSub key={field}>
-                          <DropdownMenuSubTrigger className="flex items-center gap-2">
-                            {icon}
-                            {label}
-                          </DropdownMenuSubTrigger>
-                          <DropdownMenuSubContent>
-                            <DropdownMenuItem onClick={() => applySort(field, "desc")}>
-                              High to low
-                            </DropdownMenuItem>
-                            <DropdownMenuItem onClick={() => applySort(field, "asc")}>
-                              Low to high
-                            </DropdownMenuItem>
-                          </DropdownMenuSubContent>
+                            )}
+                            {availableAttrKeys.map((attrKey) => (
+                              <DropdownMenuSub key={attrKey}>
+                                <DropdownMenuSubTrigger className="flex items-center gap-2">
+                                  <Tag className="h-3.5 w-3.5 text-muted-foreground" />
+                                  {attrKey}
+                                  {customAttrFilters[attrKey] && (
+                                    <Badge variant="outline" className="ml-auto text-[10px] px-1 py-0">
+                                      {customAttrFilters[attrKey]}
+                                    </Badge>
+                                  )}
+                                </DropdownMenuSubTrigger>
+                                <FilterSubContent>
+                                  <DropdownMenuItem onClick={() => handleCustomAttrFilter(attrKey, "")}>
+                                    All {!customAttrFilters[attrKey] && "\u2713"}
+                                  </DropdownMenuItem>
+                                  {/* Values are entered as text - user types the value they want to filter by */}
+                                  <div className="px-2 py-1.5">
+                                    <input
+                                      type="text"
+                                      placeholder={`Filter by ${attrKey}...`}
+                                      defaultValue={customAttrFilters[attrKey] || ""}
+                                      className="w-full rounded border border-input px-2 py-1 text-xs focus:outline-none focus:ring-1 focus:ring-ring"
+                                      onKeyDown={(e) => {
+                                        if (e.key === "Enter") {
+                                          handleCustomAttrFilter(attrKey, (e.target as HTMLInputElement).value);
+                                        }
+                                      }}
+                                    />
+                                  </div>
+                                </FilterSubContent>
+                              </DropdownMenuSub>
+                            ))}
+                          </FilterSubContent>
                         </DropdownMenuSub>
-                      ))}
+                      )}
+                      <DropdownMenuSeparator />
+                      <DropdownMenuItem
+                        disabled={qualityDetailsCount === 0}
+                        onSelect={clearQualityAndDetails}
+                        className="text-muted-foreground"
+                      >
+                        Clear all
+                      </DropdownMenuItem>
                     </DropdownMenuContent>
                   </DropdownMenu>
-                  <div className="flex items-center gap-1.5">
-                    <Switch
-                      id="hide-empty"
-                      checked={hideEmpty}
-                      onCheckedChange={(checked) => {
-                        setHideEmpty(checked);
-                        setCurrentPage(1);
-                        updateUrlParams({ page: 1 });
-                      }}
-                      className="scale-75"
-                    />
-                    <Label htmlFor="hide-empty" className="text-xs text-muted-foreground cursor-pointer whitespace-nowrap">
-                      Hide empty
-                    </Label>
-                  </div>
+
+                  <button
+                    type="button"
+                    aria-pressed={hideEmpty}
+                    onClick={() => {
+                      setHideEmpty(!hideEmpty);
+                      setCurrentPage(1);
+                      updateUrlParams({ page: 1 });
+                    }}
+                    className={pillClass(hideEmpty)}
+                  >
+                    <EyeOff className="h-3.5 w-3.5 shrink-0" />
+                    <span>Hide empty</span>
+                  </button>
                   <Tooltip>
                     <TooltipTrigger asChild>
                       <Button
