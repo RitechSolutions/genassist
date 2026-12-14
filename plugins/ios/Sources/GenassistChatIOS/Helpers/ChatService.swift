@@ -351,12 +351,19 @@ public class ChatService {
     /// Keychain items outlive the app: they are still there after it is deleted and
     /// installed again, while UserDefaults are not. So on an install's first run, any item
     /// already in the Keychain belongs to an earlier install and is removed.
-    private func prepareSecureStore() {
+    ///
+    /// Returns true once that is done. It is marked done only when both items are gone: a
+    /// launch in the background before the device's first unlock cannot touch the Keychain,
+    /// and the clean-up is then tried again on the next read or write.
+    @discardableResult
+    private func prepareSecureStore() -> Bool {
         let defaults = UserDefaults.standard
-        guard !defaults.bool(forKey: secureStoreReadyKey) else { return }
-        secureStore.remove(forKey: storageKey)
-        secureStore.remove(forKey: agentConfigKey)
+        if defaults.bool(forKey: secureStoreReadyKey) { return true }
+        let conversationRemoved = secureStore.remove(forKey: storageKey)
+        let agentConfigRemoved = secureStore.remove(forKey: agentConfigKey)
+        guard conversationRemoved && agentConfigRemoved else { return false }
         defaults.set(true, forKey: secureStoreReadyKey)
+        return true
     }
 
     /// Reads a sensitive value from the Keychain. If an older SDK version left it in
@@ -365,32 +372,39 @@ public class ChatService {
     /// and the move is tried again on the next start.
     private func loadSecureValue(forKey key: String) -> Data? {
         let defaults = UserDefaults.standard
+        let storeReady = prepareSecureStore()
         if let legacy = defaults.object(forKey: key) {
-            guard let data = (legacy as? Data) ?? (legacy as? String).map({ Data($0.utf8) }) else {
-                defaults.removeObject(forKey: key)
-                return loadSecureValue(forKey: key)
+            if let data = (legacy as? Data) ?? (legacy as? String).map({ Data($0.utf8) }) {
+                if storeReady, secureStore.set(data, forKey: key) {
+                    defaults.removeObject(forKey: key)
+                    secureValuesWritten[key] = data
+                }
+                return data
             }
-            if secureStore.set(data, forKey: key) {
-                defaults.removeObject(forKey: key)
-                secureValuesWritten[key] = data
-            }
-            return data
+            // Not a value this SDK wrote: drop it and read the Keychain instead. UserDefaults
+            // is not read again, since a value from the registration domain cannot be removed.
+            defaults.removeObject(forKey: key)
         }
+        // Until the clean-up is done, an item in the Keychain may belong to an earlier install.
+        guard storeReady else { return nil }
         let data = secureStore.data(forKey: key)
         secureValuesWritten[key] = data
         return data
     }
 
     /// Writes a sensitive value to the Keychain, unless that exact value is already there.
+    /// A refused write is tried again on the next save, since the value is then not marked written.
     private func saveSecureValue(_ data: Data, forKey key: String) {
         guard secureValuesWritten[key] != data else { return }
-        if secureStore.set(data, forKey: key) {
-            secureValuesWritten[key] = data
-        }
+        // The clean-up runs first, so it can never remove the value written here.
+        guard prepareSecureStore(), secureStore.set(data, forKey: key) else { return }
+        secureValuesWritten[key] = data
+        // A copy an older SDK version left (when moving it failed) would be read first on the
+        // next launch and win over this newer value, and it would stay readable in UserDefaults.
+        UserDefaults.standard.removeObject(forKey: key)
     }
 
     private func loadSavedConversation() {
-        prepareSecureStore()
         if let savedConversationIdData = loadSecureValue(forKey: storageKey),
            let savedConversationId = String(data: savedConversationIdData, encoding: .utf8) {
             self.conversationId = savedConversationId
