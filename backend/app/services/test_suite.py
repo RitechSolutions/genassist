@@ -75,6 +75,7 @@ from app.services.evaluation_nli import (
     NLI_MAX_ANSWER_CLAIMS,
     evaluation_nli_model,
 )
+from app.modules.workflow.agents.attachment_trust import resolve_attachments_by_file_id
 from app.modules.workflow.agents.memory import ConversationMemory
 from app.modules.workflow.engine.workflow_engine import (
     MemoryPersistenceError,
@@ -3014,7 +3015,9 @@ class TestSuiteService:
             try:
                 state = await asyncio.wait_for(
                     engine.execute_from_node(
-                        input_data=merged_input,
+                        # The case's attachments name File Manager files by id; resolve them
+                        # as a chat turn would, or the nodes (File Reader included) skip them.
+                        input_data=await resolve_attachments_by_file_id(merged_input),
                         thread_id=run_thread_id,
                         persist=bool(thread_id),
                         await_persist=bool(thread_id),
