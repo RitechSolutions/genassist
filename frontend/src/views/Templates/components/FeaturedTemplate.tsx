@@ -1,4 +1,5 @@
-import { ArrowRight, Loader2 } from "lucide-react";
+import { Link } from "react-router-dom";
+import { ArrowRight } from "lucide-react";
 import { Button } from "@/components/button";
 import { TemplateListItem } from "@/interfaces/template.interface";
 import { capabilities, categoryColor, iconFor } from "../templateMeta";
@@ -6,18 +7,19 @@ import { capabilities, categoryColor, iconFor } from "../templateMeta";
 interface FeaturedTemplateProps {
   template: TemplateListItem;
   installs?: number;
+  // The template's page.
+  href: string;
   // Leave out when the user can't install templates; the Use button is hidden then.
   onUse?: (template: TemplateListItem) => void;
-  installing?: boolean;
 }
 
 export function FeaturedTemplate({
   template,
   installs,
+  href,
   onUse,
-  installing,
 }: FeaturedTemplateProps) {
-  const Icon = iconFor(template.icon);
+  const Icon = iconFor(template.icon, template.category);
   const color = categoryColor(template.category);
   const caps = capabilities(template.node_types).slice(0, 4);
 
@@ -42,7 +44,9 @@ export function FeaturedTemplate({
           <Icon className="h-6 w-6 flex-none" style={{ color: "var(--cat)" }} />
           <div>
             <h2 className="text-[22px] font-extrabold leading-tight tracking-tight text-foreground">
-              {template.title}
+              <Link to={href} className="rounded-sm hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring">
+                {template.title}
+              </Link>
             </h2>
             {template.category ? (
               <div
@@ -63,16 +67,9 @@ export function FeaturedTemplate({
               className="gap-2 rounded-lg text-white hover:opacity-90"
               style={{ background: "var(--cat)" }}
               onClick={() => onUse(template)}
-              disabled={installing}
             >
-              {installing ? (
-                <Loader2 className="h-4 w-4 animate-spin" />
-              ) : (
-                <>
-                  Use
-                  <ArrowRight className="h-4 w-4" />
-                </>
-              )}
+              Use
+              <ArrowRight className="h-4 w-4" />
             </Button>
           ) : null}
           {typeof installs === "number" ? (
