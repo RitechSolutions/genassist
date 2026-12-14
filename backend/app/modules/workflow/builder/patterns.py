@@ -376,6 +376,10 @@ def describe(name: Optional[str] = None) -> str:
             "an existing chatbot (n1 = Start, n2 = the output, n3 = the agent)"
         )
         parts.append(f"Built on {base} with one call:\napply_plan(operations={plan_json(pattern['plan'])})")
+        parts.append(
+            "If the workflow is empty, add the Start and the output in the same plan and use their "
+            "temporary ids where this plan says n1 and n2."
+        )
         parts.append("Replace every <placeholder> with real content before sending; keep the $ids.")
     if pattern.get("notes"):
         parts.append(pattern["notes"])

@@ -2081,3 +2081,113 @@ async def test_the_tools_route_lists_every_builder_tool_by_name_and_description(
 
     assert [t["name"] for t in listed] == [d["name"] for d in TOOL_DEFINITIONS]
     assert all(set(t) == {"name", "description"} and t["description"] for t in listed)
+
+
+# ── Lessons from the first GenAgent evaluation run (2026-12-04, 57 turns) ────────
+# Evaluation runs drive the builder like the pre-login onboarding chat: an empty draft
+# that is not signed in. These guard the fixes for what that run showed.
+
+
+def _pattern_on_empty_workflow(plan):
+    """A pattern's plan the way the empty outline tells the agent to send it."""
+    text = json.dumps(plan).replace('"n1"', '"$start"').replace('"n2"', '"$output"')
+    return [
+        {"op": "add_node", "id": "$start", "node_type": "chatInputNode", "name": "Start"},
+        {"op": "add_node", "id": "$output", "node_type": "chatOutputNode", "name": "Reply"},
+        *json.loads(text),
+    ]
+
+
+def test_an_empty_workflow_builds_each_empty_agent_pattern_in_one_plan():
+    """The Start node was looked up in 41 of 51 turns: patterns assume n1 and n2 already exist"""
+    from app.modules.workflow.builder.draft import EMPTY_OUTLINE
+    from app.modules.workflow.builder.patterns import PATTERNS, describe
+    from app.modules.workflow.builder.tools import apply_plan
+
+    assert WorkflowDraft().render_outline() == EMPTY_OUTLINE
+    assert "$start" in EMPTY_OUTLINE and "Neither needs a lookup" in EMPTY_OUTLINE
+
+    for name, pattern in PATTERNS.items():
+        if not pattern.get("plan") or pattern["base"] != "empty":
+            continue
+        draft = WorkflowDraft()
+        text = apply_plan(draft, _pattern_on_empty_workflow(pattern["plan"]))
+        assert "FAILED" not in text, f"{name}: {text}"
+        errors = [draft.describe_issue(i) for i in draft.issues() if i.severity == "error"]
+        assert not errors, f"{name}: {errors}"
+        assert "If the workflow is empty, add the Start and the output in the same plan" in describe(name)
+
+
+def test_the_outline_before_sign_in_says_resources_and_tests_are_unavailable(monkeypatch):
+    """list_resources was called in 27 of 51 turns before sign-in, and always refused"""
+    from app.modules.workflow.builder import tools
+
+    drafts = {"onboarding": chatbot(), "canvas": signed_in(chatbot())}
+
+    async def fake_load(thread_id):
+        return drafts.get(thread_id)
+
+    async def no_resources():
+        return ""
+
+    monkeypatch.setattr(tools, "load_draft", fake_load)
+    monkeypatch.setattr(tools.resources, "summary", no_resources)
+
+    async def scenario():
+        assert tools.PRE_SIGN_IN_NOTE in await tools.workflow_outline("onboarding")
+        assert tools.PRE_SIGN_IN_NOTE in await tools.workflow_outline("no draft yet")
+        assert tools.PRE_SIGN_IN_NOTE not in await tools.workflow_outline("canvas")
+
+    asyncio.run(scenario())
+    assert "cannot be looked up" in tools.PRE_SIGN_IN_NOTE and "test once" in tools.PRE_SIGN_IN_NOTE
+
+
+def test_a_question_can_still_say_what_cannot_be_built():
+    """A Telegram bot request ended in a question that never mentioned Telegram"""
+    from app.modules.workflow.builder.draft import QUESTION_RECORDED
+
+    result = chatbot().ask("How should the bot hand a customer over?", ["Open a ticket", "Post to Slack"], "Open a ticket")
+
+    assert result == QUESTION_RECORDED
+    assert "If part of the request cannot be built, say so in one sentence first" in result
+    assert "nothing else" not in result
+
+
+def test_human_in_the_loop_is_described_as_a_form_for_the_person_chatting():
+    """A refund 'approved by our team' would have shown the approval form to the customer"""
+    from app.modules.workflow.builder.tools import _lookup_node
+
+    details = _lookup_node("humanInTheLoopNode")
+    assert "to the person chatting with the workflow" in details
+    assert "cannot collect anyone else's approval" in details
+
+
+def test_prompt_carries_the_evaluation_lessons():
+    from app.db.seed.knowledge.generate_workflow_builder_workflow import build_system_prompt
+
+    prompt = build_system_prompt()
+    # Asked for an orders API's endpoint and credentials instead of building.
+    assert "Endpoints, credentials, accounts, channel ids and business facts never change the structure" in prompt
+    assert "build with the most likely choice and say what you assumed" in prompt
+    assert "asked before you look anything up" in prompt
+    # Whose approval a human in the loop step collects.
+    assert "never put that approval in front of the customer" in prompt
+    # The Start node needs no lookup.
+    assert "chatInputNode (the Start; exactly one, no settings needed)" in prompt
+    # A channel with no integration is said, whether the turn builds or asks.
+    assert "If part of the request has no step at all" in prompt
+
+
+def test_ask_user_is_not_for_details_that_can_be_assumed():
+    """Second evaluation run: 'let the team know' still got a question about the channel"""
+    from app.modules.workflow.builder.tools import TOOL_DEFINITIONS
+
+    description = next(t for t in TOOL_DEFINITIONS if t["name"] == "ask_user")["description"]
+    assert "Not for a detail you can assume" in description
+    assert "which channel or integration to notify" in description
+
+
+def test_prompt_asks_for_only_the_patterns_that_will_be_copied():
+    from app.db.seed.knowledge.generate_workflow_builder_workflow import build_system_prompt
+
+    assert "Fetch only a pattern you will copy; most builds need one" in build_system_prompt()
