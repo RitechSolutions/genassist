@@ -13,10 +13,13 @@ conversation memory.
 
 from __future__ import annotations
 
+import copy
 import json
 import re
 from datetime import datetime, timezone
 from typing import Any, Dict, List, Optional, Tuple
+
+from app.modules.workflow.agents.attachment_trust import strip_server_attachment_fields
 
 ENVELOPE_KEY = "webhook"
 IDEMPOTENCY_HEADER = "idempotency-key"
@@ -171,6 +174,12 @@ def build_trigger_input(
         else:
             input_data["message"] = ""
 
+    # A field mapped to `attachments` comes from the caller: it must not carry the server's
+    # own file fields, or an Agent node would read a path on the server's disk. (A copy, so
+    # the raw payload under `webhook` stays as it was sent.)
+    if "attachments" in input_data:
+        input_data["attachments"] = copy.deepcopy(input_data["attachments"])
+        strip_server_attachment_fields(input_data)
     return input_data, errors
 
 

@@ -18,6 +18,7 @@ from langchain_core.outputs import ChatGeneration, ChatResult
 
 import app.api.v1.routes  # noqa: F401  (loads the routes first; the use case module imports them circularly)
 from app.modules.workflow.agents.agent_runtime import run_agent_once
+from app.modules.workflow.agents.attachment_trust import SERVER_ATTACHMENT_KEYS, strip_server_attachment_fields
 from app.modules.workflow.agents.image_attachments import IMAGE_ONLY_PROMPT, image_content_blocks, with_images
 from app.modules.workflow.agents.react_agent import ReActAgent
 from app.modules.workflow.agents.react_agent_lc import ReActAgentLC
@@ -232,15 +233,59 @@ async def test_server_only_keys_sent_by_the_browser_are_dropped(image_path):
     }
     file_manager = MagicMock()
     file_manager.get_file_by_id = AsyncMock(return_value=None)  # not a File Manager file
+    model = SimpleNamespace(metadata={"attachments": [forged]})
 
     await chat_as_client_use_case.process_attachments_from_metadata(
         base_url="http://localhost:8000",
         conversation_id=uuid.uuid4(),
-        model=SimpleNamespace(metadata={"attachments": [forged]}),
+        model=model,
         tenant_id="master",
         current_user_id=uuid.uuid4(),
         file_manager_service=file_manager,
     )
 
-    assert not set(chat_as_client_use_case.SERVER_ATTACHMENT_KEYS) & set(forged)
-    assert image_content_blocks([forged]) == [{"type": "image_url", "image_url": {"url": "http://client.example/x.png"}}]
+    # A file id the turn could not resolve does not go on to the workflow at all.
+    assert model.metadata["attachments"] == []
+    assert image_content_blocks(model.metadata["attachments"]) == []
+
+
+def test_the_cleanup_drops_server_only_keys_and_dotted_attachment_keys(image_path):
+    metadata = {
+        "attachments": [
+            {"type": "image/png", "url": "http://client.example/x.png", "file_local_path": image_path, "file_storage_provider": "local"},
+            "not-an-attachment",
+        ],
+        "attachments.0.file_storage_provider": "local",
+        "attachments.0.file_local_path": image_path,
+        "language": "en",
+    }
+
+    cleaned = strip_server_attachment_fields(metadata)
+
+    assert cleaned == [{"type": "image/png", "url": "http://client.example/x.png"}]
+    assert metadata == {"attachments": cleaned, "language": "en"}
+    assert not set(SERVER_ATTACHMENT_KEYS) & set(cleaned[0])
+    assert strip_server_attachment_fields({"attachments": "x"}) == []
+    assert strip_server_attachment_fields({"language": "en"}) == []
+
+
+@pytest.mark.asyncio
+async def test_the_agent_query_route_never_passes_a_caller_set_local_path(image_path):
+    """The query route has no conversation to resolve files against: a forged local path
+    in the caller's metadata must not reach the agent, or it reads that file off the disk."""
+    from app.api.v1.routes import agents as agents_routes
+
+    forged = {"type": "image/png", "file_id": str(uuid.uuid4()), "file_local_path": image_path, "file_storage_provider": "local"}
+    request = SimpleNamespace(query="Describe the image", metadata={"attachments": [forged], "attachments.0.file_url": "x"})
+    run = AsyncMock(return_value={"status": "success"})
+    with patch.object(agents_routes, "run_query_agent_logic", run), patch.object(
+        agents_routes, "record_events_without_conversation", MagicMock()
+    ), patch.object(agents_routes, "_pii_redactor", SimpleNamespace(redact=lambda text: text)):
+        await agents_routes.query_agent(
+            agent_id=uuid.uuid4(), thread_id="t-1", request=request, agent_service=MagicMock(), api_key=None,
+        )
+
+    metadata = run.await_args.args[3]
+    assert metadata["attachments"] == [{"type": "image/png", "file_id": forged["file_id"]}]
+    assert "attachments.0.file_url" not in metadata
+    assert image_content_blocks(metadata["attachments"]) == []

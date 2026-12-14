@@ -31,7 +31,7 @@ describe("classifySendFailure", () => {
 });
 
 import type { ChatMessage } from "../types";
-import { canRetrySend, markSendFailed, withoutFailedSend } from "./sendFailure";
+import { canRetrySend, draftWithUnsentText, markSendFailed, withoutFailedSend } from "./sendFailure";
 
 const msg = (over: Partial<ChatMessage>): ChatMessage => ({
   create_time: 1,
@@ -100,5 +100,20 @@ describe("uploadFailureToast", () => {
         t,
       ),
     ).toBe("Couldn't upload photo.jpg, scan.pdf. Please try again.");
+  });
+});
+
+describe("draftWithUnsentText", () => {
+  it("puts the unsent text in an empty composer", () => {
+    expect(draftWithUnsentText("", "When does the ferry leave?")).toBe("When does the ferry leave?");
+  });
+
+  it("keeps what the visitor typed since and adds the unsent text after it", () => {
+    expect(draftWithUnsentText("also", "When does the ferry leave?")).toBe("also\nWhen does the ferry leave?");
+  });
+
+  it("leaves the composer alone for a message of only files", () => {
+    expect(draftWithUnsentText("", "")).toBe("");
+    expect(draftWithUnsentText("typed", "  ")).toBe("typed");
   });
 });

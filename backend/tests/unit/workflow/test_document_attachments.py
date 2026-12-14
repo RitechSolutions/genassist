@@ -66,16 +66,41 @@ async def test_a_file_from_another_conversation_is_not_resolved(monkeypatch):
     recorded = AsyncMock()
     monkeypatch.setattr(chat_as_client_use_case, "process_file_upload_from_chat", recorded)
     attachment = {"name": "secret.pdf", "type": "application/pdf", "file_id": str(foreign.id)}
+    model = SimpleNamespace(metadata={"attachments": [attachment]})
 
     await chat_as_client_use_case.process_attachments_from_metadata(
         base_url="http://localhost:8000", conversation_id=CONVERSATION,
-        model=SimpleNamespace(metadata={"attachments": [attachment]}),
+        model=model,
         tenant_id="master", current_user_id=uuid.uuid4(), file_manager_service=service,
     )
 
     assert not docs.is_resolved(attachment)
     service.get_file_url.assert_not_awaited()
     recorded.assert_not_awaited()
+    # Dropped from the turn, so no node (the File Reader included) can follow its file id.
+    assert model.metadata["attachments"] == []
+
+
+@pytest.mark.asyncio
+async def test_this_conversations_upload_is_resolved_and_kept(monkeypatch):
+    own = SimpleNamespace(
+        id=uuid.uuid4(), name="notes.txt", mime_type="text/plain", storage_provider="local",
+        storage_path="/data", path=f"agents_config/upload-chat-files/{CONVERSATION}/notes.txt",
+    )
+    service = MagicMock()
+    service.get_file_by_id = AsyncMock(return_value=own)
+    service.get_file_url = AsyncMock(return_value="http://localhost:8000/api/file-manager/files/x/source")
+    monkeypatch.setattr(chat_as_client_use_case, "process_file_upload_from_chat", AsyncMock())
+    model = SimpleNamespace(metadata={"attachments": [{"name": "notes.txt", "type": "text/plain", "file_id": str(own.id)}]})
+
+    await chat_as_client_use_case.process_attachments_from_metadata(
+        base_url="http://localhost:8000", conversation_id=CONVERSATION, model=model,
+        tenant_id="master", current_user_id=uuid.uuid4(), file_manager_service=service,
+    )
+
+    [kept] = model.metadata["attachments"]
+    assert docs.is_resolved(kept)
+    assert kept["file_local_path"] == f"/data/{own.path}"
 
 
 # ---------------------------------------------------------------- building the text
@@ -182,17 +207,104 @@ async def test_the_documents_are_read_once_per_run(file_service):
     assert file_service.download_file.await_count == 1
 
 
-# ---------------------------------------------------------------- File Reader keeps its rules
+# ---------------------------------------------------------------- File Reader
+
+
+def _file_reader(attachments):
+    from app.modules.workflow.engine.nodes.file_reader_node import FileReaderNode
+
+    node = FileReaderNode.__new__(FileReaderNode)
+    node.get_state = lambda: _state(attachments)
+    return node
 
 
 @pytest.mark.asyncio
-async def test_the_file_reader_still_reads_by_id_without_a_cap(file_service):
-    from app.modules.workflow.engine.nodes.file_reader_node import FileReaderNode
-
+async def test_the_file_reader_reads_a_resolved_document_without_a_cap(file_service):
     long_text = ("line of text " * 3000).encode()
     file_service.download_file = AsyncMock(return_value=(SimpleNamespace(original_filename="long.txt", name="x"), long_text))
-    node = FileReaderNode.__new__(FileReaderNode)
-    node.get_state = lambda: _state([{"name": "long.txt", "type": "text/plain", "file_id": str(uuid.uuid4())}])
-    out = await node._read_chat_documents()
+    out = await _file_reader([_resolved_txt("long.txt")])._read_chat_documents()
     assert out.startswith("=== long.txt ===")
     assert len(out) > docs.DOC_CHAR_LIMIT and "not shown" not in out
+
+
+@pytest.mark.asyncio
+async def test_the_file_reader_never_follows_a_file_id_or_link_the_caller_wrote(file_service):
+    """Another conversation's file id (or any File Manager link) in the attachment is not read."""
+    foreign_id = {"name": "note.txt", "type": "text/plain", "file_id": str(uuid.uuid4())}
+    foreign_url = {"name": "note.txt", "type": "text/plain", "url": f"http://x/api/file-manager/files/{uuid.uuid4()}/source"}
+    out = await _file_reader([foreign_id, foreign_url])._read_chat_documents()
+    assert out == "No document was attached in the chat."
+    file_service.download_file.assert_not_awaited()
+    file_service.get_file_content_from_url.assert_not_awaited()
+
+
+# ---------------------------------------------------------------- recording the file on the conversation
+
+
+@pytest.mark.asyncio
+async def test_a_finalized_conversation_is_reported_as_such_from_the_file_step(monkeypatch):
+    """The widget starts a new conversation on CONVERSATION_FINALIZED; a generic 500 here
+    (from a missing error key) left Retry sending into the closed conversation forever."""
+    from app.core.exceptions.error_messages import ErrorKey
+    from app.core.exceptions.exception_classes import AppException
+
+    service = MagicMock()
+    service.get_conversation_by_id = AsyncMock(return_value=SimpleNamespace(id=CONVERSATION))
+    service.update_in_progress_conversation = AsyncMock(side_effect=AppException(ErrorKey.CONVERSATION_FINALIZED))
+    monkeypatch.setattr(chat_as_client_use_case.injector, "get", lambda _cls: service)
+
+    with pytest.raises(AppException) as raised:
+        await chat_as_client_use_case.process_file_upload_from_chat(
+            conversation_id=CONVERSATION, file_id=uuid.uuid4(), file_url="http://x/f", file_name="notes.txt",
+            file_type="text/plain", tenant_id="master", current_user_id=uuid.uuid4(),
+        )
+
+    assert raised.value.error_key == ErrorKey.CONVERSATION_FINALIZED
+    assert raised.value.status_code == 400
+
+
+@pytest.mark.asyncio
+async def test_an_unexpected_failure_in_the_file_step_is_an_internal_error(monkeypatch):
+    from app.core.exceptions.error_messages import ErrorKey
+    from app.core.exceptions.exception_classes import AppException
+
+    service = MagicMock()
+    service.get_conversation_by_id = AsyncMock(side_effect=RuntimeError("db down"))
+    monkeypatch.setattr(chat_as_client_use_case.injector, "get", lambda _cls: service)
+
+    with pytest.raises(AppException) as raised:
+        await chat_as_client_use_case.process_file_upload_from_chat(
+            conversation_id=CONVERSATION, file_id=uuid.uuid4(), file_url="http://x/f", file_name="notes.txt",
+            file_type="text/plain", tenant_id="master", current_user_id=uuid.uuid4(),
+        )
+
+    assert raised.value.error_key == ErrorKey.INTERNAL_ERROR
+    assert raised.value.status_code == 500
+
+
+# ---------------------------------------------------------------- evaluation runs (trusted)
+
+
+@pytest.mark.asyncio
+async def test_an_evaluation_case_attachment_is_resolved_by_id_and_read(file_service):
+    from app.modules.workflow.agents.attachment_trust import resolve_attachments_by_file_id
+
+    known_id, missing_id = str(uuid.uuid4()), str(uuid.uuid4())
+    known = SimpleNamespace(mime_type="text/plain", storage_provider="local", storage_path="/data", path="kb/notes.txt")
+    file_service.get_file_by_id = AsyncMock(side_effect=lambda file_id: known if file_id == known_id else None)
+    case_input = {
+        "message": "What is the codename?",
+        "attachments": [{"name": "notes.txt", "type": "text/plain", "file_id": known_id}, {"name": "gone.txt", "file_id": missing_id}],
+    }
+
+    run_input = await resolve_attachments_by_file_id(case_input)
+
+    found, missing = run_input["attachments"]
+    assert docs.is_resolved(found) and found["file_local_path"] == "/data/kb/notes.txt"
+    assert not docs.is_resolved(missing)
+    # The input stored on the run is left as the admin wrote it.
+    assert "file_storage_provider" not in case_input["attachments"][0]
+
+    out = await _file_reader(run_input["attachments"])._read_chat_documents()
+    assert out.startswith("=== notes.txt ===") and "ZEBRA-4471" in out
+    assert "gone.txt" not in out

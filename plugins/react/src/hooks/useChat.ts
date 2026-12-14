@@ -224,6 +224,10 @@ export const useChat = ({
   // Recordings of voice messages that failed to send, so Retry can resend them. In
   // memory only: after a reload a failed voice message has nothing to resend.
   const failedRecordingsRef = useRef(new Map<string, { blob: Blob; format: string }>());
+  // The files of a failed text send, by client id: Retry resends their uploads, but when the
+  // conversation has to be restarted first those uploads belong to the old conversation and
+  // the files must go back in the composer to be uploaded again.
+  const failedSendFilesRef = useRef(new Map<string, File[]>());
   const [isLoading, setIsLoading] = useState<boolean>(false);
   const [preloadedAttachments, setPreloadedAttachments] = useState<
     Attachment[]
@@ -365,6 +369,7 @@ export const useChat = ({
       service?.resetChatConversation();
       removeStoredConversationData(apiKey, staleConversationId);
       setPreloadedAttachments([]);
+      failedSendFilesRef.current.clear();
       resetToInitialState();
       // Show what a first-time visitor sees: the agent's welcome text, quick questions and thinking phrases
       const applied = service?.applyLanguageFromLocales(languageRef.current || "en");
@@ -1343,13 +1348,17 @@ export const useChat = ({
     [serverUnavailableMessage, serverUnavailableContactUrl, serverUnavailableContactLabel],
   );
 
-  /** Sends a text message with already-uploaded attachments (a new send or a retry). */
+  /**
+   * Sends a text message with already-uploaded attachments (a new send or a retry).
+   * `files` are the attachments' original files, kept with a failed send for Retry.
+   */
   const deliverMessage = useCallback(
     async (
       text: string,
       attachments: Attachment[],
       extraMetadata?: Record<string, any>,
       reCaptchaToken?: string,
+      files: File[] = [],
     ): Promise<SendMessageOutcome> => {
       if (!chatServiceRef.current) {
         throw new Error("Chat service not initialized");
@@ -1389,6 +1398,9 @@ export const useChat = ({
           ...(attachments.length > 0 && { attachments }),
           ...(extraMetadata && { metadata: extraMetadata }),
         });
+        if (files.length > 0 && typeof error?.clientId === "string") {
+          failedSendFilesRef.current.set(error.clientId, files);
+        }
         // An outage or a widget-side error is already explained by the notice; other
         // refusals still reach the host's onError, as before.
         if (!isNetworkOrServerError(error) && onErrorRef.current && error instanceof Error) {
@@ -1414,7 +1426,7 @@ export const useChat = ({
       const attachments = files
         .map((f) => preloadedAttachments.find((pa) => pa.name === f.name && pa.size === f.size))
         .filter(Boolean) as Attachment[];
-      const outcome = await deliverMessage(text, attachments, extraMetadata, reCaptchaToken);
+      const outcome = await deliverMessage(text, attachments, extraMetadata, reCaptchaToken, files);
       // A failed send keeps its attachments on the failed message for Retry.
       if (outcome !== "conversation_restarted") setPreloadedAttachments([]);
       return outcome;
@@ -1477,14 +1489,25 @@ export const useChat = ({
       const payload = failed.retry_payload;
       if (!recording && !payload) return "failed";
 
+      const files = failedSendFilesRef.current.get(clientId) ?? [];
       failedRecordingsRef.current.delete(clientId);
+      failedSendFilesRef.current.delete(clientId);
       if (failed.audioObjectUrl) URL.revokeObjectURL(failed.audioObjectUrl);
       setMessages((prev) => withoutFailedSend(prev, clientId));
 
       if (recording) return sendAudioMessage(recording.blob, recording.format);
-      return deliverMessage(payload!.text, payload!.attachments ?? [], payload!.metadata, reCaptchaToken);
+      return deliverMessage(payload!.text, payload!.attachments ?? [], payload!.metadata, reCaptchaToken, files);
     },
     [deliverMessage, sendAudioMessage],
+  );
+
+  /**
+   * The files of a failed text send. Read them before Retry: if Retry has to restart the
+   * conversation, they go back in the composer with the text, to be uploaded to the new one.
+   */
+  const failedSendFiles = useCallback(
+    (clientId: string): File[] => failedSendFilesRef.current.get(clientId) ?? [],
+    [],
   );
 
   // Invisible trigger that runs the workflow as the conversation opens so a Human In The
@@ -1568,6 +1591,7 @@ export const useChat = ({
     sendAudioMessage,
     retryMessage,
     canRetryMessage,
+    failedSendFiles,
     uploadFile,
     uploadAttachment,
     resetConversation,

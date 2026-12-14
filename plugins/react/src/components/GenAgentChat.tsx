@@ -20,6 +20,7 @@ import DynamicFormMessage from './DynamicFormMessage';
 import { LanguageSelector } from './LanguageSelector';
 import chatLogo from '../assets/chat-logo.png';
 import { isLauncherMode } from '../utils/chatMode';
+import { draftWithUnsentText } from '../utils/sendFailure';
 import { SpotlightChat } from './spotlight/SpotlightChat';
 import type { SpotlightController } from './spotlight/types';
 
@@ -238,6 +239,7 @@ export const GenAgentChat: React.FC<GenAgentChatProps> = ({
     sendAudioMessage,
     retryMessage,
     canRetryMessage,
+    failedSendFiles,
     uploadAttachment,
     resetConversation,
     startConversation,
@@ -631,10 +633,13 @@ export const GenAgentChat: React.FC<GenAgentChatProps> = ({
     if (barPanelOpen) closeBarPanel();
   }, [mode, isFinalized, barPanelOpen, closeBarPanel]);
 
-  // Puts an unsent message back in the input when its conversation had to be restarted.
-  const restoreDraftIfRestarted = (outcome: SendMessageOutcome, draftText: string) => {
+  // Puts an unsent message back in the composer when its conversation had to be restarted:
+  // its text, and its files, uploaded again to the new conversation (the old uploads belong
+  // to the closed one, which the server will not read them from).
+  const restoreDraftIfRestarted = (outcome: SendMessageOutcome, draftText: string, files: File[] = []) => {
     if (outcome !== 'conversation_restarted') return;
-    setInputValue((current) => (current.trim() ? `${current}\n${draftText}` : draftText));
+    setInputValue((current) => draftWithUnsentText(current, draftText));
+    if (files.length > 0) void addFiles(files);
   };
 
   const submitMessage = async () => {
@@ -663,7 +668,7 @@ export const GenAgentChat: React.FC<GenAgentChatProps> = ({
       }
 
       const outcome = await sendMessage(textToSend, filesToUpload, extraMetadata, reCaptchaTokenRef.current);
-      restoreDraftIfRestarted(outcome, textToSend);
+      restoreDraftIfRestarted(outcome, textToSend, filesToUpload);
     } catch (error) {
       // ignore
     } finally {
@@ -672,11 +677,13 @@ export const GenAgentChat: React.FC<GenAgentChatProps> = ({
   };
 
   // Resends a message that failed to send. If its conversation had to be restarted
-  // first, the text goes back in the input like any other unsent draft.
+  // first, its text and files go back in the composer like any other unsent draft.
   const handleRetry = async (failed: ChatMessage) => {
     if (!failed.client_id) return;
+    // Read before Retry: a restart drops the failed message and its kept files.
+    const files = failedSendFiles(failed.client_id);
     const outcome = await retryMessage(failed.client_id, reCaptchaTokenRef.current);
-    if (failed.retry_payload?.text) restoreDraftIfRestarted(outcome, failed.retry_payload.text);
+    restoreDraftIfRestarted(outcome, failed.retry_payload?.text ?? '', files);
   };
 
   const handleSubmit = async (e: React.FormEvent) => {
@@ -1095,7 +1102,7 @@ export const GenAgentChat: React.FC<GenAgentChatProps> = ({
         Object.keys(extraMetadata).length > 0 ? extraMetadata : undefined,
         reCaptchaTokenRef.current,
       );
-      restoreDraftIfRestarted(outcome, textToSend);
+      restoreDraftIfRestarted(outcome, textToSend, filesToUpload);
     } catch (error) {
       // ignore
     } finally {

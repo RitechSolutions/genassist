@@ -81,11 +81,15 @@ class FileReaderNode(BaseNode):
             return node_failure(error_msg)
 
     async def _read_chat_documents(self) -> str:
-        """Read every document attached in the chat, skipping images (full text, no cap)."""
+        """Read every document attached in the chat, skipping images (full text, no cap).
+
+        Only files the chat turn resolved among this conversation's own uploads are read: a
+        file id or link the caller wrote into the attachment is never followed.
+        """
         from app.modules.workflow.agents.document_attachments import document_sections
 
         attachments = self.get_state().get_value("attachments", []) or []
-        sections = await document_sections(attachments, resolved_only=False, limit=None)
+        sections = await document_sections(attachments, resolved_only=True, limit=None)
         if not sections:
             return "No document was attached in the chat."
         return "\n\n".join(sections)

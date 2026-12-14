@@ -44,8 +44,9 @@ def _label(attachment: Dict[str, Any]) -> str:
 async def read_document(file_service: Any, attachment: Dict[str, Any], *, resolved_only: bool) -> str:
     """One document's text, or "" when it cannot be read.
 
-    `resolved_only` reads only files the chat turn resolved (the Agent and LLM Model
-    paths); without it the File Reader's rules apply: any file id, else the URL.
+    `resolved_only` reads only files the chat turn resolved among the conversation's own
+    uploads (the Agent, LLM Model and File Reader nodes all ask for this); without it any
+    file id, else the URL, is followed.
     """
     from app.modules.data.utils.file_extractor import FileTextExtractor
 

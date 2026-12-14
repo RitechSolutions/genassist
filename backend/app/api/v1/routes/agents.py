@@ -14,6 +14,7 @@ from app.cache.redis_cache import invalidate_agent_cache
 from app.core.exceptions.error_messages import ErrorKey
 from app.core.exceptions.exception_classes import AppException
 from app.core.utils.db_connection_utils import release_idle_connection
+from app.modules.workflow.agents.attachment_trust import strip_server_attachment_fields
 from app.modules.workflow.engine.pii_anonymizer import PIIAnonymizer
 from app.modules.workflow.registry import RegistryItem
 from app.schemas.agent import QueryRequest, QueryResponse
@@ -76,6 +77,9 @@ async def query_agent(
         for key, value in (request.metadata or {}).items()
         if key.split(".")[0] not in _RESERVED_METADATA_ROOTS and "live_result" not in key.split(".")
     }
+    # This route has no conversation, so nothing here resolves an attachment: the caller's
+    # copy must not carry the server's own file fields (a local path the agent would read).
+    strip_server_attachment_fields(metadata)
     result = await run_query_agent_logic(
         agent_service, str(agent_id), _pii_redactor.redact(request.query), {**metadata, "thread_id": thread_id}
     )

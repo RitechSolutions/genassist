@@ -42,3 +42,13 @@ export function uploadFailureToast(
   const names = failures.filter((f) => !f.rejected).map((f) => f.name).join(", ");
   return t("fileUpload.uploadFailed", "Couldn't upload {name}. Please try again.").replace("{name}", names);
 }
+
+/**
+ * The composer text after an unsent message comes back to it (its conversation had to be
+ * restarted): the message's text after whatever the visitor typed since. A message of only
+ * files has no text to put back.
+ */
+export function draftWithUnsentText(current: string, unsentText: string): string {
+  if (!unsentText.trim()) return current;
+  return current.trim() ? `${current}\n${unsentText}` : unsentText;
+}

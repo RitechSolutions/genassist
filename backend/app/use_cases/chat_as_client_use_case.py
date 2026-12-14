@@ -35,6 +35,7 @@ from app.services.guardrails import GuardrailService
 from app.services.translations import TranslationsService
 from app.core.utils.custom_attributes import extract_custom_attributes, get_hidden_keys
 from app.core.utils.sensitive_data_utils import build_hidden_value_map, mask_hidden_values
+from app.modules.workflow.agents.attachment_trust import strip_server_attachment_fields
 from app.modules.workflow.engine.pii_anonymizer import PIIAnonymizer
 from app.services.file_manager import FileManagerService
 from app.services.realtime_notifications import (
@@ -630,9 +631,6 @@ async def get_or_create_conversation(
     return open_conversation
 
 
-SERVER_ATTACHMENT_KEYS = ("file_local_path", "file_url", "file_mime_type", "file_storage_provider")
-
-
 def is_chat_upload_of(file: Any, conversation_id: UUID) -> bool:
     """True when `file` was uploaded to this conversation through the chat upload route.
 
@@ -655,58 +653,62 @@ async def process_attachments_from_metadata(
 ) -> None:
     """
     Resolve the files attached to this chat turn: where each one is stored and its link,
-    and record it on the conversation. Only files uploaded to this conversation resolve.
+    and record it on the conversation. Only files uploaded to this conversation resolve;
+    an attachment naming any other file is removed, so no node can read it by its id.
     """
-    # Check for attachments on metadata
-    if model.metadata and model.metadata.get("attachments"):
-        # process attachments
-        for attachment in model.metadata.get("attachments"):
-            # These keys are the server's own record of a file (where it is on disk and
-            # which storage holds it). Drop any the browser sent so only the lookups
-            # below can set them; the workflow reads files from disk based on them.
-            for key in SERVER_ATTACHMENT_KEYS:
-                attachment.pop(key, None)
+    if not model.metadata:
+        return
+    # The server's own file fields (path on disk, storage, link) are dropped from what the
+    # browser sent, so only the lookups below can set them; the workflow reads files based on them.
+    attachments = strip_server_attachment_fields(model.metadata)
+    if not attachments:
+        return
 
-            if not attachment.get("type"):
-                attachment["file_local_path"] = attachment.get("url")
-                attachment["file_mime_type"] = attachment.get("mime_type")
-            else:
-                file_type = attachment.get("type")
+    kept = []
+    for attachment in attachments:
+        if not attachment.get("type"):
+            attachment["file_local_path"] = attachment.get("url")
+            attachment["file_mime_type"] = attachment.get("mime_type")
+            kept.append(attachment)
+            continue
 
-                # get file by file_id
-                file = await file_manager_service.get_file_by_id(attachment.get("file_id"))
-                if file and not is_chat_upload_of(file, conversation_id):
-                    logger.warning(
-                        "Ignoring attachment %s on conversation %s: not uploaded to this conversation",
-                        attachment.get("file_id"),
-                        conversation_id,
-                    )
-                    file = None
-                if not file:
-                    pass
-                else:
-                    # The turn runs on its own FileManagerService, which has no base URL
-                    # of its own; local files get their link on this request's address.
-                    chat_file_url = await file_manager_service.get_file_url(file, base_url=base_url)
+        file = await file_manager_service.get_file_by_id(attachment.get("file_id"))
+        if not file:
+            continue
+        if not is_chat_upload_of(file, conversation_id):
+            logger.warning(
+                "Ignoring attachment %s on conversation %s: not uploaded to this conversation",
+                attachment.get("file_id"),
+                conversation_id,
+            )
+            continue
 
-                    # add to attachments local path when the storage provider is local
-                    if file.storage_provider == "local":
-                        attachment["file_local_path"] = f"{file.storage_path}/{file.path}"
+        # The turn runs on its own FileManagerService, which has no base URL
+        # of its own; local files get their link on this request's address.
+        chat_file_url = await file_manager_service.get_file_url(file, base_url=base_url)
 
-                    attachment["file_url"] = chat_file_url
-                    attachment["file_mime_type"] = file.mime_type
-                    attachment["file_storage_provider"] = file.storage_provider
+        # add to attachments local path when the storage provider is local
+        if file.storage_provider == "local":
+            attachment["file_local_path"] = f"{file.storage_path}/{file.path}"
 
-                    # process the file upload from chat
-                    await process_file_upload_from_chat(
-                        conversation_id=conversation_id,
-                        file_id=file.id,
-                        file_url=chat_file_url,
-                        file_name=file.name,
-                        file_type=file_type,
-                        tenant_id=tenant_id,
-                        current_user_id=current_user_id,
-                    )
+        attachment["file_url"] = chat_file_url
+        attachment["file_mime_type"] = file.mime_type
+        attachment["file_storage_provider"] = file.storage_provider
+
+        # process the file upload from chat
+        await process_file_upload_from_chat(
+            conversation_id=conversation_id,
+            file_id=file.id,
+            file_url=chat_file_url,
+            file_name=file.name,
+            file_type=attachment.get("type"),
+            tenant_id=tenant_id,
+            current_user_id=current_user_id,
+        )
+        kept.append(attachment)
+
+    # Only the attachments the turn resolved (or the legacy ones without a type) go on.
+    model.metadata["attachments"] = kept
 
 
 async def process_file_upload_from_chat(
@@ -753,6 +755,10 @@ async def process_file_upload_from_chat(
         await send_message_to_socket(message, conversation_id, current_user_id, tenant_id)
 
         return conversation
-    except Exception as e:
-        logger.error(f"Error processing file upload from chat: {str(e)}")
-        raise AppException(ErrorKey.ERROR_PROCESSING_FILE_UPLOAD_FROM_CHAT)
+    except AppException:
+        # Keep the server's answer (e.g. CONVERSATION_FINALIZED, which tells the widget to
+        # start a new conversation) instead of hiding it behind a generic failure.
+        raise
+    except Exception:
+        logger.exception("Error processing file upload from chat on conversation %s", conversation_id)
+        raise AppException(ErrorKey.INTERNAL_ERROR, status_code=500)
