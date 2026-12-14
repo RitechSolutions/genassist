@@ -143,8 +143,11 @@ TOOL_DEFINITIONS: List[Dict[str, Any]] = [
         "name": "ask_user",
         "description": (
             "Ask the person one question when the answer changes what you build and cannot be assumed. "
-            "The options are shown to them as buttons (plus a box to type their own answer). After calling "
-            "it, end your turn: reply with the question in one sentence and do not list the options."
+            "Not for a detail you can assume and they can change later (which channel or integration to "
+            "notify, an endpoint, a credential, a threshold): build with the most likely choice and say what "
+            "you assumed. The options are shown to them as buttons (plus a box to type their own answer). "
+            "After calling it, end your turn: reply with the question in one sentence and do not list the "
+            "options."
         ),
         "parameters": {
             "question": _param("string", "The question, one sentence, in plain words."),
@@ -517,6 +520,13 @@ async def _run_tool(
         return result
 
 
+PRE_SIGN_IN_NOTE = (
+    "Before sign-in: the workspace's knowledge bases and integrations cannot be looked up, so leave "
+    "those fields unset and list them under Setup. Tests are checked but not run, so test once, "
+    "with finalize_if_ok, after building."
+)
+
+
 async def workflow_outline(thread_id: str) -> str:
     """The outline of the conversation's draft, with the workspace resources a signed-in build can use."""
     draft = await load_draft(thread_id) or WorkflowDraft()
@@ -526,6 +536,10 @@ async def workflow_outline(thread_id: str) -> str:
         listing = await resources.summary()
         if listing:
             outline = f"{outline}\n{listing}"
+    else:
+        # Said up front so the agent does not spend calls finding it out: in evaluations of the
+        # onboarding path, list_resources was called in half of all turns and always refused.
+        outline = f"{outline}\n{PRE_SIGN_IN_NOTE}"
     return outline
 
 

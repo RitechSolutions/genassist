@@ -6,6 +6,7 @@ from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 
+from app.db.transaction_manager import TransactionManager
 from app.modules.data.load_result import (
     DocumentNotLoadedError,
     KnowledgeBaseUnavailableError,
@@ -306,6 +307,17 @@ def _file_sync_rag_manager(load_results):
     return rag_manager
 
 
+def _sync_result_recorder(kb_service):
+    """Stands in for the save of a scheduled run, keeping the fields each knowledge base's run saved."""
+    kb_service.saved_results = {}
+
+    async def save(_kb_service, _transactions, started_kb, _key, _versions, sync_fields=None):
+        if sync_fields is not None:
+            kb_service.saved_results[started_kb.id] = SimpleNamespace(**{"last_successful_sync": None, **sync_fields})
+
+    return save
+
+
 async def _run_s3_scheduled_sync(files, load_results, knowledge_bases=None, rag_manager=None, kb_service=None):
     from app.tasks import s3_tasks
 
@@ -335,8 +347,12 @@ async def _run_s3_scheduled_sync(files, load_results, knowledge_bases=None, rag_
                 f.write(files[key])
             return True
 
-    services = {s3_tasks.KnowledgeBaseService: kb_service, s3_tasks.DataSourceService: ds_service, s3_tasks.AgentRAGServiceManager: rag_manager}
-    with patch.object(s3_tasks, "injector") as fake_injector, patch.object(s3_tasks, "S3Client", FakeS3Client):
+    services = {
+        s3_tasks.KnowledgeBaseService: kb_service, s3_tasks.DataSourceService: ds_service,
+        s3_tasks.AgentRAGServiceManager: rag_manager, TransactionManager: MagicMock(),
+    }
+    with patch.object(s3_tasks, "injector") as fake_injector, patch.object(s3_tasks, "S3Client", FakeS3Client), \
+            patch.object(s3_tasks, "save_loaded_versions", _sync_result_recorder(kb_service)):
         fake_injector.get.side_effect = lambda dependency: services[dependency]
         return await s3_tasks.import_s3_files_to_kb_async(kb_id=None if knowledge_bases else kb.id)
 
@@ -408,19 +424,22 @@ async def _run_sharepoint_sync(files, load_results, kb_service=None):
     rag_manager = _file_sync_rag_manager(load_results)
     connector = MagicMock()
     connector.list_files = AsyncMock(return_value={"files": [
-        {"path": f"/docs/{name}", "name": name, "download_url": name} for name in files
+        {"id": name, "path": f"/docs/{name}", "name": name, "download_url": name} for name in files
     ]})
-    connector.get_file_content = AsyncMock(side_effect=lambda url: files[url].encode())
+    connector.download_file = AsyncMock(side_effect=lambda item_id: files[item_id].encode())
 
     services = {
         sharepoint_tasks.KnowledgeBaseService: kb_service,
         sharepoint_tasks.DataSourceService: ds_service,
         sharepoint_tasks.AppSettingsService: app_settings_service,
         sharepoint_tasks.AgentRAGServiceManager: rag_manager,
+        TransactionManager: MagicMock(),
     }
     with patch.object(sharepoint_tasks, "injector") as fake_injector, patch.object(
         sharepoint_tasks, "Office365Connector", return_value=connector
-    ), patch.object(sharepoint_tasks, "decrypt_key", side_effect=lambda value: value):
+    ), patch.object(sharepoint_tasks, "decrypt_key", side_effect=lambda value: value), patch.object(
+        sharepoint_tasks, "save_loaded_versions", _sync_result_recorder(kb_service)
+    ):
         fake_injector.get.side_effect = lambda dependency: services[dependency]
         result = await sharepoint_tasks.import_sharepoint_files_to_kb_async(kb_id=kb.id)
     return result, rag_manager
@@ -463,7 +482,7 @@ async def test_sharepoint_sync_counts_a_partly_loaded_file_and_warns_about_it():
 
 
 def _saved_kb(kb_service):
-    return kb_service.update.await_args.args[1]
+    return list(kb_service.saved_results.values())[-1]
 
 
 @pytest.mark.asyncio
@@ -500,7 +519,7 @@ async def test_s3_sync_counts_only_the_knowledge_base_that_failed():
         kb_service=kb_service,
     )
 
-    saved = {call.args[0]: call.args[1] for call in kb_service.update.await_args_list}
+    saved = kb_service.saved_results
     assert saved[failing_kb.id].last_successful_sync is None
     assert saved[healthy_kb.id].last_successful_sync is not None
     assert result["kbs_failed"] == 1
