@@ -107,19 +107,61 @@ class MLModelVersionsRepository(DbRepository[MLModelVersion]):
         )
         return result.first() is not None
 
-    async def get_for_run(self, model_id: UUID, pipeline_run_id: UUID) -> Optional[MLModelVersion]:
-        """The newest version a pipeline run registered for this model, if any."""
-        result = await self.db.execute(
-            select(MLModelVersion)
+    async def get_for_run(
+        self, model_id: UUID, pipeline_run_id: UUID, pkl_file_id: Optional[str] = None
+    ) -> Optional[MLModelVersion]:
+        """The newest version a pipeline run registered for this model, if any.
+
+        With ``pkl_file_id``, the version holding that file: a run with two Train
+        Model nodes for the same model registers a version for each.
+        """
+        query = select(MLModelVersion).where(
+            MLModelVersion.model_id == model_id,
+            MLModelVersion.pipeline_run_id == pipeline_run_id,
+            MLModelVersion.is_deleted == 0,
+        )
+        if pkl_file_id is not None:
+            query = query.where(MLModelVersion.pkl_file_id == str(pkl_file_id))
+        result = await self.db.execute(query.order_by(MLModelVersion.version_number.desc()).limit(1))
+        return result.scalars().first()
+
+    async def retire_candidates_before(self, model_id: UUID, version_number: int) -> int:
+        """Retire the model's candidates older than ``version_number``, leaving
+        the Active version."""
+        return await self._retire_candidates(
+            model_id, MLModelVersion.version_number < version_number
+        )
+
+    async def retire_candidates_beyond(self, model_id: UUID, keep: int) -> int:
+        """Retire the model's candidates beyond its ``keep`` newest ones, leaving
+        the Active version."""
+        newest = (
+            select(MLModelVersion.id)
             .where(
                 MLModelVersion.model_id == model_id,
-                MLModelVersion.pipeline_run_id == pipeline_run_id,
+                MLModelVersion.stage == "candidate",
                 MLModelVersion.is_deleted == 0,
             )
             .order_by(MLModelVersion.version_number.desc())
-            .limit(1)
+            .limit(keep)
         )
-        return result.scalars().first()
+        return await self._retire_candidates(model_id, MLModelVersion.id.not_in(newest))
+
+    async def _retire_candidates(self, model_id: UUID, condition) -> int:
+        active_id = select(MLModel.active_version_id).where(MLModel.id == model_id).scalar_subquery()
+        result = await self.db.execute(
+            update(MLModelVersion)
+            .where(
+                MLModelVersion.model_id == model_id,
+                MLModelVersion.stage == "candidate",
+                MLModelVersion.is_deleted == 0,
+                MLModelVersion.id.is_distinct_from(active_id),
+                condition,
+            )
+            .values(stage="retired")
+            .execution_options(synchronize_session="fetch")
+        )
+        return result.rowcount or 0
 
     async def retire_run_candidates(self, pipeline_run_id: UUID) -> int:
         """Retire a run's candidates, leaving any version that is Active."""

@@ -1,3 +1,4 @@
+import copy
 from uuid import UUID
 from injector import inject
 import logging
@@ -436,9 +437,13 @@ class MLModelPipelineRunService:
             # The run kept its model as a candidate version: make that version
             # Active. It carries the run's file, inputs and scores, so no new
             # version is recorded for them.
+            # The model's settings as they are now, before the row takes the
+            # candidate's: a run that reported no feature list leaves them as they are.
+            current_params = copy.deepcopy(model.inference_params)
             await self.model_service.versions.activate(model_id, candidate.id)
+            await self.model_service.versions.retire_candidates_before(model_id, candidate)
             follow_up = {}
-            merged_params = model_updates.get("inference_params", candidate.inference_params)
+            merged_params = model_updates.get("inference_params", current_params)
             if merged_params != candidate.inference_params:
                 # Inference settings changed on the model since the run (an edit
                 # after training) still apply, as a version on top of the run's.
@@ -490,10 +495,7 @@ class MLModelPipelineRunService:
         versions = getattr(self.model_service, "versions", None)
         if versions is None:
             return None
-        candidate = await versions.repository.get_for_run(model_id, run_id)
-        if candidate is None or str(candidate.pkl_file_id or "") != str(pkl_file_id):
-            return None
-        return candidate
+        return await versions.repository.get_for_run(model_id, run_id, pkl_file_id)
 
 
 @inject

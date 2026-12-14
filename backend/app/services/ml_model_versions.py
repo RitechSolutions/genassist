@@ -40,6 +40,11 @@ VERSIONED_FIELDS = (
     "training_metrics",
 )
 
+# How many candidates a model keeps open. Older ones are retired (their files
+# are kept, and their runs can still be promoted), so a scheduled pipeline
+# doesn't fill the model with versions nobody will look at.
+OPEN_CANDIDATE_LIMIT = 10
+
 # Copies of files that only had a local path, one per version.
 VERSION_FILES_DIR = os.path.join(ML_MODELS_DIR, "versions")
 
@@ -236,7 +241,14 @@ class MLModelVersionsService:
         current.update({field: value for field, value in changes.items() if field in VERSIONED_FIELDS})
         version, _ = await self._new_version(model, versioned_values(SimpleNamespace(**current)), origin)
         await self.repository.flush()
+        await self.repository.retire_candidates_beyond(model_id, OPEN_CANDIDATE_LIMIT)
         return version
+
+    async def retire_candidates_before(self, model_id: UUID, version: MLModelVersion) -> int:
+        """Retire the model's candidates older than ``version`` (just promoted):
+        a newer model is live, so they are no longer on offer. Their files are
+        kept, and their runs can still be promoted."""
+        return await self.repository.retire_candidates_before(model_id, version.version_number)
 
     async def retire_run_candidates(self, pipeline_run_id: UUID) -> int:
         """Retire the candidates a pipeline run registered, when the run failed.

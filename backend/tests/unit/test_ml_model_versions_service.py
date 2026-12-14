@@ -991,3 +991,99 @@ class TestPromoteCandidate:
         assert model.active_version_id == versions[-1].id
         _assert_row_mirrors(model, versions[-1])
         manager.invalidate_model.assert_called_once_with(model.id)
+
+    @pytest.mark.asyncio
+    async def test_a_run_with_no_feature_list_keeps_settings_edited_after_it(self, sessions, no_file_reads):
+        from app.schemas.ml_model_pipeline import MLModelPipelineRunPromote
+
+        async with sessions() as session:
+            service, models, _ = _promote_service(session)
+            model = await models.create(_create())
+            run, candidate = await _trained_run(session, models, model)
+            del run.execution_output["output"]["feature_columns"]
+            sa.orm.attributes.flag_modified(run, "execution_output")
+            await models.update(model.id, MLModelUpdate(inference_params={"featureDefaults": {"a": 5}}))
+            await session.commit()
+
+            await service.promote_run(model.id, run.id, MLModelPipelineRunPromote())
+            await session.commit()
+            model = await models.get_by_id(model.id)
+            await session.refresh(model)
+            versions = await _versions(session, model.id)
+
+        assert str(model.pkl_file_id) == str(candidate.pkl_file_id)
+        assert model.inference_params == {"featureDefaults": {"a": 5}}
+        _assert_row_mirrors(model, versions[-1])
+
+    @pytest.mark.asyncio
+    async def test_promote_retires_older_candidates_but_not_newer_ones(self, sessions, no_file_reads):
+        from app.schemas.ml_model_pipeline import MLModelPipelineRunPromote
+
+        async with sessions() as session:
+            service, models, _ = _promote_service(session)
+            model = await models.create(_create())
+            _, older = await _trained_run(session, models, model, r2=0.8)
+            run, promoted = await _trained_run(session, models, model, r2=0.9)
+            _, newer = await _trained_run(session, models, model, r2=0.7)
+            await session.commit()
+
+            await service.promote_run(model.id, run.id, MLModelPipelineRunPromote())
+            await session.commit()
+            for version in (older, promoted, newer):
+                await session.refresh(version)
+            model = await models.get_by_id(model.id)
+            await session.refresh(model)
+
+        assert model.active_version_id == promoted.id
+        assert (older.stage, newer.stage) == ("retired", "candidate")
+
+    @pytest.mark.asyncio
+    async def test_promote_finds_the_runs_version_that_holds_its_file(self, sessions, no_file_reads):
+        from app.schemas.ml_model_pipeline import MLModelPipelineRunPromote
+
+        async with sessions() as session:
+            service, models, _ = _promote_service(session)
+            model = await models.create(_create())
+            run, first = await _trained_run(session, models, model)
+            # A second Train Model node for the same model in the same run.
+            await models.register_candidate(
+                model.id,
+                MLModelUpdate(features=["a", "b"], target_variable="y", pkl_file_id=str(uuid.uuid4()), pkl_file=None),
+                _training(run),
+                training_metrics={"r2": 0.5},
+            )
+            await session.commit()
+
+            await service.promote_run(model.id, run.id, MLModelPipelineRunPromote())
+            await session.commit()
+            model = await models.get_by_id(model.id)
+            await session.refresh(model)
+            versions = await _versions(session, model.id)
+
+        # The version with the run's reported file goes Active; no extra version is recorded.
+        assert model.active_version_id == first.id
+        assert len(versions) == 3
+
+
+class TestCandidateLimit:
+    @pytest.mark.asyncio
+    async def test_only_the_newest_candidates_stay_open(self, sessions, no_file_reads, monkeypatch):
+        monkeypatch.setattr(versions_module, "OPEN_CANDIDATE_LIMIT", 2)
+        async with sessions() as session:
+            service, _ = _services(session)
+            model = await service.create(_create())
+            candidates = []
+            for _ in range(3):
+                candidates.append(await service.register_candidate(
+                    model.id,
+                    MLModelUpdate(pkl_file_id=str(uuid.uuid4())),
+                    _training(await _pipeline_run(session, model.id)),
+                ))
+            await session.commit()
+            model = await service.get_by_id(model.id)
+            await session.refresh(model)
+            v1, v2, v3, v4 = await _versions(session, model.id)
+
+        # The Active v1 is never retired; of the candidates, v3 and v4 stay open.
+        assert model.active_version_id == v1.id
+        assert [v.stage for v in (v1, v2, v3, v4)] == ["candidate", "retired", "candidate", "candidate"]
