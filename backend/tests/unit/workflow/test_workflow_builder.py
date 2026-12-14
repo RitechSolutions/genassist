@@ -2088,18 +2088,23 @@ async def test_the_tools_route_lists_every_builder_tool_by_name_and_description(
 # that is not signed in. These guard the fixes for what that run showed.
 
 
-def _pattern_on_empty_workflow(plan):
-    """A pattern's plan the way the empty outline tells the agent to send it."""
-    text = json.dumps(plan).replace('"n1"', '"$start"').replace('"n2"', '"$output"')
-    return [
+def _pattern_on_empty_workflow(pattern):
+    """A pattern's plan the way its empty-workflow note tells the agent to send it."""
+    text = json.dumps(pattern["plan"]).replace('"n1"', '"$start"').replace('"n2"', '"$output"')
+    ops = [
         {"op": "add_node", "id": "$start", "node_type": "chatInputNode", "name": "Start"},
         {"op": "add_node", "id": "$output", "node_type": "chatOutputNode", "name": "Reply"},
-        *json.loads(text),
     ]
+    if pattern["base"] == "chatbot":
+        text = text.replace('"n3"', '"$agent"')
+        ops.append({"op": "add_node", "id": "$agent", "node_type": "agentNode", "name": "Assistant",
+                    "system_prompt": "Help.", "connect_from": "$start", "connect_to": "$output"})
+    return [*ops, *json.loads(text)]
 
 
-def test_an_empty_workflow_builds_each_empty_agent_pattern_in_one_plan():
-    """The Start node was looked up in 41 of 51 turns: patterns assume n1 and n2 already exist"""
+def test_an_empty_workflow_builds_every_pattern_in_one_plan():
+    """The Start node was looked up in 41 of 51 turns: patterns assume n1 and n2 already exist.
+    Chatbot-based patterns also assume the agent n3, which an empty workflow lacks."""
     from app.modules.workflow.builder.draft import EMPTY_OUTLINE
     from app.modules.workflow.builder.patterns import PATTERNS, describe
     from app.modules.workflow.builder.tools import apply_plan
@@ -2108,14 +2113,19 @@ def test_an_empty_workflow_builds_each_empty_agent_pattern_in_one_plan():
     assert "$start" in EMPTY_OUTLINE and "Neither needs a lookup" in EMPTY_OUTLINE
 
     for name, pattern in PATTERNS.items():
-        if not pattern.get("plan") or pattern["base"] != "empty":
+        if not pattern.get("plan"):
             continue
         draft = WorkflowDraft()
-        text = apply_plan(draft, _pattern_on_empty_workflow(pattern["plan"]))
+        text = apply_plan(draft, _pattern_on_empty_workflow(pattern))
         assert "FAILED" not in text, f"{name}: {text}"
         errors = [draft.describe_issue(i) for i in draft.issues() if i.severity == "error"]
         assert not errors, f"{name}: {errors}"
-        assert "If the workflow is empty, add the Start and the output in the same plan" in describe(name)
+        recipe = describe(name)
+        assert "If the workflow is empty" in recipe
+        if pattern["base"] == "chatbot":
+            assert "where this plan says n1, n2 and n3" in recipe, name
+        else:
+            assert "where this plan says n1 and n2." in recipe and "n1, n2 and n3" not in recipe, name
 
 
 def test_the_outline_before_sign_in_says_resources_and_tests_are_unavailable(monkeypatch):
