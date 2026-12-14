@@ -9,7 +9,7 @@ describe('docKind', () => {
   });
 
   it('falls back to the file extension when the type is missing or generic', () => {
-    expect(docKind('Firestone_Website.PDF', '')).toBe('pdf');
+    expect(docKind('Acme_Website.PDF', '')).toBe('pdf');
     expect(docKind('notes.md', 'application/octet-stream')).toBe('text');
     expect(docKind('budget.xlsx')).toBe('sheet');
     expect(docKind('deck.pptx')).toBe('slides');
