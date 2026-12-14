@@ -313,6 +313,17 @@ class _ChatInputBarState extends State<ChatInputBar> {
     );
   }
 
+  String _decodeHtmlEntities(String text) {
+    return text
+        .replaceAll('&lt;', '<')
+        .replaceAll('&gt;', '>')
+        .replaceAll('&quot;', '"')
+        .replaceAll('&#39;', "'")
+        .replaceAll('&#x27;', "'")
+        .replaceAll('&nbsp;', ' ')
+        .replaceAll('&amp;', '&');
+  }
+
   Widget _buildDisclaimer(String html) {
     final anchorRegex = RegExp(
       r'<a[^>]*href="([^"]+)"[^>]*>(.*?)</a>',
@@ -328,16 +339,16 @@ class _ChatInputBarState extends State<ChatInputBar> {
 
     if (match == null) {
       return Text(
-        html,
+        _decodeHtmlEntities(html),
         style: baseStyle,
         textAlign: TextAlign.center,
       );
     }
 
-    final href = match.group(1) ?? '';
-    final label = (match.group(2) ?? '').trim();
-    final leading = html.substring(0, match.start).replaceAll(RegExp(r'<[^>]*>'), '').trim();
-    final trailing = html.substring(match.end).replaceAll(RegExp(r'<[^>]*>'), '').trim();
+    final href = _decodeHtmlEntities(match.group(1) ?? '');
+    final label = _decodeHtmlEntities((match.group(2) ?? '').trim());
+    final leading = _decodeHtmlEntities(html.substring(0, match.start).replaceAll(RegExp(r'<[^>]*>'), '').trim());
+    final trailing = _decodeHtmlEntities(html.substring(match.end).replaceAll(RegExp(r'<[^>]*>'), '').trim());
 
     return Text.rich(
       TextSpan(
