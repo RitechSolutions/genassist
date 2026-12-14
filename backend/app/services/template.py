@@ -152,9 +152,7 @@ class TemplateService:
                 return read
 
         # the user's own private template (tenant DB)
-        row = await self.repository.get_by_id(template_id)
-        if not row or row.is_deleted or row.created_by != user_id:
-            raise AppException(error_key=ErrorKey.TEMPLATE_NOT_FOUND, status_code=404)
+        row = await self._own_private_template(template_id, user_id)
         read = TemplateRead.model_validate(row)
         read.graph = sanitize_template_graph(read.graph)
         return read
@@ -187,7 +185,12 @@ class TemplateService:
 
         workflow = await self.workflow_service.get_by_id(agent.workflow_id)
         graph = sanitize_template_graph(
-            {"nodes": workflow.nodes, "edges": workflow.edges, "testInput": workflow.testInput}
+            {
+                "nodes": workflow.nodes,
+                "edges": workflow.edges,
+                "testInput": workflow.testInput,
+                "settings": workflow.settings,
+            }
         )
         node_types = sorted(
             {n.get("type") for n in graph["nodes"] if isinstance(n, dict) and n.get("type")}
@@ -301,7 +304,7 @@ class TemplateService:
         graph = sanitize_template_graph(template.graph)
 
         cfg = template.agent_config or {}
-        agent_name = (name or cfg.get("name") or template.title)[:100]
+        agent_name = ((name or "").strip() or cfg.get("name") or template.title)[:100]
         description = (cfg.get("description") or template.description or agent_name)[:200]
 
         workflow = await self.workflow_service.create(
@@ -311,6 +314,7 @@ class TemplateService:
                 nodes=graph["nodes"],
                 edges=graph["edges"],
                 testInput=graph.get("testInput"),
+                settings=graph.get("settings"),
                 version="1.0",
             )
         )

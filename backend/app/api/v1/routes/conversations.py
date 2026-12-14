@@ -1341,6 +1341,7 @@ async def get_agent_response_log_by_message(
         "output_tokens": log_entry.output_tokens,
         "total_tokens": log_entry.total_tokens,
         "cost_usd": float(log_entry.cost_usd) if log_entry.cost_usd is not None else None,
+        **agent_response_log_service.get_reply_status(log_entry),
     }
 
 

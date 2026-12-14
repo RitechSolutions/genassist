@@ -176,7 +176,7 @@ def format_test_result(
         label = f"{draft.alias(node_id)} {entry.get('type', '')} \"{entry.get('name', '')}\""
         seconds = (entry.get("time_taken") or 0) / 1000
         soft_error = _error_in_output(entry.get("output"))
-        if entry.get("status") == "failed":
+        if entry.get("status") == "failed" and not (soft_error and entry.get("type") in _CODE_FIELDS):
             lines.append(f"- {label}: FAILED after {seconds:.1f}s — {_clip(entry.get('error'), OUTPUT_LIMIT)}")
         elif soft_error:
             if entry.get("type") in _CODE_FIELDS:

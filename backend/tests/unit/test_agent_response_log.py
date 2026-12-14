@@ -1,12 +1,14 @@
 """Unit tests for agent response log persistence"""
 
 import json
+from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock
 from uuid import uuid4
 
 import pytest
 from sqlalchemy.exc import IntegrityError
 
+from app.api.v1.routes import conversations as conversation_routes
 from app.repositories.agent_response_log import AgentResponseLogRepository
 from app.services.agent_response_log import AgentResponseLogService
 
@@ -321,3 +323,76 @@ class TestGetReplySummaries:
         assert summary["cost_usd"] == 0.001
         assert summary["status"] is None
         assert summary["failed_steps"] is None
+
+
+class FakeTraceRepo:
+    def __init__(self, log):
+        self.log = log
+
+    async def get_by_transcript_message_id(self, transcript_message_id):
+        return self.log
+
+
+async def _served_trace(raw_response, **columns):
+    log = SimpleNamespace(
+        **{
+            "id": uuid4(),
+            "conversation_id": uuid4(),
+            "transcript_message_id": MESSAGE_ID,
+            "raw_response": raw_response,
+            "logged_at": None,
+            "input_tokens": 10,
+            "output_tokens": 5,
+            "total_tokens": 15,
+            "cost_usd": None,
+            "status": None,
+            "failed_steps": None,
+            "tool_calls": None,
+            **columns,
+        }
+    )
+    return await conversation_routes.get_agent_response_log_by_message(
+        MESSAGE_ID,
+        agent_response_log_service=AgentResponseLogService(repo=FakeTraceRepo(log)),
+        conversations_service=MagicMock(is_conversation_visible=AsyncMock(return_value=True)),
+    )
+
+
+def _failed_reply():
+    reply = _traced_reply()
+    reply["status"] = "failed"
+    reply["failed_nodes"] = [{"node_id": "agent", "name": "Shop Desk"}]
+    reply["row_agent_response"]["tool_events"] = [{"tool_name": "order_lookup", "status": "failed"}]
+    return reply
+
+
+class TestReplyTrace:
+    @pytest.mark.asyncio
+    async def test_a_summarised_reply_is_served_with_its_stored_status(self):
+        served = await _served_trace(
+            json.dumps(_traced_reply()),
+            status="failed",
+            failed_steps=["Order agent"],
+            tool_calls=[{"name": "update_address", "status": "failed"}],
+        )
+
+        assert served["status"] == "failed"
+        assert served["failed_steps"] == ["Order agent"]
+        assert served["tool_calls"] == [{"name": "update_address", "status": "failed"}]
+
+    @pytest.mark.asyncio
+    async def test_an_older_reply_is_served_with_the_status_read_from_its_trace(self):
+        served = await _served_trace(json.dumps(_failed_reply()))
+
+        assert served["status"] == "failed"
+        assert served["failed_steps"] == ["Shop Desk"]
+        assert served["tool_calls"] == [{"name": "order_lookup", "status": "failed"}]
+
+    @pytest.mark.asyncio
+    async def test_a_broken_older_trace_is_served_without_a_status(self):
+        served = await _served_trace("{not json")
+
+        assert served["raw_response"] == "{not json"
+        assert served["status"] is None
+        assert served["failed_steps"] is None
+        assert served["tool_calls"] is None

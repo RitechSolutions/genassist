@@ -3,12 +3,13 @@ import { NodeProps, useReactFlow } from "reactflow";
 import { Play } from "lucide-react";
 import { ChatInputNodeData, SetStateNodeData } from "../../types/nodes";
 import { getNodeColor } from "../../utils/nodeColors";
-import { ParameterSection } from "../../components/custom/ParameterSection";
+import { ParameterBadges, ParameterSection } from "../../components/custom/ParameterSection";
 import { NodeSchema, SchemaField } from "../../types/schemas";
 import BaseNodeContainer from "../BaseNodeContainer";
 import nodeRegistry from "../../registry/nodeRegistry";
 import { Button } from "@/components/button";
 import { useNodeActions } from "../../context/NodeActionsContext";
+import { useReadOnlyCanvas } from "../../context/ReadOnlyCanvasContext";
 
 export const CHAT_INPUT_NODE_TYPE = "chatInputNode";
 
@@ -39,6 +40,7 @@ const ChatInputNode: React.FC<NodeProps<ChatInputNodeData>> = ({
   const nodeDefinition = nodeRegistry.getNodeType(CHAT_INPUT_NODE_TYPE);
   const color = getNodeColor(nodeDefinition.category);
   const nodeActions = useNodeActions();
+  const readOnly = useReadOnlyCanvas();
   const { setNodes } = useReactFlow();
   const [dynamicParams, setDynamicParams] = useState<NodeSchema>(
     data.inputSchema
@@ -152,17 +154,21 @@ const ChatInputNode: React.FC<NodeProps<ChatInputNodeData>> = ({
       >
         {/* Node content */}
         <div className="p-4 mx-0.5 mb-0.5 bg-card rounded-sm">
-          <ParameterSection
-            dynamicParams={dynamicParams}
-            setDynamicParams={setDynamicParams}
-            addItem={addItem}
-            removeItem={removeItem}
-            suggestParams={true}
-            listSuggestedParams={DEFAULT_SUGGESTED_PARAMS}
-            allowStateful={true}
-            allowFilter={true}
-            allowHidden={true}
-          />
+          {readOnly ? (
+            <ParameterBadges params={dynamicParams ?? {}} />
+          ) : (
+            <ParameterSection
+              dynamicParams={dynamicParams}
+              setDynamicParams={setDynamicParams}
+              addItem={addItem}
+              removeItem={removeItem}
+              suggestParams={true}
+              listSuggestedParams={DEFAULT_SUGGESTED_PARAMS}
+              allowStateful={true}
+              allowFilter={true}
+              allowHidden={true}
+            />
+          )}
         </div>
       </BaseNodeContainer>
     </div>
