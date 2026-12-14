@@ -146,3 +146,22 @@ def test_propagated_prompt_caching_diagnostics_do_not_change_node_stats():
     assert annotated["total_nodes_executed"] == plain["total_nodes_executed"] == 2
     assert annotated["nodes"] == plain["nodes"]
     assert annotated["is_success"] == plain["is_success"]
+
+
+_TIMED_PAYLOAD = {
+    "agent_id": _AGENT_ID,
+    "status": "success",
+    "row_agent_response": {"performance_metrics": {"totalExecutionTime": "1234.5"}},
+}
+
+
+def test_the_measured_wait_replaces_the_run_time():
+    assert parse_agent_response_for_stats(_TIMED_PAYLOAD, response_time_ms=2500)["response_ms"] == 2500.0
+
+
+def test_a_zero_wait_is_still_a_wait():
+    assert parse_agent_response_for_stats(_TIMED_PAYLOAD, response_time_ms=0)["response_ms"] == 0.0
+
+
+def test_the_run_time_is_used_when_no_wait_was_measured():
+    assert parse_agent_response_for_stats(_TIMED_PAYLOAD)["response_ms"] == 1234.5

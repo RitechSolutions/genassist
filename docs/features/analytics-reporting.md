@@ -52,7 +52,7 @@ One row per (agent, date). Unique constraint: `(agent_id, stat_date)`.
 | `execution_count` | int | Total agent executions |
 | `success_count` | int | Executions with status "success" or "completed" |
 | `error_count` | int | Executions that errored |
-| `avg_response_ms` | float | Average response time (ms) |
+| `avg_response_ms` | float | Average time a user waited for a reply (ms); run time where no wait was recorded |
 | `min_response_ms` | float | Fastest response (ms) |
 | `max_response_ms` | float | Slowest response (ms) |
 | `total_response_ms` | float | Sum of all response times (used for weighted avg) |

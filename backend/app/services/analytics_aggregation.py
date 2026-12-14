@@ -516,7 +516,9 @@ class AnalyticsAggregationService:
             # Response timing — camelCase keys from row_agent_response.performance_metrics
             row_response = payload.get("row_agent_response") or {}
             perf = row_response.get("performance_metrics") or row_response.get("performanceMetrics") or {}
-            total_ms = perf.get("totalExecutionTime") or perf.get("total_execution_time_ms")
+            total_ms = log.response_time_ms
+            if total_ms is None:
+                total_ms = perf.get("totalExecutionTime") or perf.get("total_execution_time_ms")
             if total_ms is not None:
                 try:
                     ab["response_ms_values"].append(float(total_ms))

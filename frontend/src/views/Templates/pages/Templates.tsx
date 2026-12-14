@@ -25,15 +25,16 @@ import { usePermissions } from "@/context/PermissionContext";
 import { currentTenantIsMaster, userHasPermission } from "@/services/auth";
 import { TemplateCard } from "../components/TemplateCard";
 import { FeaturedTemplate } from "../components/FeaturedTemplate";
+import { UseTemplateDialog } from "../components/UseTemplateDialog";
 import { categoryColor } from "../templateMeta";
 import { templateActionAccess } from "../templateAccess";
 import { deleteConfirmation, withdrawConfirmation } from "../templateCopy";
+import { templatePath } from "../templateDetail";
 import {
   approveTemplate,
   deleteTemplate,
   getReviewQueue,
   getTemplates,
-  installTemplate,
   publishTemplate,
   rejectTemplate,
   removeGlobalTemplate,
@@ -56,7 +57,6 @@ export default function TemplatesPage() {
   const [search, setSearch] = useState("");
   const [tab, setTab] = useState<Tab>("all");
   const [selectedCats, setSelectedCats] = useState<Set<string>>(new Set());
-  const [installingId, setInstallingId] = useState<string | null>(null);
 
   const [reviewItems, setReviewItems] = useState<TemplateListItem[]>([]);
   const [reviewLoading, setReviewLoading] = useState(false);
@@ -75,6 +75,7 @@ export default function TemplatesPage() {
   const [withdrawTarget, setWithdrawTarget] = useState<TemplateListItem | null>(null);
   const [withdrawOpen, setWithdrawOpen] = useState(false);
   const [withdrawing, setWithdrawing] = useState(false);
+  const [useTarget, setUseTarget] = useState<TemplateListItem | null>(null);
 
   const loadTemplates = useCallback(async () => {
     setLoading(true);
@@ -156,21 +157,6 @@ export default function TemplatesPage() {
       else next.add(name);
       return next;
     });
-  };
-
-  const handleUse = async (template: TemplateListItem) => {
-    setInstallingId(template.id);
-    try {
-      const res = await installTemplate(template.id);
-      toast.success(
-        `"${template.title}" added as an inactive draft — review it, then activate or delete it.`
-      );
-      navigate(`/ai-agents/workflow/${res.agent_id}?setup=true`);
-    } catch (err) {
-      toast.error(extractErrorMessage(err, "Failed to create from template"));
-    } finally {
-      setInstallingId(null);
-    }
   };
 
   const openDelete = (template: TemplateListItem) => {
@@ -396,8 +382,8 @@ export default function TemplatesPage() {
             <FeaturedTemplate
               template={featured}
               installs={featured.install_count}
-              onUse={access.use ? handleUse : undefined}
-              installing={installingId === featured.id}
+              href={templatePath(featured.id)}
+              onUse={access.use ? setUseTarget : undefined}
             />
           ) : null}
 
@@ -446,12 +432,12 @@ export default function TemplatesPage() {
                 <TemplateCard
                   key={t.id}
                   template={t}
-                  onUse={access.use ? handleUse : undefined}
+                  href={templatePath(t.id)}
+                  onUse={access.use ? setUseTarget : undefined}
                   onDelete={access.delete ? openDelete : undefined}
                   onPublish={access.publish ? setPublishTarget : undefined}
                   onUnpublish={access.publish ? openWithdraw : undefined}
                   onRemove={canApprove ? setRemoveTarget : undefined}
-                  installing={installingId === t.id}
                 />
               ))}
 
@@ -575,6 +561,8 @@ export default function TemplatesPage() {
           </DialogFooter>
         </DialogContent>
       </Dialog>
+
+      <UseTemplateDialog template={useTarget} onClose={() => setUseTarget(null)} />
     </PageLayout>
   );
 }
