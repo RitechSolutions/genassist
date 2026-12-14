@@ -8,6 +8,7 @@ from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 
+from app.db.transaction_manager import TransactionManager
 from app.modules.data.s3_loaded_files import (
     LOADED_FILES_KEY,
     LoadedFiles,
@@ -358,8 +359,10 @@ class _S3Folder:
             s3_tasks.KnowledgeBaseService: kb_service,
             s3_tasks.DataSourceService: ds_service,
             s3_tasks.AgentRAGServiceManager: self._rag_manager(),
+            TransactionManager: MagicMock(),
         }
-        with patch.object(s3_tasks, "injector") as fake_injector, patch.object(s3_tasks, "S3Client", FakeS3Client):
+        with patch.object(s3_tasks, "injector") as fake_injector, patch.object(s3_tasks, "S3Client", FakeS3Client), \
+                patch.object(s3_tasks, "save_loaded_versions", AsyncMock()):
             fake_injector.get.side_effect = lambda dependency: services[dependency]
             return await s3_tasks.import_s3_files_to_kb_async(kb_id=kb.id)
 

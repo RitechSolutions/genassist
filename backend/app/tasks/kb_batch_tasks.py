@@ -25,6 +25,7 @@ from app.modules.data.s3_sync_failures import (
     failure_reason,
     failures_message,
 )
+from app.modules.data.scheduled_sync_files import S3_LOADED_VERSIONS_KEY, SHAREPOINT_LOADED_VERSIONS_KEY
 from app.modules.data.utils.file_extractor import FileTextExtractor
 from app.services.agent_knowledge import KnowledgeBaseService
 from app.services.AzureStorageService import AzureStorageService
@@ -478,22 +479,38 @@ async def _write_loaded_files(kb_service: KnowledgeBaseService, row, started_kb,
     await kb_service.repository.update(row)
 
 
+LOADED_FILE_RECORD_KEYS = {
+    "s3": (LOADED_FILES_KEY, S3_LOADED_VERSIONS_KEY),
+    "sharepoint": (SHAREPOINT_LOADED_VERSIONS_KEY,),
+}
+
+
 async def keep_loaded_files_on_save(kb_service: KnowledgeBaseService, kb_id, incoming) -> None:
-    """On save, keep the loaded-file versions the KB row holds, or none when the save clears the documents."""
-    if incoming.type != "s3":
+    """On save, keep the loaded-file records the KB row holds, or none when the save clears the documents."""
+    record_keys = LOADED_FILE_RECORD_KEYS.get(incoming.type)
+    if not record_keys:
         return
     current_row = await _current_kb_row(kb_service, kb_id)
     if current_row is None:
         return
-    incoming_metadata = dict(incoming.extra_metadata or {})
-    stored_versions = (current_row.extra_metadata or {}).get(LOADED_FILES_KEY)
-    if save_load_action(current_row, incoming) == "clear":
-        incoming_metadata[LOADED_FILES_KEY] = {}
-    elif stored_versions is None:
-        incoming_metadata.pop(LOADED_FILES_KEY, None)
-    else:
-        incoming_metadata[LOADED_FILES_KEY] = stored_versions
-    incoming.extra_metadata = incoming_metadata
+    documents_cleared = save_load_action(current_row, incoming) == "clear"
+    incoming.extra_metadata = _metadata_with_stored_records(
+        incoming.extra_metadata, current_row.extra_metadata, record_keys, documents_cleared
+    )
+
+
+def _metadata_with_stored_records(incoming_metadata, stored_metadata, record_keys, documents_cleared: bool) -> dict:
+    """The incoming metadata with each record taken from the row, since the form may hold an older copy."""
+    metadata = dict(incoming_metadata or {})
+    stored = stored_metadata or {}
+    for key in record_keys:
+        if documents_cleared:
+            metadata[key] = {}
+        elif stored.get(key) is None:
+            metadata.pop(key, None)
+        else:
+            metadata[key] = stored[key]
+    return metadata
 
 
 def _output_folder(output_path: str) -> str:
