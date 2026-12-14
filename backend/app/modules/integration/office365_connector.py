@@ -1,3 +1,4 @@
+import asyncio
 from contextlib import asynccontextmanager
 from datetime import datetime
 from typing import Optional
@@ -94,6 +95,7 @@ class Office365Connector:
                 await self._list_files_recursive(sub_path, files_accumulator)
             elif "file" in item:
                 files_accumulator.append({
+                    "id": item.get("id"),
                     "name": item["name"],
                     "path": f"{folder_path}/{item['name']}",
                     "download_url": item["@microsoft.graph.downloadUrl"],
@@ -115,6 +117,26 @@ class Office365Connector:
             items.extend(page.get("value", []))
             url = page.get("@odata.nextLink")
         return items
+
+    async def download_file(self, item_id: str) -> bytes:
+        """Download a file by id, so a long run never uses a download link that has expired."""
+        url = f"{self.base_url}/sites/{self.site_id}/drives/{self.drive_id}/items/{item_id}/content"
+        response = await self._get_following_redirects(url)
+        if response.status_code == 401:
+            await self._renew_access_token()
+            response = await self._get_following_redirects(url)
+        if response.status_code != 200:
+            raise Exception(f"Error downloading file: {response.status_code} - {response.text}")
+        return response.content
+
+    async def _get_following_redirects(self, url: str):
+        async with self._session() as client:
+            return await client.get(url, headers=self.headers, follow_redirects=True)
+
+    async def _renew_access_token(self):
+        new_token = await asyncio.to_thread(self.refresh_access_token)
+        if new_token:
+            self.headers = {"Authorization": f"Bearer {new_token}"}
 
     async def get_file_content(self, download_url: str):
         async with self._session() as client:
