@@ -1,4 +1,3 @@
-import json
 import logging
 import os
 import tempfile
@@ -17,6 +16,7 @@ from app.modules.data.load_result import (
     SUCCESSFUL_SYNC_STATUSES,
     article_sync_outcome,
     ensure_has_text,
+    has_text,
     load_document,
 )
 from app.modules.data.manager import AgentRAGServiceManager
@@ -25,7 +25,9 @@ from app.modules.data.scheduled_sync_files import (
     S3_LOADED_VERSIONS_KEY,
     SAVE_EVERY_LOADED_FILES,
     LoadedVersions,
+    remove_emptied_file,
     save_loaded_versions,
+    sync_result_fields,
 )
 from app.modules.data.utils import FileTextExtractor
 from app.schemas.agent_knowledge import KBCreate
@@ -254,6 +256,10 @@ async def import_s3_files_to_kb_async(kb_id: Optional[UUID] = None):
         for file_info in s3_new_files:
             if file_info.get("size", 0) == 0:
                 logger.debug(f"Skipping empty object {file_info['key']}")
+                loaded_versions.forget(file_info["key"])
+                files_deleted += await remove_emptied_file(
+                    rag_manager, kb, document_id(kb.id, file_info["key"]), existing_files, kb_errors
+                )
                 continue
             try:
                 current_file += 1
@@ -296,6 +302,8 @@ async def import_s3_files_to_kb_async(kb_id: Optional[UUID] = None):
                     "kb_id": str(kb.id),
                 }
 
+                if not has_text(extracted_text):
+                    files_deleted += await remove_emptied_file(rag_manager, kb, doc_id, existing_files, kb_errors)
                 ensure_has_text(extracted_text, file_name)
                 warning = await load_document(rag_manager, kb, doc_id, extracted_text, metadata, file_name)
                 if warning:
@@ -317,19 +325,17 @@ async def import_s3_files_to_kb_async(kb_id: Optional[UUID] = None):
 
         # Update last synced time
         logger.debug(f"Updating knowledge base {kb.id} last synced time...")
-        kb_update = json.loads(kb.model_dump_json())
-        kb_update["last_synced"] = datetime.now()
-        kb_update["last_file_date"] = last_file_date
-        kb_update["extra_metadata"] = loaded_versions.metadata_with_versions(kb_update.get("extra_metadata"), listed_keys)
         sync_status, _ = article_sync_outcome(
             sum(1 for file_info in s3_new_files if file_info.get("size", 0) != 0),
             files_added,
             kb_errors[errors_before:],
             had_articles=bool(existing_files),
         )
-        if sync_status in SUCCESSFUL_SYNC_STATUSES:
-            kb_update["last_successful_sync"] = kb_update["last_synced"]
-        await kb_service.update(kb.id, KBCreate(**kb_update))
+        await save_loaded_versions(
+            kb_service, injector.get(TransactionManager), kb, S3_LOADED_VERSIONS_KEY,
+            loaded_versions.versions_of(listed_keys),
+            sync_result_fields(datetime.now(), sync_status in SUCCESSFUL_SYNC_STATUSES, last_file_date),
+        )
         if sync_status not in SUCCESSFUL_SYNC_STATUSES:
             kbs_failed += 1
 

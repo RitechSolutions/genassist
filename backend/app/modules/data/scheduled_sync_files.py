@@ -6,6 +6,7 @@ from typing import Any, Collection, Dict, Mapping, Optional
 from sqlalchemy import select
 
 from app.db.models.knowledge_base import KnowledgeBaseModel
+from app.modules.data.load_result import stores_missed
 from app.modules.data.manager import save_load_action
 
 logger = logging.getLogger(__name__)
@@ -16,9 +17,14 @@ SAVE_EVERY_LOADED_FILES = 25
 
 
 async def save_loaded_versions(
-    kb_service: Any, transactions: Any, started_kb: Any, key: str, versions: Dict[str, str]
+    kb_service: Any,
+    transactions: Any,
+    started_kb: Any,
+    key: str,
+    versions: Dict[str, str],
+    sync_fields: Optional[Mapping[str, Any]] = None,
 ) -> None:
-    """Write the versions onto the current KB row and commit, so a run stopped later keeps them."""
+    """Write the versions and the run's own fields onto the current KB row and commit, keeping changes saved since the run started."""
     try:
         await transactions.commit()
         row = await _current_kb_row(kb_service, started_kb.id)
@@ -26,11 +32,49 @@ async def save_loaded_versions(
             documents_outdated = save_load_action(started_kb, row) == "clear"
             versions_to_keep = {} if documents_outdated else versions
             row.extra_metadata = {**(row.extra_metadata or {}), key: versions_to_keep}
+            for name, value in (sync_fields or {}).items():
+                setattr(row, name, value)
             await kb_service.repository.update(row)
         await transactions.commit()
     except Exception as e:
-        logger.warning(f"Could not save the loaded file versions of KB {started_kb.id}: {e}")
+        logger.warning(f"Could not save the sync result of KB {started_kb.id}: {e}")
         await transactions.rollback()
+
+
+def sync_result_fields(synced_at: Any, succeeded: bool, last_file_date: Any = None) -> Dict[str, Any]:
+    """The fields a scheduled run owns on the KB row; settings saved during the run are left as they are."""
+    fields = {"last_synced": synced_at}
+    if last_file_date is not None:
+        fields["last_file_date"] = last_file_date
+    if succeeded:
+        fields["last_successful_sync"] = synced_at
+    return fields
+
+
+async def remove_emptied_file(
+    rag_manager: Any, kb: Any, document_id: str, stored_document_ids: Collection[str], errors: list
+) -> int:
+    """Remove the stored text of a file with no text left at the source; the number of documents removed."""
+    if document_id not in stored_document_ids:
+        return 0
+    try:
+        failure = _delete_failure(await rag_manager.delete_document(kb, document_id))
+    except Exception as e:
+        failure = str(e) or type(e).__name__
+    if failure:
+        error_msg = f"Could not remove the old text of {document_id}, which has no text left: {failure}"
+        logger.error(error_msg)
+        errors.append(error_msg)
+        return 0
+    return 1
+
+
+def _delete_failure(result: Optional[Mapping[str, bool]]) -> Optional[str]:
+    """Why a delete did not remove the document from every store; None when it did."""
+    if not result:
+        return "no store answered"
+    stores_kept = stores_missed(result)
+    return f"still in {', '.join(stores_kept)}" if stores_kept else None
 
 
 async def _current_kb_row(kb_service: Any, kb_id: Any) -> Optional[KnowledgeBaseModel]:
@@ -54,7 +98,6 @@ class LoadedVersions:
         stored_document_ids: Collection[str],
         loaded_by_another_sync: Optional[Mapping[str, str]] = None,
     ):
-        self._key = key
         self._versions: Dict[str, str] = dict((extra_metadata or {}).get(key) or {})
         self._stored_document_ids = set(stored_document_ids)
         self._loaded_by_another_sync = dict(loaded_by_another_sync or {})
@@ -79,9 +122,3 @@ class LoadedVersions:
         """The versions of the files still listed; files gone from the source are dropped."""
         listed = set(listed_paths)
         return {path: version for path, version in self._versions.items() if path in listed}
-
-    def metadata_with_versions(
-        self, extra_metadata: Optional[Mapping[str, Any]], listed_paths: Collection[str]
-    ) -> Dict[str, Any]:
-        """The knowledge base's metadata with the versions of the files still listed."""
-        return {**(extra_metadata or {}), self._key: self.versions_of(listed_paths)}

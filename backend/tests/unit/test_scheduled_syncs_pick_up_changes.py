@@ -12,7 +12,7 @@ from app.db.transaction_manager import TransactionManager
 from app.modules.data.scheduled_sync_files import LoadedVersions, save_loaded_versions
 from app.modules.integration.office365_connector import Office365Connector
 from app.schemas.agent_knowledge import KBRead
-from app.tasks import s3_tasks, sharepoint_tasks
+from app.tasks import kb_batch_tasks, s3_tasks, sharepoint_tasks
 
 FIRST_UPLOAD = "2026-11-07T09:00:00+00:00"
 LATER_UPLOAD = "2026-11-21T09:00:00+00:00"
@@ -32,6 +32,8 @@ class _KnowledgeBase:
         self.refused: set = set()
         self.partly_refused: set = set()
         self.stop_after_loads = None
+        self.sync_fields: dict = {}
+        self.delete_answer = {"vector": True}
 
     def row(self) -> KBRead:
         return KBRead(
@@ -52,9 +54,13 @@ class _KnowledgeBase:
             return {"vector": True}
 
         async def delete_document(kb, doc_id):
+            if isinstance(self.delete_answer, Exception):
+                raise self.delete_answer
+            if self.delete_answer != {"vector": True}:
+                return self.delete_answer
             self.documents.pop(doc_id, None)
             self.deleted.append(doc_id)
-            return {"vector": True}
+            return self.delete_answer
 
         return SimpleNamespace(
             get_document_ids=AsyncMock(side_effect=lambda kb: list(self.documents)),
@@ -69,8 +75,9 @@ class _KnowledgeBase:
         row = self.row()
         return SimpleNamespace(get_by_id=AsyncMock(return_value=row), update=AsyncMock(side_effect=update))
 
-    async def save_versions(self, kb_service, transactions, kb_id, key, versions):
+    async def save_versions(self, kb_service, transactions, started_kb, key, versions, sync_fields=None):
         self.extra_metadata = {**self.extra_metadata, key: versions}
+        self.sync_fields = dict(sync_fields or {})
 
     def forget_calls(self):
         self.loaded, self.deleted = [], []
@@ -122,19 +129,25 @@ class _Bucket:
         return FakeS3Client
 
 
-async def _run_s3_sync(kb: _KnowledgeBase, bucket: _Bucket) -> dict:
+async def _run_s3_sync(kb: _KnowledgeBase, bucket: _Bucket, saved_row=None) -> dict:
+    """Run the scheduled S3 sync; with saved_row, its results are saved onto that row by the real save."""
     data_source = SimpleNamespace(
         name="Acme bucket", source_type="s3",
         connection_data={"prefix": "", "bucket_name": "acme", "access_key": "k", "secret_key": "s", "region": "us-east-1"},
     )
+    kb_service = kb.kb_service()
+    save = kb.save_versions
+    if saved_row is not None:
+        kb_service.repository = _kb_service_holding(saved_row).repository
+        save = save_loaded_versions
     services = {
-        s3_tasks.KnowledgeBaseService: kb.kb_service(),
+        s3_tasks.KnowledgeBaseService: kb_service,
         s3_tasks.DataSourceService: SimpleNamespace(get_by_id=AsyncMock(return_value=data_source)),
         s3_tasks.AgentRAGServiceManager: kb.rag_manager(),
-        TransactionManager: SimpleNamespace(),
+        TransactionManager: _transactions([]),
     }
     with patch.object(s3_tasks, "injector") as fake_injector, patch.object(s3_tasks, "S3Client", bucket.client_class()), \
-            patch.object(s3_tasks, "save_loaded_versions", kb.save_versions):
+            patch.object(s3_tasks, "save_loaded_versions", save):
         fake_injector.get.side_effect = lambda dependency: services[dependency]
         return await s3_tasks.import_s3_files_to_kb_async(kb_id=kb.id)
 
@@ -296,11 +309,11 @@ class _SharePointFolder:
     def connector(self):
         connector = MagicMock()
         connector.list_files = AsyncMock(side_effect=lambda: {"files": [
-            {"name": name, "path": f"docs/{name}", "download_url": name, "last_modified": modified_at,
+            {"id": name, "name": name, "path": f"docs/{name}", "download_url": name, "last_modified": modified_at,
              "size": len(text), "ctag": ctag}
             for name, (text, modified_at, ctag) in sorted(self.files.items())
         ]})
-        connector.get_file_content = AsyncMock(side_effect=lambda url: self.files[url][0].encode())
+        connector.download_file = AsyncMock(side_effect=lambda item_id: self.files[item_id][0].encode())
         return connector
 
 
@@ -367,12 +380,7 @@ def _connector_listing(pages_by_url: dict) -> Office365Connector:
     client = SimpleNamespace(get=AsyncMock(side_effect=lambda url, headers=None: SimpleNamespace(
         status_code=200, json=lambda: pages_by_url[url], text=""
     )))
-
-    @asynccontextmanager
-    async def session():
-        yield client
-
-    connector._session = session
+    connector._session = _session_with(client)
     return connector
 
 
@@ -400,6 +408,69 @@ async def test_sharepoint_listing_gives_what_tells_an_edited_file_apart():
 
     listed = result["files"][0]
     assert (listed["last_modified"], listed["size"], listed["ctag"]) == (LATER_UPLOAD, 12, "c2")
+
+
+ITEM_CONTENT_URL = "https://graph.microsoft.com/v1.0/sites/site/drives/drive/items/item-1/content"
+
+
+def _connector_downloading(answers: list) -> tuple[Office365Connector, list]:
+    connector = _connector_listing({})
+    requests = []
+
+    async def get(url, headers=None, follow_redirects=False):
+        requests.append((url, headers["Authorization"], follow_redirects))
+        status_code, body = answers.pop(0)
+        return SimpleNamespace(status_code=status_code, content=body, text="")
+
+    connector._session = _session_with(SimpleNamespace(get=get))
+    return connector, requests
+
+
+def _session_with(client):
+    @asynccontextmanager
+    async def session():
+        yield client
+
+    return session
+
+
+@pytest.mark.asyncio
+async def test_sharepoint_listing_gives_the_id_a_file_is_downloaded_by():
+    first_page_url = "https://graph.microsoft.com/v1.0/sites/site/drives/drive/root:/docs:/children"
+    connector = _connector_listing({first_page_url: {"value": [_graph_item("a.txt", id="item-1")]}})
+
+    result = await connector.list_files(folder_path="docs")
+
+    assert result["files"][0]["id"] == "item-1"
+
+
+@pytest.mark.asyncio
+async def test_sharepoint_download_asks_for_the_file_by_id_when_it_is_needed():
+    connector, requests = _connector_downloading([(200, b"new text")])
+
+    content = await connector.download_file("item-1")
+
+    assert content == b"new text"
+    assert requests == [(ITEM_CONTENT_URL, "Bearer token", True)]
+
+
+@pytest.mark.asyncio
+async def test_sharepoint_download_signs_in_again_when_the_sign_in_expired_during_the_run():
+    connector, requests = _connector_downloading([(401, b""), (200, b"new text")])
+
+    with patch.object(connector, "refresh_access_token", return_value="renewed"):
+        content = await connector.download_file("item-1")
+
+    assert content == b"new text"
+    assert [authorization for _, authorization, _ in requests] == ["Bearer token", "Bearer renewed"]
+
+
+@pytest.mark.asyncio
+async def test_sharepoint_download_reports_a_file_it_still_cannot_get():
+    connector, _ = _connector_downloading([(401, b""), (401, b"")])
+
+    with patch.object(connector, "refresh_access_token", return_value=None), pytest.raises(Exception, match="401"):
+        await connector.download_file("item-1")
 
 
 @pytest.mark.asyncio
@@ -504,3 +575,168 @@ def test_a_file_loaded_by_another_sync_at_the_same_version_is_not_loaded_again()
 
     assert not versions.needs_loading("a.txt", "KB:1#a.txt", "v1")
     assert versions.needs_loading("a.txt", "KB:1#a.txt", "v2")
+
+
+@pytest.mark.asyncio
+async def test_s3_sync_removes_the_old_text_of_a_file_emptied_in_the_bucket():
+    kb, bucket = _KnowledgeBase("s3"), _Bucket()
+    bucket.upload("docs/prices.txt", "delivery costs 1.50")
+    bucket.upload("docs/hours.txt", "open 8 to 6")
+    await _run_s3_sync(kb, bucket)
+    kb.forget_calls()
+
+    bucket.upload("docs/prices.txt", "", modified_at=LATER_UPLOAD, etag='"v2"')
+    result = await _run_s3_sync(kb, bucket)
+    removed = list(kb.deleted)
+    kb.forget_calls()
+    await _run_s3_sync(kb, bucket)
+
+    assert removed == [kb.id_of("docs/prices.txt")]
+    assert result["files_deleted"] == 1
+    assert set(kb.documents) == {kb.id_of("docs/hours.txt")}
+    assert set(kb.extra_metadata["s3_scheduled_loaded_files"]) == {"docs/hours.txt"}
+    assert kb.loaded == [] and kb.deleted == []
+
+
+@pytest.mark.asyncio
+async def test_sharepoint_sync_removes_the_old_text_of_a_file_emptied_in_the_folder():
+    kb = _KnowledgeBase("sharepoint", urls=["https://acme.sharepoint.com/sites/help/Shared Documents/docs"])
+    folder = _SharePointFolder()
+    folder.upload("prices.txt", "delivery costs 1.50")
+    folder.upload("hours.txt", "open 8 to 6")
+    await _run_sharepoint_sync(kb, folder)
+    kb.forget_calls()
+
+    folder.upload("prices.txt", "", modified_at=LATER_UPLOAD, ctag="c2")
+    result = await _run_sharepoint_sync(kb, folder)
+
+    assert kb.deleted == [kb.id_of("docs/prices.txt")]
+    assert result["files_deleted"] == 1
+    assert set(kb.documents) == {kb.id_of("docs/hours.txt")}
+
+
+@pytest.mark.asyncio
+async def test_s3_sync_keeps_settings_saved_during_the_run_and_empties_the_record():
+    kb, bucket = _KnowledgeBase("s3"), _Bucket()
+    bucket.upload("docs/hours.txt", "open 8 to 6")
+    saved_during_run = _kb_settings(
+        rag_config={"vector": {"enabled": True, "chunk_size": 800}}, extra_metadata={"processing_mode": "extract"}
+    )
+    saved_during_run.sync_source_id = uuid.uuid4()
+
+    result = await _run_s3_sync(kb, bucket, saved_row=saved_during_run)
+
+    assert saved_during_run.rag_config == {"vector": {"enabled": True, "chunk_size": 800}}
+    assert saved_during_run.extra_metadata == {"processing_mode": "extract", "s3_scheduled_loaded_files": {}}
+    assert saved_during_run.last_synced is not None
+    assert saved_during_run.last_successful_sync == saved_during_run.last_synced
+    assert result["kbs_failed"] == 0
+
+
+@pytest.mark.asyncio
+async def test_sharepoint_sync_saves_only_its_own_fields():
+    kb = _KnowledgeBase("sharepoint", urls=["https://acme.sharepoint.com/sites/help/Shared Documents/docs"])
+    folder = _SharePointFolder()
+    folder.upload("hours.txt", "open 8 to 6")
+
+    await _run_sharepoint_sync(kb, folder)
+
+    assert set(kb.sync_fields) == {"last_synced", "last_file_date", "last_successful_sync"}
+    assert kb.extra_metadata["sharepoint_scheduled_loaded_files"] == {"docs/hours.txt": f"{FIRST_UPLOAD}|11|c1"}
+
+
+@pytest.mark.asyncio
+async def test_saving_the_sync_result_keeps_what_was_saved_during_the_run():
+    row = _kb_settings(extra_metadata={}, description="edited during the run")
+
+    await save_loaded_versions(
+        _kb_service_holding(row), _transactions([]), _kb_settings(description="before the run"),
+        "s3_scheduled_loaded_files", {"a.txt": "v1"}, {"last_synced": "now"},
+    )
+
+    assert row.description == "edited during the run"
+    assert row.last_synced == "now"
+    assert row.extra_metadata == {"s3_scheduled_loaded_files": {"a.txt": "v1"}}
+
+
+async def _save_form(kb_type, stored_metadata, form_metadata, form_source_id=SOURCE_ID):
+    row = SimpleNamespace(
+        type=kb_type, rag_config=VECTOR_CONFIG, sync_source_id=SOURCE_ID, urls=None, extra_metadata=stored_metadata
+    )
+    form = SimpleNamespace(
+        type=kb_type, rag_config=VECTOR_CONFIG, sync_source_id=form_source_id, urls=None, extra_metadata=form_metadata
+    )
+    with patch.object(kb_batch_tasks, "_current_kb_row", AsyncMock(return_value=row)):
+        await kb_batch_tasks.keep_loaded_files_on_save(MagicMock(), uuid.uuid4(), form)
+    return form.extra_metadata
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("kb_type, key", [
+    ("s3", "s3_scheduled_loaded_files"),
+    ("sharepoint", "sharepoint_scheduled_loaded_files"),
+])
+async def test_a_form_opened_before_a_run_keeps_the_run_s_record_on_save(kb_type, key):
+    saved = await _save_form(kb_type, {key: {"docs/a.txt": "v1"}}, {"processing_mode": "extract"})
+
+    assert saved == {key: {"docs/a.txt": "v1"}, "processing_mode": "extract"}
+
+
+@pytest.mark.asyncio
+async def test_a_form_save_that_clears_the_documents_empties_the_run_s_record():
+    saved = await _save_form("s3", {"s3_scheduled_loaded_files": {"docs/a.txt": "v1"}}, {}, form_source_id=uuid.uuid4())
+
+    assert saved["s3_scheduled_loaded_files"] == {}
+
+
+@pytest.mark.asyncio
+async def test_s3_sync_removes_the_old_text_of_a_file_left_with_no_readable_text():
+    kb, bucket = _KnowledgeBase("s3"), _Bucket()
+    bucket.upload("docs/prices.txt", "delivery costs 1.50")
+    await _run_s3_sync(kb, bucket)
+    kb.forget_calls()
+
+    bucket.upload("docs/prices.txt", " \n \n", modified_at=LATER_UPLOAD, etag='"v2"')
+    result = await _run_s3_sync(kb, bucket)
+
+    assert kb.deleted == [kb.id_of("docs/prices.txt")]
+    assert kb.documents == {}
+    assert result["files_deleted"] == 1
+    assert any("prices.txt has no readable text" in error for error in result["errors"])
+
+
+@pytest.mark.asyncio
+async def test_sharepoint_sync_removes_the_old_text_of_a_file_left_with_no_readable_text():
+    kb = _KnowledgeBase("sharepoint", urls=["https://acme.sharepoint.com/sites/help/Shared Documents/docs"])
+    folder = _SharePointFolder()
+    folder.upload("prices.txt", "delivery costs 1.50")
+    await _run_sharepoint_sync(kb, folder)
+    kb.forget_calls()
+
+    folder.upload("prices.txt", " \n \n", modified_at=LATER_UPLOAD, ctag="c2")
+    result = await _run_sharepoint_sync(kb, folder)
+
+    assert kb.deleted == [kb.id_of("docs/prices.txt")]
+    assert kb.documents == {}
+    assert result["files_deleted"] == 1
+    assert any("prices.txt has no readable text" in error for error in result["errors"])
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("delete_answer, reason", [
+    ({"vector": False}, "still in vector"),
+    ({}, "no store answered"),
+    (TimeoutError(), "TimeoutError"),
+])
+async def test_s3_sync_reports_old_text_of_an_emptied_file_it_could_not_remove(delete_answer, reason):
+    kb, bucket = _KnowledgeBase("s3"), _Bucket()
+    bucket.upload("docs/prices.txt", "delivery costs 1.50")
+    await _run_s3_sync(kb, bucket)
+
+    kb.delete_answer = delete_answer
+    bucket.upload("docs/prices.txt", "", modified_at=LATER_UPLOAD, etag='"v2"')
+    result = await _run_s3_sync(kb, bucket)
+
+    assert result["files_deleted"] == 0
+    assert any("Could not remove the old text" in error and reason in error for error in result["errors"])
+    assert kb.id_of("docs/prices.txt") in kb.documents

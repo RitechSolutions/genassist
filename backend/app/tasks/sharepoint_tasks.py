@@ -1,4 +1,3 @@
-import json
 import logging
 from datetime import datetime, timezone
 from typing import Optional
@@ -15,6 +14,7 @@ from app.modules.data.load_result import (
     SUCCESSFUL_SYNC_STATUSES,
     article_sync_outcome,
     ensure_has_text,
+    has_text,
     load_document,
 )
 from app.modules.data.manager import AgentRAGServiceManager
@@ -22,11 +22,12 @@ from app.modules.data.scheduled_sync_files import (
     SAVE_EVERY_LOADED_FILES,
     SHAREPOINT_LOADED_VERSIONS_KEY,
     LoadedVersions,
+    remove_emptied_file,
     save_loaded_versions,
+    sync_result_fields,
 )
 from app.modules.data.utils import FileTextExtractor
 from app.modules.integration.office365_connector import Office365Connector
-from app.schemas.agent_knowledge import KBCreate
 from app.services.agent_knowledge import KnowledgeBaseService
 from app.services.app_settings import AppSettingsService
 from app.services.datasources import DataSourceService
@@ -224,11 +225,13 @@ async def import_sharepoint_files_to_kb_async(kb_id: Optional[UUID] = None):
             for file_info in new_files:
                 try:
                     loaded_versions.forget(file_info["path"])
-                    file_content = await sp_client.get_file_content(
-                        file_info["download_url"])
+                    file_content = await sp_client.download_file(file_info["id"])
                     if len(file_content) == 0:
                         logger.warning(
                             f"File {file_info.get('name', '')} has no content, skipping...")
+                        files_deleted_tot += await remove_emptied_file(
+                            rag_manager, kb, _document_id(kb.id, file_info["path"]), existing_files, errors
+                        )
                         continue
 
                     # Use the filename's suffix to indentify the type (e.g., .docx)
@@ -246,6 +249,8 @@ async def import_sharepoint_files_to_kb_async(kb_id: Optional[UUID] = None):
                     }
 
                     document_name = file_info.get("name", doc_id)
+                    if not has_text(extracted_text):
+                        files_deleted_tot += await remove_emptied_file(rag_manager, kb, doc_id, existing_files, errors)
                     ensure_has_text(extracted_text, document_name)
                     warning = await load_document(rag_manager, kb, doc_id, extracted_text, metadata, document_name)
                     if warning:
@@ -266,21 +271,18 @@ async def import_sharepoint_files_to_kb_async(kb_id: Optional[UUID] = None):
                         f"Error processing {file_info.get('path', '<unknown>')}: {str(e)}")
 
             # ---- update KB sync timestamps ----
-            kb_update = json.loads(kb.model_dump_json())
-            kb_update["last_synced"] = datetime.now(timezone.utc)
-            kb_update["last_file_date"] = datetime.now(timezone.utc)
-            kb_update["extra_metadata"] = loaded_versions.metadata_with_versions(
-                kb_update.get("extra_metadata"), listed_paths
-            )
             sync_status, _ = article_sync_outcome(
                 len(new_files),
                 files_added_tot - files_added_before,
                 errors[errors_before:],
                 had_articles=bool(existing_files),
             )
-            if sync_status in SUCCESSFUL_SYNC_STATUSES:
-                kb_update["last_successful_sync"] = kb_update["last_synced"]
-            await kb_service.update(kb.id, KBCreate(**kb_update))
+            synced_at = datetime.now(timezone.utc)
+            await save_loaded_versions(
+                kb_service, injector.get(TransactionManager), kb, SHAREPOINT_LOADED_VERSIONS_KEY,
+                loaded_versions.versions_of(listed_paths),
+                sync_result_fields(synced_at, sync_status in SUCCESSFUL_SYNC_STATUSES, last_file_date=synced_at),
+            )
             if sync_status not in SUCCESSFUL_SYNC_STATUSES:
                 kbs_failed += 1
 
