@@ -11,6 +11,7 @@ from app.schemas.agent_security_settings import (
     AgentSecuritySettingsUpdate,
 )
 from app.schemas.common import PaginatedResponse
+from app.core.utils.html_utils import clean_disclaimer_html
 
 
 class AgentBase(BaseModel):
@@ -46,6 +47,11 @@ class AgentBase(BaseModel):
     workflow_id: Optional[UUID] = None
     llm_analyst_id: Optional[UUID] = None
 
+    @field_validator("input_disclaimer_html")
+    @classmethod
+    def clean_input_disclaimer_html(cls, v: Optional[str]) -> Optional[str]:
+        return clean_disclaimer_html(v)
+
 
 class AgentCreate(AgentBase):
     id: Optional[UUID] = None
@@ -69,6 +75,11 @@ class AgentUpdate(BaseModel):
     security_settings: Optional[AgentSecuritySettingsUpdate] = None
 
     model_config = ConfigDict(extra='ignore', from_attributes=True)
+
+    @field_validator("input_disclaimer_html")
+    @classmethod
+    def clean_input_disclaimer_html(cls, v: Optional[str]) -> Optional[str]:
+        return clean_disclaimer_html(v)
 
 
 class AgentRead(AgentBase):

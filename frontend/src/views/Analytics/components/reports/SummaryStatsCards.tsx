@@ -110,7 +110,7 @@ function buildMetrics(
     {
       label: "Avg Response Time",
       value: responseMs != null ? (responseMs < 1000 ? `${Math.round(responseMs)} ms` : `${(responseMs / 1000).toFixed(1)}s`) : "—",
-      description: "Average time from request to response. Green < 3s, amber 3-10s, red > 10s.",
+      description: "Average time a user waited for a reply. Green < 3s, amber 3-10s, red > 10s.",
       color: responseMs != null ? getResponseTimeColor(responseMs) : undefined,
       delta:
         responseMs != null && previous?.avg_response_ms != null

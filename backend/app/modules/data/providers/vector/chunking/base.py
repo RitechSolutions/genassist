@@ -33,6 +33,8 @@ class ChunkConfig(BaseModel):
     @field_validator('chunk_overlap')
     @classmethod
     def validate_chunk_overlap(cls, v, info):
+        if info.data and info.data.get('type') == 'simple':
+            return 0  # Simple chunks have no overlap
         if info.data and 'chunk_size' in info.data and v >= info.data['chunk_size']:
             raise ValueError('chunk_overlap must be less than chunk_size')
         return v

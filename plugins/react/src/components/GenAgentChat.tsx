@@ -18,6 +18,7 @@ import { BubbleDock } from './BubbleDock';
 import DynamicFormMessage from './DynamicFormMessage';
 import { LanguageSelector } from './LanguageSelector';
 import chatLogo from '../assets/chat-logo.png';
+import { cleanDisclaimerHtml } from '../utils/disclaimerHtml';
 
 import {
   resolveLanguage,
@@ -1289,9 +1290,10 @@ export const GenAgentChat: React.FC<GenAgentChatProps> = ({
     autoResizeTextArea();
   }, [inputValue, textAreaMaxHeightCalculated]);
 
-  const showAgentDisclaimer = Boolean(inputDisclaimerHtml);
+  const cleanedDisclaimerHtml = useMemo(() => cleanDisclaimerHtml(inputDisclaimerHtml), [inputDisclaimerHtml]);
+  const showAgentDisclaimer = Boolean(cleanedDisclaimerHtml);
   const agentDisclaimerContent = showAgentDisclaimer && (
-    <span dangerouslySetInnerHTML={{ __html: inputDisclaimerHtml! }} />
+    <span dangerouslySetInnerHTML={{ __html: cleanedDisclaimerHtml }} />
   );
 
   const floatingContainerStyle = getFloatingContainerStyle({

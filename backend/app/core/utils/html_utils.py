@@ -1,5 +1,13 @@
 import re
 
+import nh3
+
+_DISCLAIMER_TAGS = {"a", "b", "strong", "i", "em", "u", "br", "p", "div", "span"}
+_DISCLAIMER_ATTRIBUTES = {"a": {"href", "title"}, "span": {"style"}}
+_DISCLAIMER_ATTRIBUTE_VALUES = {"a": {"target": {"_blank"}}}
+_DISCLAIMER_URL_SCHEMES = {"http", "https", "mailto", "tel"}
+_DISCLAIMER_STYLE_PROPERTIES = {"font-size"}
+
 # Strips the optional title from an inline link: [text](url "title") -> [text](url)
 _LINK_TITLE_RE = re.compile(r'(\]\(\S+?)\s+"[^"]*"(\))')
 
@@ -43,3 +51,17 @@ def html2plaintext(html: str) -> str:
     text = soup.get_text(separator="\n")
     text = re.sub(r"\n\s*\n", "\n\n", text)
     return text.strip()
+
+
+def clean_disclaimer_html(html: str | None) -> str | None:
+    """Keep only the formatting the disclaimer editor supports: bold, font size, line breaks and links."""
+    if html is None:
+        return None
+    return nh3.clean(
+        html,
+        tags=_DISCLAIMER_TAGS,
+        attributes=_DISCLAIMER_ATTRIBUTES,
+        tag_attribute_values=_DISCLAIMER_ATTRIBUTE_VALUES,
+        url_schemes=_DISCLAIMER_URL_SCHEMES,
+        filter_style_properties=_DISCLAIMER_STYLE_PROPERTIES,
+    )

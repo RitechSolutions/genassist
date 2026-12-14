@@ -65,6 +65,7 @@ export const fetchTranscripts = async (
     from_date?: string;
     to_date?: string;
     exclude_empty?: boolean;
+    replyFilters?: Record<string, string | null>;
   } = {},
 ): Promise<FetchTranscriptsResult> => {
   try {
@@ -72,7 +73,7 @@ export const fetchTranscripts = async (
       limit, skip, sentiment, hostility_neutral_max, hostility_positive_max,
       include_feedback, conversation_status, conversation_topics, conversation_subtopics, order_by, sort_direction,
       agent_id, operator_id, workflow_id, scoreFilters, from_date, to_date, exclude_empty, id_suffix,
-      custom_attributes, search,
+      custom_attributes, search, replyFilters,
     } = params;
 
     let url = "conversations/";
@@ -115,6 +116,11 @@ export const fetchTranscripts = async (
     if (scoreFilters) {
       Object.entries(scoreFilters).forEach(([key, val]) => {
         if (val !== undefined) queryParams.append(key, String(val));
+      });
+    }
+    if (replyFilters) {
+      Object.entries(replyFilters).forEach(([key, val]) => {
+        if (val !== null) queryParams.append(key, val);
       });
     }
     if (custom_attributes && Object.keys(custom_attributes).length > 0) {
