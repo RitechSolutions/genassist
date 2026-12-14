@@ -963,3 +963,31 @@ class TestPromoteCandidate:
         # v1 upload, v2 candidate, v3 the edit, v4 the edit on top of the promoted candidate
         assert [v.source for v in versions] == ["upload", "training", "edit", "edit"]
         _assert_row_mirrors(model, versions[-1])
+
+    @pytest.mark.asyncio
+    async def test_promote_without_metrics_takes_the_runs_file_but_not_its_scores(self, sessions, no_file_reads):
+        from app.schemas.ml_model_pipeline import MLModelPipelineRunPromote
+
+        async with sessions() as session:
+            service, models, manager = _promote_service(session)
+            model = await models.create(_create(), training_metrics={"r2": 0.7})
+            run, candidate = await _trained_run(session, models, model)
+            await session.commit()
+
+            result = await service.promote_run(model.id, run.id, MLModelPipelineRunPromote(update_metrics=False))
+            await session.commit()
+            model = await models.get_by_id(model.id)
+            await session.refresh(model)
+            versions = await _versions(session, model.id)
+            await session.refresh(candidate)
+
+        assert result["model_updated"] is True
+        assert str(model.pkl_file_id) == str(candidate.pkl_file_id)
+        # Neither the run's scores nor the previous file's.
+        assert not model.training_metrics
+        # The candidate keeps the scores it trained with; the edit on top has none.
+        assert candidate.training_metrics == {"r2": 0.9}
+        assert [v.source for v in versions] == ["upload", "training", "edit"]
+        assert model.active_version_id == versions[-1].id
+        _assert_row_mirrors(model, versions[-1])
+        manager.invalidate_model.assert_called_once_with(model.id)

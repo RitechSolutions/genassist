@@ -437,13 +437,20 @@ class MLModelPipelineRunService:
             # Active. It carries the run's file, inputs and scores, so no new
             # version is recorded for them.
             await self.model_service.versions.activate(model_id, candidate.id)
+            follow_up = {}
             merged_params = model_updates.get("inference_params", candidate.inference_params)
             if merged_params != candidate.inference_params:
                 # Inference settings changed on the model since the run (an edit
                 # after training) still apply, as a version on top of the run's.
+                follow_up["inference_params"] = merged_params
+            # update_metrics=False: the model takes the run's file without its
+            # scores, so it ends with none, as a file switch without metrics does.
+            cleared_metrics = {} if not promote_data.update_metrics and candidate.training_metrics else None
+            if follow_up or cleared_metrics is not None:
                 await self.model_service.update(
                     model_id,
-                    MLModelUpdate(inference_params=merged_params),
+                    MLModelUpdate(**follow_up),
+                    training_metrics=cleared_metrics,
                     version_origin=VersionOrigin(source="edit"),
                 )
             self.model_manager.invalidate_model(model_id)
