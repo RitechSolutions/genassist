@@ -53,7 +53,7 @@ class _Web(httpx.AsyncBaseTransport):
         return await self._real.handle_async_request(request)
 
 
-async def _load(files, service, handler=None, requests=None):
+async def _load(files, service, handler=None, requests=None, store_links=frozenset()):
     """Index the files; with a handler, files.example.com answers from it."""
     manager = AgentRAGServiceManager()
     extractor = SimpleNamespace(extract=MagicMock(side_effect=lambda path: open(path).read()))
@@ -70,7 +70,7 @@ async def _load(files, service, handler=None, requests=None):
     for p in patches:
         p.start()
     try:
-        return await manager.load_knowledge_items([_file_kb(files)], action="update")
+        return await manager.load_knowledge_items([_file_kb(files)], action="update", store_links=store_links)
     finally:
         for p in patches:
             p.stop()
@@ -239,14 +239,59 @@ def internal_store(monkeypatch):
 
 
 @pytest.mark.asyncio
-async def test_a_stored_file_on_the_configured_internal_store_is_downloaded(internal_store):
+async def test_a_link_the_server_built_for_a_stored_file_may_use_the_internal_store(internal_store):
     download = AsyncMock()
     stored = {"file_url": STORE_LINK, "storage_provider": "s3", "original_file_name": "hours.txt"}
 
     with patch.object(manager_module, "_download_checked_link", new=download):
-        await _load([stored], _store())
+        await _load([stored], _store(), store_links=frozenset({STORE_LINK}))
 
     assert download.await_args.kwargs["store"] == frozenset({("minio.internal", 9000)})
+
+
+@pytest.mark.asyncio
+async def test_a_stored_file_item_the_client_wrote_cannot_read_the_internal_store(internal_store):
+    connect = AsyncMock()
+    hand_built = {
+        "file_url": "http://minio.internal:9000/genassist-bucket/tenants/other/kb/contract.txt",
+        "storage_provider": "s3",
+        "original_file_name": "contract.txt",
+    }
+
+    with patch.object(httpcore.AnyIOBackend, "connect_tcp", new=connect):
+        results = await _load([hand_built], _store(), store_links=frozenset({STORE_LINK}))
+
+    connect.assert_not_awaited()
+    assert results[0]["error"] == FILE_LINK_NOT_ALLOWED
+
+
+@pytest.mark.asyncio
+async def test_a_store_link_that_redirects_is_not_followed(internal_store, tmp_path):
+    requests = []
+
+    def redirect(request):
+        requests.append(str(request.url))
+        return httpx.Response(302, headers={"location": "http://minio.internal:9000/genassist-bucket/private.txt"})
+
+    transport = httpx.MockTransport(redirect)
+    with patch.object(manager_module, "_checked_address_transport", new=lambda *_: transport), pytest.raises(
+        FileLinkNotAllowedError
+    ):
+        await manager_module._download_checked_link(STORE_LINK, str(tmp_path / "f"), store=_storage_endpoints())
+
+    assert requests == [STORE_LINK]
+
+
+@pytest.mark.asyncio
+async def test_a_public_link_that_redirects_to_the_store_is_refused(internal_store):
+    connect = AsyncMock()
+    redirect = lambda request: httpx.Response(302, headers={"location": STORE_LINK})  # noqa: E731
+
+    with patch.object(httpcore.AnyIOBackend, "connect_tcp", new=connect):
+        results = await _load([PUBLIC_LINK], _store(), handler=redirect)
+
+    connect.assert_not_awaited()
+    assert results[0]["error"] == FILE_LINK_NOT_ALLOWED
 
 
 @pytest.mark.asyncio
@@ -278,6 +323,14 @@ async def test_a_plain_link_to_the_configured_store_is_refused(internal_store):
     assert results[0]["error"] == FILE_LINK_NOT_ALLOWED
 
 
+def test_the_endpoint_for_every_aws_service_is_not_treated_as_the_store(monkeypatch):
+    monkeypatch.setattr(manager_module.file_storage_settings, "AWS_S3_ENDPOINT_URL", None)
+    monkeypatch.delenv("AWS_ENDPOINT_URL_S3", raising=False)
+    monkeypatch.setenv("AWS_ENDPOINT_URL", "http://emulator.internal:4566")
+
+    assert _storage_endpoints() == frozenset()
+
+
 def test_the_store_endpoint_is_read_from_boto3s_endpoint_variable(monkeypatch):
     monkeypatch.setattr(manager_module.file_storage_settings, "AWS_S3_ENDPOINT_URL", None)
     monkeypatch.delenv("AWS_ENDPOINT_URL", raising=False)
@@ -302,6 +355,28 @@ def test_an_internal_ipv4_address_inside_ipv6_is_blocked(address):
     assert _is_blocked_ip(address)
 
 
-@pytest.mark.parametrize("address", ["64:ff9b::808:808", "2002:808:808::", "2606:4700::1111", "8.8.8.8"])
+# 6to4 (2002::/16) is left out: from Python 3.12.4 on it is never global, so it is always blocked
+@pytest.mark.parametrize("address", ["64:ff9b::808:808", "2606:4700::1111", "8.8.8.8"])
 def test_a_public_address_is_not_blocked(address):
     assert not _is_blocked_ip(address)
+
+
+@pytest.mark.asyncio
+async def test_only_links_built_from_a_stored_file_of_this_tenant_are_returned_as_store_links():
+    from app.services.agent_knowledge_utils import populate_remote_file_metadata
+
+    stored_id = "0d5e2a71-6c3b-4f8e-9a14-2b7c9e0f4d63"
+    files = [
+        {"file_id": stored_id, "file_url": "http://minio.internal:9000/other/contract.txt"},
+        {"storage_provider": "s3", "file_url": "http://minio.internal:9000/hand-written.txt"},
+        "https://files.example.com/plain.txt",
+    ]
+    file_manager = SimpleNamespace(
+        get_file_by_id=AsyncMock(return_value=SimpleNamespace(storage_provider="s3")),
+        get_file_url=AsyncMock(return_value=STORE_LINK),
+    )
+
+    store_links = await populate_remote_file_metadata(SimpleNamespace(files=files), file_manager)
+
+    assert store_links == frozenset({STORE_LINK})
+    assert files[0]["file_url"] == STORE_LINK

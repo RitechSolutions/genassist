@@ -160,7 +160,6 @@ def _storage_endpoints() -> frozenset[tuple[str, int]]:
     configured = (
         file_storage_settings.AWS_S3_ENDPOINT_URL,
         os.environ.get("AWS_ENDPOINT_URL_S3"),
-        os.environ.get("AWS_ENDPOINT_URL"),
     )
     endpoints = set()
     for url in filter(None, configured):
@@ -446,13 +445,14 @@ class AgentRAGServiceManager:
             return False
 
     async def load_knowledge_items(
-        self, knowledge_items: List[KBRead], action: str
+        self, knowledge_items: List[KBRead], action: str, store_links: frozenset[str] = frozenset()
     ) -> List[Dict[str, Any]]:
         """
         Load multiple knowledge items efficiently
 
         Args:
             knowledge_items: List of knowledge base items
+            store_links: file links the server built from stored files; only these may use the storage endpoint
 
         Returns:
             List of processing results
@@ -503,7 +503,7 @@ class AgentRAGServiceManager:
 
             for item in items:
                 try:
-                    for document in await self._item_documents(kb_id, item, extractor):
+                    for document in await self._item_documents(kb_id, item, extractor, store_links):
                         results.append(await self._store_document(service, kb_id, item, document))
                 except Exception as e:
                     logger.error(f"Error loading item {item.id}: {e}")
@@ -511,12 +511,14 @@ class AgentRAGServiceManager:
 
         return results
 
-    async def _item_documents(self, kb_id: str, item: Any, extractor: FileTextExtractor) -> List[Dict[str, Any]]:
+    async def _item_documents(
+        self, kb_id: str, item: Any, extractor: FileTextExtractor, store_links: frozenset[str] = frozenset()
+    ) -> List[Dict[str, Any]]:
         """The documents of a knowledge base item: one per file, otherwise its content."""
         has_files = getattr(item, "type", "") == "file" and bool(getattr(item, "files", None))
         if has_files:
             return [
-                await self._file_document(kb_id, position, file_item, extractor)
+                await self._file_document(kb_id, position, file_item, extractor, store_links)
                 for position, file_item in enumerate(item.files)
             ]
         if getattr(item, "type", "") == "url":
@@ -526,7 +528,12 @@ class AgentRAGServiceManager:
         return [{"id": f"KB:{kb_id}#content", "content": getattr(item, "content", "")}]
 
     async def _file_document(
-        self, kb_id: str, position: int, file_item: Any, extractor: FileTextExtractor
+        self,
+        kb_id: str,
+        position: int,
+        file_item: Any,
+        extractor: FileTextExtractor,
+        store_links: frozenset[str] = frozenset(),
     ) -> Dict[str, Any]:
         """A file as a document to store, or as a not-indexed entry when it cannot be read."""
         location, is_web_link = _stored_location(file_item)
@@ -537,8 +544,8 @@ class AgentRAGServiceManager:
             return _not_indexed(document_id, FILE_NOT_STORED_ERROR, name)
         try:
             suffix = self._reading_suffix(location, is_web_link, name)
-            # Only a file kept in storage may come from the configured store, which can be on an internal host
-            store = _storage_endpoints() if isinstance(file_item, dict) and is_web_link else frozenset()
+            # Only a link the server built for a stored file may use the configured store, which can be internal
+            store = _storage_endpoints() if is_web_link and location in store_links else frozenset()
             content = await self._file_text(location, is_web_link, extractor, suffix, store)
         except (FileTooLargeToReadError, FileLinkNotAllowedError) as e:
             logger.warning(f"File {_without_query(location)} not read: {e}")
@@ -738,6 +745,10 @@ async def _download_checked_link(url: str, path: str, store: frozenset[tuple[str
                 logger.warning(f"Refused to download file link {_without_query(current_url)}: not http or https")
                 raise FileLinkNotAllowedError()
             async with client.stream("GET", current_url) as response:
+                if response.is_redirect and store:
+                    # A store link does not redirect; a hop could reuse the store's open connection unchecked
+                    logger.warning(f"Refused a redirect from storage link {_without_query(current_url)}")
+                    raise FileLinkNotAllowedError()
                 if response.is_redirect:
                     current_url = urllib.parse.urljoin(current_url, response.headers["location"])
                     continue

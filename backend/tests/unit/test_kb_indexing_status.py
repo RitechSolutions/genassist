@@ -456,7 +456,7 @@ def test_schedule_passes_the_tenant_of_the_request(monkeypatch):
 
     agent_knowledge_utils.schedule_rag_load("rag-manager", kb, action="create")
 
-    index.assert_called_once_with("rag-manager", kb, "create", "acme")
+    index.assert_called_once_with("rag-manager", kb, "create", "acme", frozenset())
 
 
 # ---- LEGRA finalize leaves the indexing status alone
