@@ -1,22 +1,12 @@
 import { Fragment, useRef, useState } from "react";
-import {
-  AlertTriangle,
-  ChevronDown,
-  MessagesSquare,
-  Search,
-  Wrench,
-} from "lucide-react";
+import { AlertTriangle, Search, Wrench } from "lucide-react";
 import { Badge } from "@/components/badge";
 import {
-  DropdownMenu,
   DropdownMenuCheckboxItem,
-  DropdownMenuContent,
   DropdownMenuItem,
   DropdownMenuSeparator,
   DropdownMenuSub,
-  DropdownMenuSubContent,
   DropdownMenuSubTrigger,
-  DropdownMenuTrigger,
 } from "@/components/dropdown-menu";
 import { useToolOptions } from "@/hooks/useToolOptions";
 import type { ToolOptionsScope } from "@/services/toolOptions";
@@ -26,6 +16,7 @@ import {
   toolBadge,
   type ReplyFilters,
 } from "@/views/Transcripts/helpers/replyFilters";
+import { FilterSubContent } from "@/views/Transcripts/components/FilterSubContent";
 
 interface RepliesFilterChipProps {
   filters: ReplyFilters;
@@ -98,7 +89,7 @@ function ReplyMenuItems({
             </Badge>
           )}
         </DropdownMenuSubTrigger>
-        <DropdownMenuSubContent className="w-[8.5rem] sm:w-64">
+        <FilterSubContent className="w-[8.5rem] sm:w-64">
           <DropdownMenuCheckboxItem
             checked={filters.toolFailed}
             onSelect={keepMenuOpen}
@@ -176,7 +167,7 @@ function ReplyMenuItems({
               </DropdownMenuItem>
             ))}
           </div>
-        </DropdownMenuSubContent>
+        </FilterSubContent>
       </DropdownMenuSub>
     </>
   );
@@ -189,29 +180,27 @@ export function RepliesFilterChip({
 }: RepliesFilterChipProps) {
   const [open, setOpen] = useState(false);
   const activeCount = activeReplyFilterCount(filters);
+  const badge =
+    activeCount > 1
+      ? `${activeCount} selected`
+      : filters.failed
+        ? "Failed replies"
+        : toolBadge(filters);
 
   return (
-    <DropdownMenu open={open} onOpenChange={setOpen}>
-      <DropdownMenuTrigger asChild>
-        <button
-          type="button"
-          className={`flex h-8 shrink-0 items-center gap-1.5 rounded-full border px-2.5 text-xs ring-offset-background focus:outline-none focus:ring-2 focus:ring-ring focus:ring-offset-1 transition-colors ${
-            activeCount > 0
-              ? "border-primary/30 bg-primary/5 text-foreground"
-              : "border-input bg-card text-muted-foreground hover:bg-muted"
-          }`}
-        >
-          <MessagesSquare className="h-3.5 w-3.5 shrink-0" />
-          <span>Replies</span>
-          {activeCount > 0 && (
-            <span className="flex h-4 min-w-[16px] items-center justify-center rounded-full bg-primary px-1 text-[10px] font-medium text-primary-foreground">
-              {activeCount}
-            </span>
-          )}
-          <ChevronDown className="h-3 w-3 shrink-0 opacity-50" />
-        </button>
-      </DropdownMenuTrigger>
-      <DropdownMenuContent align="end" className="min-w-[13rem] sm:min-w-[15rem]">
+    <DropdownMenuSub open={open} onOpenChange={setOpen}>
+      <DropdownMenuSubTrigger className="flex items-center gap-2">
+        <span className="shrink-0">Replies</span>
+        {badge && (
+          <Badge
+            variant="outline"
+            className="ml-auto max-w-[9rem] truncate px-1 py-0 text-[10px]"
+          >
+            {badge}
+          </Badge>
+        )}
+      </DropdownMenuSubTrigger>
+      <FilterSubContent className="min-w-[13rem] sm:min-w-[15rem]">
         <ReplyMenuItems
           filters={filters}
           onChange={onChange}
@@ -227,7 +216,7 @@ export function RepliesFilterChip({
         >
           Clear filters
         </DropdownMenuItem>
-      </DropdownMenuContent>
-    </DropdownMenu>
+      </FilterSubContent>
+    </DropdownMenuSub>
   );
 }
