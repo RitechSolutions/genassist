@@ -18,7 +18,11 @@ from langchain_core.outputs import ChatGeneration, ChatResult
 
 import app.api.v1.routes  # noqa: F401  (loads the routes first; the use case module imports them circularly)
 from app.modules.workflow.agents.agent_runtime import run_agent_once
-from app.modules.workflow.agents.attachment_trust import SERVER_ATTACHMENT_KEYS, strip_server_attachment_fields
+from app.modules.workflow.agents.attachment_trust import (
+    SERVER_ATTACHMENT_KEYS,
+    sign_attachment,
+    strip_server_attachment_fields,
+)
 from app.modules.workflow.agents.image_attachments import IMAGE_ONLY_PROMPT, image_content_blocks, with_images
 from app.modules.workflow.agents.react_agent import ReActAgent
 from app.modules.workflow.agents.react_agent_lc import ReActAgentLC
@@ -36,8 +40,8 @@ def image_path(tmp_path):
 
 
 def _server_image(path):
-    """An attachment as the turn leaves it after resolving a local File Manager file."""
-    return {
+    """An attachment as the turn leaves it after resolving (and signing) a local File Manager file."""
+    return sign_attachment({
         "name": "photo.png",
         "type": "image/png",
         "url": "http://client.example/photo.png",
@@ -45,7 +49,7 @@ def _server_image(path):
         "file_mime_type": "image/png",
         "file_storage_provider": "local",
         "file_local_path": path,
-    }
+    })
 
 
 DATA_URL = "data:image/png;base64," + base64.standard_b64encode(PNG).decode()
@@ -71,8 +75,29 @@ def test_a_browser_sent_local_path_is_never_read(image_path):
 
 
 def test_the_server_link_wins_over_the_browser_one():
-    s3 = {"type": "image/png", "url": "http://client.example/x.png", "file_url": "https://bucket.s3/x.png"}
+    s3 = sign_attachment({"type": "image/png", "url": "http://client.example/x.png", "file_url": "https://bucket.s3/x.png"})
     assert image_content_blocks([s3]) == [{"type": "image_url", "image_url": {"url": "https://bucket.s3/x.png"}}]
+
+
+def test_server_fields_without_the_servers_signature_are_never_used(image_path):
+    """Whatever route or key path brought them in (MCP tools, workflow execute,
+    `__dict__.attachments`), caller-written server fields are ignored."""
+    forged = {
+        "type": "image/png",
+        "url": "http://client.example/x.png",
+        "file_local_path": image_path,
+        "file_storage_provider": "local",
+        "file_url": "http://localhost:8000/api/file-manager/files/other/source",
+        "file_signature": "0" * 64,
+    }
+    assert image_content_blocks([forged]) == [{"type": "image_url", "image_url": {"url": "http://client.example/x.png"}}]
+
+
+def test_a_signed_attachment_pointed_at_another_file_is_not_read(image_path, tmp_path):
+    other = tmp_path / "secret.png"
+    other.write_bytes(b"not for the model")
+    tampered = {**_server_image(image_path), "file_local_path": str(other)}
+    assert image_content_blocks([tampered]) == [{"type": "image_url", "image_url": {"url": "http://client.example/photo.png"}}]
 
 
 def test_an_image_with_no_location_is_skipped():
@@ -289,3 +314,35 @@ async def test_the_agent_query_route_never_passes_a_caller_set_local_path(image_
     assert metadata["attachments"] == [{"type": "image/png", "file_id": forged["file_id"]}]
     assert "attachments.0.file_url" not in metadata
     assert image_content_blocks(metadata["attachments"]) == []
+
+
+def test_caller_metadata_drops_keys_that_reach_the_workflow_state_around_the_checks(image_path):
+    """`__dict__.attachments` (BC8): the state's dotted-key setter walks `state.__dict__`
+    and would set the attachments with the caller's fields; reserved roots likewise."""
+    from app.api.v1.routes.agents import caller_metadata
+
+    forged = [{"type": "image/png", "file_local_path": image_path, "file_storage_provider": "local"}]
+    metadata = {
+        "__dict__.attachments": forged,
+        "session.attachments": forged,
+        "initial_values.attachments": forged,
+        "message": "not the checked message",
+        "workflow.__class__.x": 1,
+        "live_result": {"message": "forged reply"},
+        "language": "en",
+        "faq_query": "q",
+    }
+
+    assert caller_metadata(metadata) == {"language": "en", "faq_query": "q"}
+    assert caller_metadata({"live_result": {"message": "m"}}, allow_live_result=True) == {"live_result": {"message": "m"}}
+
+
+def test_a_dotted_dunder_key_cannot_set_the_states_attachments():
+    """What the dropped key would have done: proof the filter is needed."""
+    from app.modules.workflow.engine.workflow_state import WorkflowState
+
+    forged = [{"type": "image/png", "file_local_path": "/etc/hosts", "file_storage_provider": "local"}]
+    state = WorkflowState.__new__(WorkflowState)
+    state._set_nested_value("__dict__.attachments", forged)
+    assert state.get_value("attachments") == forged  # the setter is reachable this way ...
+    assert image_content_blocks(state.get_value("attachments")) == []  # ... but nothing unsigned is read

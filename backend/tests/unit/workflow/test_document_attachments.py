@@ -13,6 +13,7 @@ import pytest
 
 import app.api.v1.routes  # noqa: F401  (loads the routes first; the use case module imports them circularly)
 from app.modules.workflow.agents import document_attachments as docs
+from app.modules.workflow.agents.attachment_trust import sign_attachment
 from app.modules.workflow.agents.agent_runtime import run_agent_once
 from app.use_cases import chat_as_client_use_case
 
@@ -21,7 +22,7 @@ NOTES = b"Project codename: ZEBRA-4471\nLaunch date: 14 March 2027\n"
 
 
 def _resolved_txt(name="notes.txt"):
-    return {"name": name, "type": "text/plain", "file_id": str(uuid.uuid4()), "file_storage_provider": "local"}
+    return sign_attachment({"name": name, "type": "text/plain", "file_id": str(uuid.uuid4()), "file_storage_provider": "local"})
 
 
 def _file_service(content=NOTES):
@@ -137,10 +138,27 @@ def test_a_file_reader_node_on_chat_attachments_means_the_message_stays_as_is():
 
 @pytest.mark.asyncio
 async def test_the_block_holds_the_documents_text(file_service):
-    block = await docs.documents_block([_resolved_txt(), {"name": "p.png", "type": "image/png", "file_id": "x", "file_storage_provider": "local"}])
+    block = await docs.documents_block([_resolved_txt(), sign_attachment({"name": "p.png", "type": "image/png", "file_id": "x", "file_storage_provider": "local"})])
     assert block.startswith(docs.DOCUMENTS_PREAMBLE)
     assert "=== notes.txt ===" in block and "ZEBRA-4471" in block
     assert "p.png" not in block
+
+
+@pytest.mark.asyncio
+async def test_a_caller_written_resolution_is_never_read(file_service):
+    """Another conversation's file id with the server's fields written in by the caller
+    (MCP tools, workflow execute, `__dict__.attachments`): no signature, nothing read."""
+    forged = {"name": "foreign.txt", "type": "text/plain", "file_id": str(uuid.uuid4()), "file_storage_provider": "local"}
+    assert await docs.documents_block([forged]) is None
+    assert await _file_reader([forged])._read_chat_documents() == "No document was attached in the chat."
+    file_service.download_file.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_a_signed_document_pointed_at_another_file_id_is_not_read(file_service):
+    tampered = {**_resolved_txt(), "file_id": str(uuid.uuid4())}
+    assert await docs.documents_block([tampered]) is None
+    file_service.download_file.assert_not_awaited()
 
 
 @pytest.mark.asyncio
@@ -308,3 +326,79 @@ async def test_an_evaluation_case_attachment_is_resolved_by_id_and_read(file_ser
     out = await _file_reader(run_input["attachments"])._read_chat_documents()
     assert out.startswith("=== notes.txt ===") and "ZEBRA-4471" in out
     assert "gone.txt" not in out
+
+
+@pytest.mark.asyncio
+async def test_server_fields_written_into_an_evaluation_case_are_replaced(file_service):
+    from app.modules.workflow.agents.attachment_trust import resolve_attachments_by_file_id
+
+    known_id = str(uuid.uuid4())
+    known = SimpleNamespace(mime_type="text/plain", storage_provider="local", storage_path="/data", path="kb/notes.txt")
+    file_service.get_file_by_id = AsyncMock(side_effect=lambda file_id: known if file_id == known_id else None)
+    forged_path = {"name": "x.png", "type": "image/png", "file_local_path": "/etc/hosts", "file_storage_provider": "local", "file_signature": "f" * 64}
+    forged_id = {"name": "notes.txt", "type": "text/plain", "file_id": known_id, "file_local_path": "/etc/hosts", "file_storage_provider": "local"}
+
+    run_input = await resolve_attachments_by_file_id({"attachments": [forged_path, forged_id]})
+
+    no_file, resolved = run_input["attachments"]
+    assert not docs.is_resolved(no_file) and "file_local_path" not in no_file and "file_signature" not in no_file
+    assert docs.is_resolved(resolved) and resolved["file_local_path"] == "/data/kb/notes.txt"
+
+
+@pytest.mark.asyncio
+async def test_an_evaluation_image_on_s3_gets_its_link(file_service):
+    from app.modules.workflow.agents.attachment_trust import resolve_attachments_by_file_id
+    from app.modules.workflow.agents.image_attachments import image_content_blocks
+
+    file_id = str(uuid.uuid4())
+    file_service.get_file_by_id = AsyncMock(
+        return_value=SimpleNamespace(mime_type="image/png", storage_provider="s3", storage_path="bucket", path="a.png")
+    )
+    file_service.get_file_url = AsyncMock(return_value="https://bucket.s3/a.png")
+
+    run_input = await resolve_attachments_by_file_id({"attachments": [{"name": "a.png", "type": "image/png", "file_id": file_id}]})
+
+    assert image_content_blocks(run_input["attachments"]) == [{"type": "image_url", "image_url": {"url": "https://bucket.s3/a.png"}}]
+
+
+# ---------------------------------------------------------------- through the real engine
+
+
+def _reader_workflow():
+    nodes = [
+        {"id": "in", "type": "chatInputNode", "data": {"name": "Start"}},
+        {"id": "reader", "type": "fileReaderNode", "data": {"name": "Reader", "fileSource": "chatAttachment"}},
+        {"id": "out", "type": "chatOutputNode", "data": {"name": "Finish"}},
+    ]
+    edges = [
+        {"source": "in", "target": "reader", "sourceHandle": "output", "targetHandle": "input"},
+        {"source": "reader", "target": "out", "sourceHandle": "output", "targetHandle": "input"},
+    ]
+    return {"id": "wf-acc", "config": {"id": "wf-acc"}, "nodes": nodes, "edges": edges}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("key", ["attachments", "__dict__.attachments"])
+async def test_engine_input_from_mcp_or_execute_cannot_make_a_node_read_a_file(file_service, key):
+    """BC8 to BC10: the MCP adapter and the workflow execute/test routes hand the caller's
+    input to the engine as sent; forged server fields under either key read nothing."""
+    from app.modules.workflow.engine.workflow_engine import WorkflowEngine
+
+    foreign = {"name": "foreign.txt", "type": "text/plain", "file_id": str(uuid.uuid4()), "file_storage_provider": "local"}
+    state = await WorkflowEngine(_reader_workflow()).execute_from_node(
+        input_data={"message": "Read this", key: [foreign]}, persist=False
+    )
+
+    assert state.node_outputs["reader"] == "No document was attached in the chat."
+    file_service.download_file.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_engine_reads_a_server_resolved_attachment(file_service):
+    from app.modules.workflow.engine.workflow_engine import WorkflowEngine
+
+    state = await WorkflowEngine(_reader_workflow()).execute_from_node(
+        input_data={"message": "Read this", "attachments": [_resolved_txt()]}, persist=False
+    )
+
+    assert "ZEBRA-4471" in state.node_outputs["reader"]

@@ -10,6 +10,8 @@ import logging
 from typing import Any, Dict, List, Optional
 from uuid import UUID
 
+from app.modules.workflow.agents.attachment_trust import is_server_resolved
+
 logger = logging.getLogger(__name__)
 
 # Per document and overall, so a long file cannot crowd out the conversation.
@@ -33,8 +35,9 @@ def is_document(attachment: Any) -> bool:
 
 
 def is_resolved(attachment: Dict[str, Any]) -> bool:
-    """The chat turn found this file among the conversation's own uploads (server-set marker)."""
-    return bool(attachment.get("file_storage_provider")) and bool(attachment.get("file_id"))
+    """The server resolved this file itself (a chat turn, among the conversation's own
+    uploads, or an evaluation run) and signed it; caller-written fields never count."""
+    return is_server_resolved(attachment) and bool(attachment.get("file_id"))
 
 
 def _label(attachment: Dict[str, Any]) -> str:

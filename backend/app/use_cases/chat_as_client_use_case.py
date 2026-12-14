@@ -7,7 +7,7 @@ from datetime import datetime, timezone
 from typing import Any, Optional
 from uuid import UUID
 
-from app.api.v1.routes.agents import run_query_agent_logic
+from app.api.v1.routes.agents import caller_metadata, run_query_agent_logic
 from app.core.exceptions.error_messages import ErrorKey
 from app.core.exceptions.exception_classes import AppException
 from app.core.observability import datadog_observability
@@ -35,7 +35,7 @@ from app.services.guardrails import GuardrailService
 from app.services.translations import TranslationsService
 from app.core.utils.custom_attributes import extract_custom_attributes, get_hidden_keys
 from app.core.utils.sensitive_data_utils import build_hidden_value_map, mask_hidden_values
-from app.modules.workflow.agents.attachment_trust import strip_server_attachment_fields
+from app.modules.workflow.agents.attachment_trust import sign_attachment, strip_server_attachment_fields
 from app.modules.workflow.engine.pii_anonymizer import PIIAnonymizer
 from app.services.file_manager import FileManagerService
 from app.services.realtime_notifications import (
@@ -386,11 +386,9 @@ async def process_conversation_update_with_agent(
 
         model.metadata["thread_id"] = str(conversation_id)
 
-        # Only the live voice route may supply live_result; a client's copy would replace the agent's reply.
-        if not live_voice:
-            model.metadata = {
-                key: value for key, value in model.metadata.items() if "live_result" not in key.split(".")
-            }
+        # Drop keys that would set the server's own workflow state (`__dict__.attachments`, the
+        # message, ...); only the live voice route may supply live_result.
+        model.metadata = caller_metadata(model.metadata, allow_live_result=live_voice)
 
         # Inject audio data into metadata for the workflow engine (base64, in-memory only)
         if audio_bytes:
@@ -667,7 +665,8 @@ async def process_attachments_from_metadata(
     kept = []
     for attachment in attachments:
         if not attachment.get("type"):
-            attachment["file_local_path"] = attachment.get("url")
+            # A legacy attachment with no type: passed on as the caller sent it (its url),
+            # never read from the server's disk.
             attachment["file_mime_type"] = attachment.get("mime_type")
             kept.append(attachment)
             continue
@@ -705,7 +704,8 @@ async def process_attachments_from_metadata(
             tenant_id=tenant_id,
             current_user_id=current_user_id,
         )
-        kept.append(attachment)
+        # Vouches for the file fields above: the nodes read files only from signed ones.
+        kept.append(sign_attachment(attachment))
 
     # Only the attachments the turn resolved (or the legacy ones without a type) go on.
     model.metadata["attachments"] = kept
