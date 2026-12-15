@@ -607,6 +607,68 @@ DATETIME_PARTS = ("year", "month", "day", "day_of_week", "quarter", "hour", "is_
 _DAY_MONTH_YEAR = re.compile(r"^\s*(\d{1,2})[/.\-](\d{1,2})[/.\-](\d{4}|\d{2})(?!\d)")
 
 
+_DATE_SAMPLE_SIZE = 200
+_DATE_SHARE = 0.9
+# A date has a year with a month (and day): 2024-01-05, 05/01/2024, 2024-01,
+# 5 Jan 2024, Jan 5, 2024. A time of day alone (08:00), a band (1-5), a score
+# (3:2) or a version (1.2.3) is not a date, even where pandas could read one.
+_YEAR = r"(?:19|20)\d{2}"
+_MONTH = r"(?:0?[1-9]|1[0-2])"
+_DAY = r"(?:0?[1-9]|[12]\d|3[01])"
+_DAY_OR_MONTH = r"(?:0?[1-9]|[12]\d|3[01])"
+_MONTH_NAME = r"(?:jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)[a-z]*\.?"
+_ORDINAL = r"(?:st|nd|rd|th)?"
+_DATE_PART = re.compile(
+    "|".join(
+        [
+            # 2024-01-05, 2024/1/5, 2024.01.05 (and a time after it)
+            rf"(?<![\d.]){_YEAR}[-/.]{_MONTH}[-/.]{_DAY}(?![\d.])",
+            # 2024-01 or 2024/01: a year and a two-digit month
+            rf"(?<![\d.]){_YEAR}[-/](?:0[1-9]|1[0-2])(?![\d./-])",
+            # 05/01/2024, 5-1-24 (two-digit year only with - or /)
+            rf"(?<![\d.]){_DAY_OR_MONTH}[-/]{_DAY_OR_MONTH}[-/](?:{_YEAR}|\d{{2}})(?![\d.])",
+            # 05.01.2024: with dots only a four-digit year (1.2.30 is a version)
+            rf"(?<![\d.]){_DAY_OR_MONTH}\.{_DAY_OR_MONTH}\.{_YEAR}(?![\d.])",
+            # 5 Jan 2024, 5th January, 2024
+            rf"\b{_DAY}{_ORDINAL} {_MONTH_NAME},? {_YEAR}\b",
+            # Jan 5 2024, January 5th, 2024
+            rf"\b{_MONTH_NAME} {_DAY}{_ORDINAL},? {_YEAR}\b",
+            # Jan 2024, January-2024
+            rf"\b{_MONTH_NAME}[ -]{_YEAR}\b",
+        ]
+    ),
+    re.IGNORECASE,
+)
+
+
+def looks_like_dates(values: pd.Series) -> bool:
+    """Whether a column holds dates or times: a datetime dtype, or text of
+    which at least 90% of a sample (up to 200 values) reads as dates."""
+    if pd.api.types.is_datetime64_any_dtype(values):
+        return True
+    if pd.api.types.is_numeric_dtype(values) or pd.api.types.is_bool_dtype(values):
+        return False
+    sample = values.dropna().astype(str).str.strip()
+    sample = sample[sample != ""].head(_DATE_SAMPLE_SIZE)
+    if sample.empty or not sample.str.contains(_DATE_PART).mean() >= _DATE_SHARE:
+        return False
+    # Read the way training reads its date column, so a column offered here
+    # also sorts there.
+    return bool(parse_date_column(sample).notna().mean() >= _DATE_SHARE)
+
+
+def parse_date_column(values: Any) -> pd.Series:
+    """A date column as training reads it: its day/month order worked out
+    from the whole column, then each value parsed on its own (mixed formats
+    are fine). Unreadable values become NaT. An order that is mixed or
+    ambiguous reads month first, as pandas does. A numeric column (a sequence
+    number or a timestamp) is read as before, so it sorts in number order."""
+    if pd.api.types.is_numeric_dtype(pd.Series(values)) and not pd.api.types.is_bool_dtype(pd.Series(values)):
+        return pd.to_datetime(values, errors="coerce")
+    order = numeric_date_order(values)["order"]
+    return parse_datetime_values(values, day_first=order == "day_first")
+
+
 def numeric_date_order(values: Any) -> Dict[str, Any]:
     """Whether a column's numeric dates (01/02/2024) put the day or the month first.
 
@@ -1682,6 +1744,145 @@ def _user_code_failure(raw_error: str, python_code: str) -> str:
     return _short_user_code_error(raw_error, python_code)
 
 
+# A Data Preprocessing step that removes data prints one line starting with
+# this, followed by a JSON object (see pushStepReport in the frontend's
+# preprocessingConfig.ts): {"stepId", "step", "mode", "axis": "rows" or
+# "columns", "removed", "total", "columns"}.
+STEP_REPORT_PREFIX = "STEP_REPORT:"
+# A step whose removal depends on the data (missing values, high-null columns)
+# and removes at least this share of the rows or columns it was given also
+# raises a warning on the run. Removing columns or rows the user picked by name
+# or index is on purpose, so only removing all of them warns.
+STEP_REPORT_WARNING_SHARE = 0.2
+_DATA_DEPENDENT_REPORT_MODES = {"missing_rows", "high_null"}
+_MAX_REPORTED_COLUMNS = 10
+
+
+def _percent_text(removed: int, total: int) -> str:
+    if total <= 0:
+        return "0%"
+    share = removed / total * 100
+    if 0 < share < 1:
+        return "<1%"
+    if 99 < share < 100:
+        return ">99%"
+    return f"{share:.0f}%"
+
+
+def _column_list_text(columns: List[str]) -> str:
+    shown = ", ".join(columns[:_MAX_REPORTED_COLUMNS])
+    extra = len(columns) - _MAX_REPORTED_COLUMNS
+    return f"{shown} and {extra} more" if extra > 0 else shown
+
+
+def _step_report_message(report: Dict[str, Any]) -> str:
+    """One sentence saying how much of the data a step removed, e.g. "... removed 120 of 300 rows (40%) ..."."""
+    name = _PREPROCESSING_STEP_NAMES.get(report.get("step", ""), "Preprocessing step")
+    removed, total = report["removed"], report["total"]
+    axis = report["axis"]
+    columns = [str(c) for c in report.get("columns") or []]
+    if axis == "rows":
+        detail = (
+            f" with missing values in {_column_list_text(columns)}"
+            if report.get("mode") == "missing_rows" and columns
+            else " by index"
+        )
+        if total > 0 and removed == total:
+            return f"{name} removed all {total} rows{detail}. No data is left to train on."
+        return f"{name} removed {removed} of {total} rows ({_percent_text(removed, total)}){detail}."
+    if total > 0 and removed == total:
+        return f"{name} removed all {total} columns. No data is left to train on."
+    if removed == 0:
+        if report.get("mode") == "high_null":
+            threshold = report.get("thresholdPercent")
+            limit = f"more than {threshold}%" if threshold is not None else "over the threshold"
+            return f"{name} removed no columns: none is {limit} missing."
+        return f"{name} removed no columns: none of the chosen columns are in the data."
+    return (
+        f"{name} removed {removed} of {total} columns ({_percent_text(removed, total)}): "
+        f"{_column_list_text(columns)}."
+    )
+
+
+def _changed_columns_message(report: Dict[str, Any]) -> Optional[str]:
+    """For a step that knows which columns it removed when it was set up
+    ("expected"), what is different now, e.g. new data pushed another column
+    over the missing-value threshold. None when nothing changed."""
+    expected = report.get("expected")
+    if not isinstance(expected, list):
+        return None
+    now = [str(c) for c in report.get("columns") or []]
+    before = [str(c) for c in expected]
+    added = [c for c in now if c not in before]
+    kept = [c for c in before if c not in now]
+    if not added and not kept:
+        return None
+    name = _PREPROCESSING_STEP_NAMES.get(report.get("step", ""), "Preprocessing step")
+    parts = []
+    if added:
+        parts.append(f"now also removes {_column_list_text(added)}")
+    if kept:
+        parts.append(f"no longer removes {_column_list_text(kept)}")
+    return f"{name} {' and '.join(parts)}, compared with when the step was last run in the dialog."
+
+
+def _parse_step_report(text: str) -> Optional[Dict[str, Any]]:
+    """A STEP_REPORT's JSON with the fields the messages use checked, or None
+    when it isn't one (user code can print anything after the prefix)."""
+    try:
+        report = json.loads(text)
+        if not isinstance(report, dict):
+            return None
+        removed, total = int(report["removed"]), int(report["total"])
+    except (ValueError, KeyError, TypeError, OverflowError):
+        return None
+    if removed < 0 or total < 0 or removed > total or report.get("axis") not in ("rows", "columns"):
+        return None
+    columns = report.get("columns", [])
+    expected = report.get("expected")
+    if not isinstance(report.get("step", ""), str) or not isinstance(report.get("mode", ""), str):
+        return None
+    if not isinstance(columns, list) or (expected is not None and not isinstance(expected, list)):
+        return None
+    report["removed"], report["total"], report["columns"] = removed, total, columns
+    return report
+
+
+def collect_step_reports(output: Optional[str]) -> Tuple[List[Dict[str, Any]], str]:
+    """The step reports in a preprocessing run's printed output, and that output without them.
+
+    Each report gets a "message" saying how much data the step removed, and
+    "warning": True when it removed all of it, when a data-dependent removal
+    took at least STEP_REPORT_WARNING_SHARE of it, or when it removed
+    different columns than it expected to ("changed": True). Lines that look like a report but don't
+    parse are left in the output, as the user's own prints.
+    """
+    reports: List[Dict[str, Any]] = []
+    kept: List[str] = []
+    for line in (output or "").splitlines(keepends=True):
+        if not line.startswith(STEP_REPORT_PREFIX):
+            kept.append(line)
+            continue
+        report = _parse_step_report(line[len(STEP_REPORT_PREFIX):].strip())
+        if report is None:
+            kept.append(line)
+            continue
+        removed, total = report["removed"], report["total"]
+        report["message"] = _step_report_message(report)
+        removed_all = total > 0 and removed == total
+        large_share = total > 0 and removed / total >= STEP_REPORT_WARNING_SHARE
+        report["warning"] = removed_all or (
+            large_share and report.get("mode") in _DATA_DEPENDENT_REPORT_MODES
+        )
+        changed = _changed_columns_message(report)
+        if changed:
+            report["message"] = f"{report['message']} {changed}"
+            report["changed"] = True
+            report["warning"] = True
+        reports.append(report)
+    return reports, "".join(kept)
+
+
 async def execute_and_process_preprocessing_code(
     python_code: str,
     df: Optional[pd.DataFrame],
@@ -1860,6 +2061,10 @@ def analyze_dataframe(df: pd.DataFrame) -> Dict[str, Any]:
                     or pd.api.types.is_bool_dtype(df[col])
                 )
                 col_info["type"] = "categorical" if is_categorical else "other"
+                if looks_like_dates(df[col]):
+                    # Offered as the date column of a time-based split, which
+                    # Train Model uses by default when the data has one (GEN-81).
+                    col_info["is_date"] = True
                 col_info["unique_count"] = int(df[col].nunique())
                 col_info["category_count"] = int(df[col].nunique())
                 if is_categorical:

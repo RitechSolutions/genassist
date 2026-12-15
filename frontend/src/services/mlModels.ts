@@ -135,7 +135,25 @@ export const uploadModelFile = async (
   }
 };
 
+/** How much data a Data Preprocessing step removed (collect_step_reports in the backend). */
+export interface PreprocessingStepReport {
+  stepId: string;
+  step: string;
+  mode: string;
+  axis: "rows" | "columns";
+  removed: number;
+  total: number;
+  columns: string[];
+  message: string; // e.g. "Remove Column/Row removed 120 of 300 rows (40%) ..."
+  warning: boolean; // all, or a large share of data-dependent removal, or changed
+  changed?: boolean; // High-Null: removed different columns than at its last Run
+  expected?: string[]; // High-Null: the columns removed at its last Run
+  thresholdPercent?: number; // High-Null: its missing-value threshold
+}
+
 export interface CSVAnalysisResult {
+  // Set when preprocessing code ran first: what each removing step dropped.
+  step_reports?: PreprocessingStepReport[];
   row_count: number;
   column_count: number;
   column_names: string[];
@@ -151,6 +169,8 @@ export interface CSVAnalysisResult {
     // ordinal encoding; categories_truncated is set when there are more.
     categories?: string[];
     categories_truncated?: boolean;
+    // Holds dates or times: offered as a time-based split's date column.
+    is_date?: boolean;
     min?: number | null;
     max?: number | null;
   }>;
@@ -210,6 +230,33 @@ export const analyzeTrainingFile = async (
       "The file preview could not be generated. Please try again.",
     );
   }
+};
+
+/** One tunable parameter of a model (hyperparameter_spaces.py in the backend). */
+export type ModelParameterSpec =
+  | { type: "int"; low: number; high: number; nullable?: boolean }
+  | { type: "float"; low: number; high: number; log?: boolean; nullable?: boolean }
+  | { type: "categorical"; choices: (string | number | boolean | null)[] };
+
+export interface SearchPlan {
+  parameters: Record<string, ModelParameterSpec>;
+  // How many models the search would train; null when no search runs.
+  plan: { candidates: number; cv_folds: number; fits: number } | null;
+  maxFits: number;
+  // Why the search settings can't be planned (e.g. a value out of range).
+  error?: string;
+}
+
+/** The model's parameter form and the size of the configured search. */
+export const getSearchPlan = async (request: {
+  modelType: string;
+  modelParameters: Record<string, unknown>;
+  hyperparameterOptimization: string;
+  optimizationConfig: Record<string, unknown>;
+}): Promise<SearchPlan> => {
+  const response = await apiRequest<SearchPlan>("POST", `${BASE}/search-plan`, request);
+  if (!response) throw new Error("Failed to load the model's parameters");
+  return response;
 };
 
 export const analyzeCSV = async (

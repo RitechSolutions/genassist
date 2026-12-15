@@ -139,16 +139,29 @@ SEARCH_LIMITS = {
     # The search caps Iterations at hpo._MAX_RANDOM_ITER (200) anyway.
     "nIter": ("Iterations", "random_search", 1, 200),
     "nTrials": ("Trials", "bayesian_optimization", 1, 200),
+    # Past these a grid of the curated spaces goes over 250 combinations and
+    # the search falls back to 2 values per parameter (a coarser search).
+    "gridPoints": ("Values per parameter", "grid_search", 2, 6),
+    "randomPoints": ("Values per parameter", "random_search", 2, 20),
 }
 
+# Maxima newer than the settings themselves (GEN-81): nodes saved with larger
+# values tested and trained before, so a test run still takes them. Only the
+# search plan (the dialog, where the field shows) holds new values to them.
+NEW_VALUE_MAXIMA = frozenset({"gridPoints", "randomPoints"})
 
-def check_search_limits(method: str, opt_config: Dict[str, Any]) -> None:
+
+def check_search_limits(
+    method: str, opt_config: Dict[str, Any], *, new_value_maxima: bool = False
+) -> None:
     """Refuse search settings outside the ranges the dialog allows.
 
     Run before a test job is queued, so the API answers 400 (TM-17). The node
     itself only requires sensible values: saved workflows and scheduled
     pipelines with larger ones keep running as before. A setting only another
-    method uses is ignored, as the search ignores it.
+    method uses is ignored, as the search ignores it. The maxima in
+    NEW_VALUE_MAXIMA apply only with ``new_value_maxima`` (the search plan); a
+    test run holds those settings to their minimum, as before they had a maximum.
     """
     if method == "none":
         return
@@ -158,6 +171,8 @@ def check_search_limits(method: str, opt_config: Dict[str, Any]) -> None:
         value = opt_config.get(key)
         if value in (None, ""):
             continue
+        if key in NEW_VALUE_MAXIMA and not new_value_maxima:
+            maximum = None
         _as_positive_int(value, field, minimum=minimum, maximum=maximum)
 
 
@@ -173,6 +188,33 @@ def check_validation_split(value: Any) -> float:
             f"for 20% - got {format_value(value)}."
         )
     return split
+
+
+MAX_RANDOM_SEED = 2**32 - 1
+
+
+def check_split_gap(value: Any) -> Optional[float]:
+    """The split's gap in days (0 or more, fractions for hours), or None for no gap."""
+    if value is None or value == "":
+        return None
+    try:
+        days = float(value)
+    except (TypeError, ValueError):
+        days = float("nan")
+    if isinstance(value, bool) or not math.isfinite(days) or days < 0:
+        _fail(f"Gap must be a number of days, 0 or more (e.g. 0.25 for 6 hours) - got {format_value(value)}.")
+    return days or None
+
+
+def check_random_seed(value: Any) -> int:
+    """Random Seed as a whole number from 0 to 2**32 - 1 (what numpy accepts)."""
+    try:
+        number = float(value)
+    except (TypeError, ValueError):
+        number = float("nan")
+    if isinstance(value, bool) or not number.is_integer() or number < 0 or number > MAX_RANDOM_SEED:
+        _fail(f"Random Seed must be a whole number from 0 to {MAX_RANDOM_SEED:,} - got {format_value(value)}.")
+    return int(number)
 
 
 def check_columns(target_column: str, feature_columns: List[str]) -> None:
@@ -215,8 +257,8 @@ def check_optimization_config(method: str, opt_config: Dict[str, Any]) -> Dict[s
     for key, field in (
         ("nIter", "Iterations"),
         ("nTrials", "Trials"),
-        ("gridPoints", "Grid Points"),
-        ("randomPoints", "Random Points"),
+        ("gridPoints", "Values per parameter"),
+        ("randomPoints", "Values per parameter"),
     ):
         if config.get(key) is not None:
             config[key] = _as_positive_int(
