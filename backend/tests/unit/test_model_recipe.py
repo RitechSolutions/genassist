@@ -174,6 +174,29 @@ async def test_the_same_data_and_settings_give_the_same_fingerprint_and_seed(tmp
     assert (await _train(tmp_path, other))["recipe"]["data"]["fingerprint"] != first["data"]["fingerprint"]
 
 
+@pytest.mark.asyncio
+async def test_the_recipe_records_the_seed_the_split_used(tmp_path):
+    """With GEN-81's Random seed setting, the recipe holds the seed chosen,
+    and the same seed repeats the same model, a different one doesn't."""
+    seven = await _train(tmp_path, _daily(), randomSeed=7)
+    assert seven["recipe"]["random_seed"]["split"] == 7
+    again = await _train(tmp_path, _daily(), randomSeed=7)
+    assert again["recipe"]["data"]["fingerprint"] == seven["recipe"]["data"]["fingerprint"]
+    assert (await _train(tmp_path, _daily()))["recipe"]["random_seed"]["split"] == 42
+
+
+@pytest.mark.asyncio
+async def test_a_split_gap_shows_in_the_recipes_training_dates(tmp_path):
+    """The recipe's training period is the rows actually trained on: with a
+    gap, the days just before validation are left out (GEN-81)."""
+    plain = (await _train(tmp_path, _daily(), splitMethod="time_based", dateColumn="date"))["recipe"]
+    gapped = (await _train(tmp_path, _daily(), splitMethod="time_based", dateColumn="date", splitGapDays=3))["recipe"]
+    plain_period, gap_period = plain["data"]["split_periods"], gapped["data"]["split_periods"]
+    assert gap_period["validation"] == plain_period["validation"]
+    assert gap_period["training"]["start"] == plain_period["training"]["start"]
+    assert gap_period["training"]["end"] < plain_period["training"]["end"]
+
+
 def test_the_api_returns_a_versions_recipe():
     assert "recipe" in MLModelVersionRead.model_fields
 

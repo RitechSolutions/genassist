@@ -47,6 +47,7 @@ from app.core.exceptions.exception_classes import AppException
 from app.core.project_path import DATA_VOLUME
 from app.core.utils.uuid_utils import coerce_uuid
 from app.modules.workflow.engine.base_node import BaseNode
+from app.modules.workflow.engine.nodes.ml import baselines
 from app.modules.workflow.engine.nodes.ml import hyperparameter_optimization as hpo_module
 from app.modules.workflow.engine.nodes.ml import ml_utils
 from app.modules.workflow.engine.nodes.ml import recipe as recipe_module
@@ -58,8 +59,12 @@ from app.modules.workflow.engine.workflow_state import SAVED_WORKFLOW_ID_KEY
 
 logger = logging.getLogger(__name__)
 
-# The seed of the random train/validation split, recorded in each version's recipe.
-_SPLIT_RANDOM_SEED = 42
+# The seed every random train/validation split used before it could be set.
+DEFAULT_RANDOM_SEED = 42
+# A hidden feature column holding each row's position in the data, from just
+# before the split until the last step that can leave rows out (see where it
+# is popped), so the baseline is scored on exactly the model's rows.
+_ROW_ID_COLUMN = "__genassist_row_id__"
 
 # Single-node tests used to run under a throwaway "test-trainModelNode-<time>" id,
 # so models they registered carry a marker no node can match again (68072).
@@ -216,12 +221,18 @@ class TrainModelNode(BaseNode):
                 - featureColumns: List of feature column names (required)
                 - modelParameters: Dictionary of model-specific parameters (optional)
                 - validationSplit: Fraction for validation split (default: 0.2)
-                - splitMethod: "random" (default) or "time_based" — for time-based split,
+                - randomSeed: Seed for the random train/validation split (default: 42,
+                            the value every run used before it could be set)
+                - splitMethod: "random" or "time_based" (the default when dateColumn is
+                            set, else "random") — for time-based split,
                             the earliest (1 - validationSplit) fraction of rows (sorted by
                             dateColumn) is used for training and the latest fraction for
                             validation, with no shuffling.
                 - dateColumn: Name of the date/timestamp column to sort by (required when
                             splitMethod is "time_based")
+                - splitGapDays: Optional gap for a time-based split, in days (fractions
+                            for hours): training rows dated within it before the first
+                            validation row are left out.
                 - hyperparameterOptimization: "none" (default), "random_search", "grid_search",
                             or "bayesian_optimization" — searches a curated per-model-type space
                             (see hyperparameter_spaces.py) instead of a single fixed-params fit.
@@ -328,8 +339,16 @@ class TrainModelNode(BaseNode):
             # model_parameters later (the recipe shows both).
             parameters_given = dict(model_parameters) if isinstance(model_parameters, dict) else {}
             validation_split = config.get("validationSplit", 0.2)
-            split_method = config.get("splitMethod", "random")
+            random_seed = config.get("randomSeed")
+            if random_seed in (None, ""):
+                random_seed = DEFAULT_RANDOM_SEED
             date_column = config.get("dateColumn")
+            # Data with a date column is split by time unless told otherwise
+            # (GEN-81, 2.21): a random split lets a model learn from rows
+            # after the ones it is scored on, so it scores better than it will
+            # do in real use. Saved workflows always store their split method.
+            split_method = config.get("splitMethod") or ("time_based" if date_column else "random")
+            split_gap_days = config.get("splitGapDays")
             hyperparameter_optimization = config.get("hyperparameterOptimization") or "none"
             optimization_config = config.get("optimizationConfig") or {}
             scaling_method = config.get("scalingMethod", "auto").lower()
@@ -385,6 +404,8 @@ class TrainModelNode(BaseNode):
                     ),
                 )
             validation_split = training_checks.check_validation_split(validation_split)
+            random_seed = training_checks.check_random_seed(random_seed)
+            split_gap_days = training_checks.check_split_gap(split_gap_days)
             training_checks.check_columns(target_column, feature_columns)
             optimization_config = training_checks.check_optimization_config(
                 hyperparameter_optimization, optimization_config
@@ -640,7 +661,7 @@ class TrainModelNode(BaseNode):
             # For a time-based split, sort chronologically first so a positional
             # split later puts the earliest rows in train and latest in validation.
             if split_method == "time_based":
-                parsed_dates = pd.to_datetime(df[date_column], errors="coerce")
+                parsed_dates = ml_utils.parse_date_column(df[date_column])
                 if parsed_dates.isna().all():
                     raise AppException(
                         error_key=ErrorKey.INTERNAL_ERROR,
@@ -736,6 +757,17 @@ class TrainModelNode(BaseNode):
             # validation-row statistics into training, which for a time-based
             # split defeats the entire point (keeping "future" rows out of
             # training rather than just out of the raw feature matrix).
+            split_gap_warning: Optional[str] = None
+            # GEN-81 (1.17): each row's position travels with it as a hidden
+            # column, so the baseline is scored on exactly the model's
+            # validation rows and the split's date ranges can be told.
+            X[_ROW_ID_COLUMN] = X.index.to_numpy()
+            full_target = y
+            row_dates = (
+                ml_utils.parse_date_column(df[date_column])
+                if split_method == "time_based" and date_column and date_column in df.columns
+                else None
+            )
 
             baseline_train = None
             baseline_val = None
@@ -753,6 +785,30 @@ class TrainModelNode(BaseNode):
                     if baseline_series is not None:
                         baseline_train = baseline_series.iloc[:split_idx]
                         baseline_val = baseline_series.iloc[split_idx:]
+                    # Gap (GEN-81, 2.21): training rows within the gap before
+                    # the first validation date are left out, so the model
+                    # isn't scored on rows right after ones it learned from.
+                    if split_gap_days and row_dates is not None:
+                        keep = self._outside_split_gap(row_dates, X_train.index, X_val.index, split_gap_days)
+                        if keep is not None and not keep.all():
+                            if not keep.any():
+                                raise AppException(
+                                    error_key=ErrorKey.INTERNAL_ERROR,
+                                    error_detail=(
+                                        f"A gap of {training_checks.format_value(split_gap_days)} day(s) before the "
+                                        "validation rows leaves no training rows. Use a smaller gap or a smaller "
+                                        "Validation Split."
+                                    ),
+                                )
+                            gap_rows = int((~keep).sum())
+                            X_train, y_train = X_train[keep], y_train[keep]
+                            if baseline_train is not None:
+                                baseline_train = baseline_train[keep]
+                            split_gap_warning = (
+                                f"Left out {gap_rows} training row(s) dated within "
+                                f"{training_checks.format_value(split_gap_days)} day(s) before the first "
+                                "validation row (the split's gap)."
+                            )
                     logger.info(
                         f"Time-based split on '{date_column}': {len(X_train)} training samples "
                         f"(earliest), {len(X_val)} validation samples (latest)"
@@ -761,7 +817,7 @@ class TrainModelNode(BaseNode):
                     split_arrays = (X, y, baseline_series) if baseline_series is not None else (X, y)
                     try:
                         split_result = train_test_split(
-                            *split_arrays, test_size=validation_split, random_state=_SPLIT_RANDOM_SEED,
+                            *split_arrays, test_size=validation_split, random_state=random_seed,
                             stratify=y if is_classification else None,
                         )
                         split_stratified = bool(is_classification)
@@ -780,7 +836,7 @@ class TrainModelNode(BaseNode):
                             "non-stratified split for this classification target."
                         )
                         split_result = train_test_split(
-                            *split_arrays, test_size=validation_split, random_state=_SPLIT_RANDOM_SEED, stratify=None
+                            *split_arrays, test_size=validation_split, random_state=random_seed, stratify=None
                         )
                     if baseline_series is not None:
                         X_train, X_val, y_train, y_val, baseline_train, baseline_val = split_result
@@ -797,7 +853,7 @@ class TrainModelNode(BaseNode):
             # Rows a training step leaves out (outlier removal, unusable
             # ratio-target baselines) - told to the user in the result's
             # "warnings" rather than only logged.
-            dropped_row_warnings: List[str] = []
+            dropped_row_warnings: List[str] = [split_gap_warning] if split_gap_warning else []
 
             # Handle outliers — bounds (IQR quartiles or z-score mean/std) are
             # computed from the training split only. Capping applies them to
@@ -947,6 +1003,11 @@ class TrainModelNode(BaseNode):
                 y_train = y_train / baseline_train
                 logger.info(f"Training on ratio target: {target_column} / {baseline_column}")
 
+            # The last step that leaves rows out is behind: the rows' positions
+            # come out of the features before anything is fit on them.
+            train_row_ids = X_train.pop(_ROW_ID_COLUMN).to_numpy()
+            val_row_ids = X_val.pop(_ROW_ID_COLUMN).to_numpy() if X_val is not None else None
+
             # Every classifier is fit on class codes 0..n-1, not the raw
             # labels: XGBoost rejects anything else ("Invalid classes
             # inferred") and MLPClassifier's early stopping fails on text
@@ -970,8 +1031,10 @@ class TrainModelNode(BaseNode):
                         "metrics."
                     )
                     X_val, y_val = X_val[~unseen], y_val[~unseen]
+                    val_row_ids = val_row_ids[~unseen.to_numpy()]
                     if len(y_val) == 0:
                         X_val, y_val = None, None
+                        val_row_ids = None
                 # class_weight keyed by the user's labels must follow the codes.
                 fit_parameters = training_checks.remap_class_weight(model_parameters, target_classes)
 
@@ -1149,6 +1212,35 @@ class TrainModelNode(BaseNode):
                 )
                 logger.info(f"Validation metrics: {metrics}")
 
+            # A naive forecast scored on the same validation rows (GEN-81,
+            # 1.17), in the units of the metrics above: class codes, or the
+            # real-unit target (before any ratio transform).
+            baseline_result = None
+            if metrics and X_val is not None and y_val is not None:
+                try:
+                    baseline_result = baselines.score_baseline(
+                        is_classification=is_classification,
+                        y_train=y_train if is_classification else full_target.reindex(train_row_ids),
+                        y_val=y_val_actual if y_val_actual is not None else y_val,
+                        model_metrics=metrics,
+                        full_target=None if is_classification else full_target,
+                        row_dates=row_dates,
+                        val_row_ids=val_row_ids,
+                        train_row_ids=train_row_ids,
+                    )
+                except Exception as baseline_error:  # never fail a trained model over its baseline
+                    logger.warning(f"Could not score a baseline: {baseline_error}", exc_info=True)
+                if baseline_result:
+                    logger.info(f"Baseline ({baseline_result['method']}): {baseline_result}")
+            date_ranges = {
+                name: span
+                for name, span in (
+                    ("training", baselines.date_range(row_dates, train_row_ids)),
+                    ("validation", baselines.date_range(row_dates, val_row_ids)),
+                )
+                if span
+            }
+
             # The version's recipe (GEN-87): how this model was trained, so its
             # result can be explained and repeated. Never fails the training.
             training_recipe: Optional[Dict[str, Any]] = None
@@ -1172,7 +1264,9 @@ class TrainModelNode(BaseNode):
                     fingerprint=recipe_fingerprint,
                     columns=recipe_columns,
                     date_column=date_column if split_method == "time_based" else None,
-                    date_ranges=recipe_date_ranges,
+                    # The ranges of the rows actually used (after a split
+                    # gap and dropped rows), as the baseline reports them (GEN-81).
+                    date_ranges=date_ranges or recipe_date_ranges,
                     split={
                         "method": split_method,
                         "validation_split": validation_split,
@@ -1198,7 +1292,7 @@ class TrainModelNode(BaseNode):
                         "settings": optimization_config if search_metadata is not None else {},
                         "best_parameters": (search_metadata or {}).get("best_params"),
                     },
-                    random_seed=_SPLIT_RANDOM_SEED if random_split else None,
+                    random_seed=random_seed if random_split else None,
                     run={
                         "workflow_id": str(trained_by[0]) if trained_by else None,
                         "node_id": self.node_id,
@@ -1225,6 +1319,9 @@ class TrainModelNode(BaseNode):
                     "hyperparameter_optimization": search_metadata,
                     "scaling_method": resolved_scaling_method,
                     "model_input_columns": model_input_columns,
+                    **({"baseline": baseline_result} if baseline_result else {}),
+                    **({"date_ranges": date_ranges} if date_ranges else {}),
+                    "random_seed": random_seed,
                     # The file keeps the exact library versions (the version's
                     # recipe has major.minor only).
                     **(
@@ -1316,7 +1413,7 @@ class TrainModelNode(BaseNode):
                     feature_columns=feature_columns,
                     target_column=target_column,
                     local_pkl_path=model_artifact["model_file_path"],
-                    training_metrics=metrics,
+                    training_metrics={**metrics, "baseline": baseline_result} if baseline_result else metrics,
                     target_model_id=target_model_id,
                     target_transform=target_transform,
                     categorical_feature_contracts=categorical_feature_contracts,
@@ -1364,6 +1461,8 @@ class TrainModelNode(BaseNode):
                 "validation_samples": len(X_val) if X_val is not None else 0,
                 "scaling_method": resolved_scaling_method,
                 "metrics": metrics,
+                **({"baseline": ml_utils.sanitize_for_json(baseline_result)} if baseline_result else {}),
+                **({"date_ranges": date_ranges} if date_ranges else {}),
                 **({"recipe": training_recipe} if training_recipe else {}),
                 "ml_model_id": ml_model_id,
                 "pkl_file_id": pkl_file_id,
@@ -2704,6 +2803,20 @@ class TrainModelNode(BaseNode):
         model.fit(X_train, y_train)
         return model
 
+    @staticmethod
+    def _outside_split_gap(
+        row_dates: pd.Series, train_index: pd.Index, val_index: pd.Index, gap_days: float
+    ) -> Optional[np.ndarray]:
+        """Which training rows are dated before the gap that ends at the first
+        validation date; None when the validation rows have no date."""
+        validation_start = pd.to_datetime(row_dates.reindex(val_index), errors="coerce").min()
+        if pd.isna(validation_start):
+            return None
+        cutoff = validation_start - pd.Timedelta(days=gap_days)
+        train_dates = pd.to_datetime(row_dates.reindex(train_index), errors="coerce")
+        # A training row without a date is kept: it was never in the gap.
+        return (train_dates.isna() | (train_dates < cutoff)).to_numpy()
+
     def _evaluate_model(
         self, model, X_val: pd.DataFrame, y_val: pd.Series, is_classification: bool,
         reconstruct_baseline: Optional[pd.Series] = None,
@@ -2726,37 +2839,12 @@ class TrainModelNode(BaseNode):
         Returns:
             Dictionary with evaluation metrics
         """
-        from sklearn.metrics import (
-            accuracy_score,
-            f1_score,
-            mean_absolute_error,
-            mean_squared_error,
-            precision_score,
-            r2_score,
-            recall_score,
-        )
-
         y_pred = model.predict(X_val)
         if reconstruct_baseline is not None:
             y_pred = y_pred * reconstruct_baseline.values
 
-        if is_classification:
-            metrics = {
-                "accuracy": float(accuracy_score(y_val, y_pred)),
-                "precision": float(precision_score(y_val, y_pred, average='weighted', zero_division=0)),
-                "recall": float(recall_score(y_val, y_pred, average='weighted', zero_division=0)),
-                "f1_score": float(f1_score(y_val, y_pred, average='weighted', zero_division=0)),
-            }
-        else:
-            mse = float(mean_squared_error(y_val, y_pred))
-            metrics = {
-                "mse": mse,
-                "rmse": mse ** 0.5,
-                "mae": float(mean_absolute_error(y_val, y_pred)),
-                "r2_score": float(r2_score(y_val, y_pred)),
-            }
-
-        return metrics
+        # The same scoring as the baseline's, so the two compare exactly.
+        return baselines.score_predictions(y_val, y_pred, is_classification)
 
     async def _save_model(
         self, model: Any, name: str, thread_id: str, metadata: Dict[str, Any]

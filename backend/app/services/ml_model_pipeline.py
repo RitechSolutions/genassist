@@ -431,6 +431,9 @@ class MLModelPipelineRunService:
             and (promotes_run_file or run_file_is_current)
         ):
             training_metrics = run_metrics
+            # The baseline scored on the same rows (GEN-81) follows its metrics.
+            if isinstance(execution_output.get("baseline"), dict):
+                training_metrics = {**run_metrics, "baseline": execution_output["baseline"]}
 
         candidate = await self._run_candidate(model_id, run_id, pkl_file_id) if promotes_run_file else None
         if candidate is not None:
