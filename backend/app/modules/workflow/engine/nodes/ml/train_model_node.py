@@ -66,6 +66,24 @@ DEFAULT_RANDOM_SEED = 42
 # is popped), so the baseline is scored on exactly the model's rows.
 _ROW_ID_COLUMN = "__genassist_row_id__"
 
+_MAX_FILE_LABEL = 80
+
+
+def model_file_name(label: str, model_type: str, node_name: str = "") -> str:
+    """A model file's name (GEN-88): <model>_<node>_<type>.pkl, e.g.
+    Churn_model_Train_Model_xgboost.pkl, so a downloaded model says which one
+    it is. The node's name is left out when it is the model's name. The name
+    doesn't change between trainings, so retraining in the same thread
+    overwrites the node's file, as before; two Train Model nodes for the same
+    model in one run keep a file each."""
+    def safe(text: str) -> str:
+        cleaned = "".join(c if c.isalnum() or c in ("-", "_") else "_" for c in str(text or ""))
+        return cleaned.strip("_")[:_MAX_FILE_LABEL]
+
+    model, node = safe(label) or "model", safe(node_name)
+    parts = [model, node if node and node != model else "", safe(model_type)]
+    return "_".join(p for p in parts if p) + ".pkl"
+
 # Single-node tests used to run under a throwaway "test-trainModelNode-<time>" id,
 # so models they registered carry a marker no node can match again (68072).
 LEGACY_NODE_TEST_MARKER = re.compile(r"\[train-model-node:test-trainModelNode-\d+\]")
@@ -1307,6 +1325,7 @@ class TrainModelNode(BaseNode):
             model_artifact = await self._save_model(
                 model=model,
                 name=name,
+                model_type=model_type,
                 thread_id=self.state.thread_id,
                 metadata={
                     # Marker used to distinguish "new payload PKL" vs legacy "raw model PKL"
@@ -2847,7 +2866,12 @@ class TrainModelNode(BaseNode):
         return baselines.score_predictions(y_val, y_pred, is_classification)
 
     async def _save_model(
-        self, model: Any, name: str, thread_id: str, metadata: Dict[str, Any]
+        self,
+        model: Any,
+        name: str,
+        thread_id: str,
+        metadata: Dict[str, Any],
+        model_type: str = "",
     ) -> Dict[str, Any]:
         """
         Save trained model to a .pkl file.
@@ -2869,10 +2893,9 @@ class TrainModelNode(BaseNode):
             # not the model's version, which registration assigns.
             payload_format = "v2.0"
 
-            # Generate unique filename
-            safe_name = "".join(c if c.isalnum() or c in ("-", "_") else "_" for c in name)
-            filename = f"{safe_name}.pkl"
-            file_path = models_dir / filename
+            # Named after the model, the node and its type (GEN-88), not the
+            # node's name alone for every model.
+            file_path = models_dir / model_file_name(self._model_file_label(name), model_type, name)
 
             # Save model + metadata using pickle
             payload = {"model": model, "metadata": metadata, "version": payload_format}
@@ -2928,6 +2951,12 @@ class TrainModelNode(BaseNode):
 
     def _pipeline_run_id(self) -> Optional[UUID]:
         return coerce_uuid((self.state.initial_values or {}).get("pipeline_run_id"))
+
+    def _model_file_label(self, node_name: str) -> str:
+        """The name the model's file starts with: the registered model a
+        pipeline run trains, else the Train Model node's name."""
+        model_name = (self.state.initial_values or {}).get("model_name") if self.state else None
+        return str(model_name or node_name or "model")
 
     def _trained_by(self) -> Optional[tuple[UUID, str]]:
         config = self.state.workflow.get("config") or {}

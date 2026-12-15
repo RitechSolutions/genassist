@@ -151,6 +151,12 @@ class FileManagerService:
             if part == "..":
                 raise AppException(ErrorKey.INVALID_FILE_PATH, 400)
             parts.append(part)
+        # A pipeline run's folders hold only what the run saved (GEN-88): its
+        # file list and its stored training data are read from them.
+        from app.services.ml_pipeline_run_files import has_run_folder
+
+        if has_run_folder("/".join(parts)):
+            raise AppException(ErrorKey.INVALID_FILE_PATH, 400, "Files can't be added to a pipeline run's folder.")
         return "/".join([*parts, f"{uuid.uuid4()}.{file_extension}"])
 
     # ==================== File Methods ====================

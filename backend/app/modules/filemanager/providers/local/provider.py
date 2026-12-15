@@ -81,6 +81,12 @@ class LocalFileSystemProvider(BaseStorageProvider):
         full_path = (base / Path(file_path)).resolve()
         if not full_path.is_relative_to(base):
             raise ValueError(f"Path is outside the storage folder: {file_path}")
+        # A pipeline run's folders hold only what the run saved (GEN-88): its
+        # file list is read from them.
+        from app.services.ml_pipeline_run_files import is_reserved_run_path
+
+        if is_reserved_run_path(full_path):
+            raise ValueError(f"Path is in a pipeline run's folder: {file_path}")
         return full_path
 
 
