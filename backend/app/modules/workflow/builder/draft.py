@@ -39,6 +39,25 @@ STATUS_READY = "ready"
 MAX_OPTIONS = 4
 MAX_OPTION_CHARS = 80
 
+# What ask_user answers. The turn ends with the question, but a part of the request no
+# step can do must still be said: otherwise a question hides it (seen in evaluations:
+# a Telegram bot request ended in a question that never mentioned Telegram).
+QUESTION_RECORDED = (
+    "Question recorded; the person sees the options as buttons and can type their own answer. "
+    "End your turn now. If part of the request cannot be built, say so in one sentence first; "
+    "then ask the question in one sentence. Do not list the options and do not change the "
+    "workflow until they answer."
+)
+
+# The outline of a draft with no nodes (the pre-login onboarding chat starts here). Patterns
+# are written for an agent that already has a Start (n1) and an output (n2); without this the
+# agent looked the Start node up before nearly every first build.
+EMPTY_OUTLINE = (
+    "WORKFLOW (empty): no nodes yet. Your first plan adds the Start (chatInputNode) and an output "
+    "(chatOutputNode) with temporary ids such as $start and $output; where a pattern says n1 and "
+    "n2, use those ids. Neither needs a lookup."
+)
+
 ORIGIN_NEW = "new"
 ORIGIN_CANVAS = "canvas"
 
@@ -1174,11 +1193,7 @@ class WorkflowDraft:
         picked = " ".join(str(recommended or "").split())
         match = next((c for c in cleaned if c.lower() == picked.lower()), None) if picked else None
         self.question = {"question": text, "options": cleaned, "recommended": match}
-        return (
-            "Question recorded; the person sees the options as buttons and can type their own answer. "
-            "End your turn now: reply with the question in one sentence and nothing else. Do not list "
-            "the options and do not change the workflow until they answer."
-        )
+        return QUESTION_RECORDED
 
     def apply_defaults(self, defaults: Dict[str, Any]) -> None:
         """Fill tenant defaults (the LLM provider) into nodes that still lack them."""
@@ -1227,7 +1242,7 @@ class WorkflowDraft:
     def render_outline(self) -> str:
         nodes = [n for n in self.nodes if n.get("type") not in VISUAL_NODE_TYPES]
         if not nodes:
-            return "WORKFLOW (empty): no nodes yet. Start with a chatInputNode."
+            return EMPTY_OUTLINE
 
         lines = [f"WORKFLOW — {len(nodes)} nodes, {len(self.edges)} connections"]
         if self.starter_cleared and self.revision == self._revision_at_load():

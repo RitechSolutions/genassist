@@ -50,8 +50,11 @@ async def test_a_pipeline_retrain_records_its_workflow_but_keeps_the_models_owne
     ml_service = MagicMock()
     ml_service.get_by_id = AsyncMock(return_value=model)
     ml_service.update = AsyncMock(return_value=model)
+    ml_service.register_candidate = AsyncMock(return_value=MagicMock(id=uuid.uuid4(), version_number=2, stage="candidate"))
     _patch_dependencies(monkeypatch, ml_service)
     node = _make_node(workflow_id)
+    run_id = uuid.uuid4()
+    node.state.initial_values = {"model_id": str(model.id), "pipeline_run_id": str(run_id)}
     path, sha = _trained_file(tmp_path)
 
     _, _, error, _ = await node._register_trained_model(
@@ -60,10 +63,11 @@ async def test_a_pipeline_retrain_records_its_workflow_but_keeps_the_models_owne
     )
 
     assert error is None
-    kwargs = ml_service.update.await_args.kwargs
-    assert kwargs["trained_by"] is None
-    assert kwargs["version_origin"] == VersionOrigin(
-        source="training", trained_by=(workflow_id, node.node_id), file_sha256=sha
+    ml_service.update.assert_not_awaited()
+    args, kwargs = ml_service.register_candidate.await_args
+    assert "trained_by" not in kwargs  # the model's owner columns aren't touched
+    assert args[2] == VersionOrigin(
+        source="training", trained_by=(workflow_id, node.node_id), file_sha256=sha, pipeline_run_id=run_id
     )
 
 
@@ -74,6 +78,7 @@ async def test_a_pipeline_run_names_itself_on_the_version_it_trains(monkeypatch,
     ml_service = MagicMock()
     ml_service.get_by_id = AsyncMock(return_value=model)
     ml_service.update = AsyncMock(return_value=model)
+    ml_service.register_candidate = AsyncMock(return_value=MagicMock(id=uuid.uuid4(), version_number=2, stage="candidate"))
     _patch_dependencies(monkeypatch, ml_service)
     node = _make_node(uuid.uuid4())
     run_id = uuid.uuid4()
@@ -86,7 +91,7 @@ async def test_a_pipeline_run_names_itself_on_the_version_it_trains(monkeypatch,
     )
 
     assert error is None
-    assert ml_service.update.await_args.kwargs["version_origin"].pipeline_run_id == run_id
+    assert ml_service.register_candidate.await_args.args[2].pipeline_run_id == run_id
 
 
 @pytest.mark.asyncio
@@ -129,3 +134,84 @@ async def test_promoting_a_run_makes_a_training_version_that_names_the_run():
     assert model_service.update.await_args.kwargs["version_origin"] == VersionOrigin(
         source="training", trained_by=(run.workflow_id, None), pipeline_run_id=run_id, promoted_run=True
     )
+
+
+@pytest.mark.asyncio
+async def test_a_pipeline_run_reports_the_candidate_it_registered(monkeypatch, tmp_path):
+    model = MagicMock(id=uuid.uuid4(), model_type="linear_regression", inference_params=None)
+    model.name = "my-model"
+    version_id = uuid.uuid4()
+    ml_service = MagicMock()
+    ml_service.get_by_id = AsyncMock(return_value=model)
+    ml_service.update = AsyncMock(return_value=model)
+    ml_service.register_candidate = AsyncMock(return_value=MagicMock(id=version_id, version_number=4, stage="candidate"))
+    _patch_dependencies(monkeypatch, ml_service)
+    node = _make_node(uuid.uuid4())
+    node.state.initial_values = {"model_id": str(model.id), "pipeline_run_id": str(uuid.uuid4())}
+    path, _ = _trained_file(tmp_path)
+
+    _, _, error, _ = await node._register_trained_model(
+        name="my-model", model_type="linear_regression", feature_columns=["x"],
+        target_column="y", local_pkl_path=path, target_model_id=str(model.id),
+    )
+
+    assert error is None
+    assert node._registered_version_output() == {
+        "model_version": "v4", "version_id": str(version_id), "version_number": 4, "version_stage": "candidate",
+    }
+
+
+@pytest.mark.asyncio
+async def test_a_workflow_retrain_goes_active_and_reports_it(monkeypatch, tmp_path):
+    workflow_id = uuid.uuid4()
+    node = _make_node(workflow_id)
+    model = MagicMock(id=uuid.uuid4(), model_type="linear_regression", inference_params=None,
+                      active_version_id=uuid.uuid4(), description=f"[train-model-node:{node.node_id}]",
+                      trained_by_workflow_id=workflow_id, trained_by_node_id=node.node_id)
+    model.name = "my-model"
+    ml_service = MagicMock()
+    ml_service.get_by_name = AsyncMock(return_value=model)
+    ml_service.update = AsyncMock(return_value=model)
+    ml_service.register_candidate = AsyncMock()
+    ml_service.versions.get_version = AsyncMock(
+        return_value=MagicMock(id=model.active_version_id, version_number=3, stage="candidate")
+    )
+    _patch_dependencies(monkeypatch, ml_service)
+    path, _ = _trained_file(tmp_path)
+
+    _, _, error, _ = await _register(node, path)
+
+    assert error is None
+    ml_service.register_candidate.assert_not_awaited()
+    ml_service.update.assert_awaited_once()
+    assert node._registered_version_output()["model_version"] == "v3"
+    assert node._registered_version_output()["version_stage"] == "active"
+
+
+def test_no_registration_means_no_version_in_the_output():
+    assert _make_node(uuid.uuid4())._registered_version_output() == {"model_version": None}
+
+
+@pytest.mark.asyncio
+async def test_a_model_id_without_a_pipeline_run_updates_the_model(monkeypatch, tmp_path):
+    # Only a pipeline run can be promoted, so a run that only names a model_id
+    # (an API or test run) must not leave a candidate nobody can promote.
+    model = MagicMock(id=uuid.uuid4(), model_type="linear_regression", inference_params=None)
+    model.name = "my-model"
+    ml_service = MagicMock()
+    ml_service.get_by_id = AsyncMock(return_value=model)
+    ml_service.update = AsyncMock(return_value=model)
+    ml_service.register_candidate = AsyncMock()
+    _patch_dependencies(monkeypatch, ml_service)
+    node = _make_node(uuid.uuid4())
+    node.state.initial_values = {"model_id": str(model.id)}
+    path, _ = _trained_file(tmp_path)
+
+    _, _, error, _ = await node._register_trained_model(
+        name="my-model", model_type="linear_regression", feature_columns=["x"],
+        target_column="y", local_pkl_path=path, target_model_id=str(model.id),
+    )
+
+    assert error is None
+    ml_service.register_candidate.assert_not_awaited()
+    ml_service.update.assert_awaited_once()

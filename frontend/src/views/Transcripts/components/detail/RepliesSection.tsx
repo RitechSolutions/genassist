@@ -29,7 +29,7 @@ import { MetricCard } from '../MetricCard';
 
 const pill = 'inline-flex items-center gap-1 rounded-full px-2 py-1 text-xs font-bold whitespace-nowrap';
 const chip =
-  'inline-flex max-w-full items-center gap-1 rounded-full bg-background px-2 py-0.5 text-xs [overflow-wrap:anywhere]';
+  'inline-flex max-w-full items-center gap-1 rounded bg-background px-2 py-0.5 text-xs [overflow-wrap:anywhere]';
 const redChip = cn(chip, 'text-red-600 dark:text-red-400');
 const tile =
   'flex w-full bg-muted rounded-xl p-4 text-left transition-colors hover:bg-muted/60 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring';

@@ -1247,7 +1247,7 @@ class TrainModelNode(BaseNode):
                 "model_file_path": ml_utils.data_volume_reference(
                     model_artifact["model_file_path"], base=""
                 ),
-                "model_version": model_artifact["model_version"],
+                **self._registered_version_output(),
                 "target_column": target_column,
                 "feature_columns": feature_columns,
                 "training_samples": len(X_train),
@@ -2661,27 +2661,28 @@ class TrainModelNode(BaseNode):
         Returns:
             Dictionary with:
                 - model_file_path: Path to saved .pkl file
-                - model_version: Generated version identifier for this artifact
         """
         try:
             # Create models directory within the project's data volume
             models_dir = DATA_VOLUME / "ml_models" / thread_id
             models_dir.mkdir(parents=True, exist_ok=True)
-            model_version = "v2.0"
+            # The file's format (model + metadata), read by the model manager;
+            # not the model's version, which registration assigns.
+            payload_format = "v2.0"
 
             # Generate unique filename
             safe_name = "".join(c if c.isalnum() or c in ("-", "_") else "_" for c in name)
-            filename = f"{safe_name}_{model_version}.pkl"
+            filename = f"{safe_name}.pkl"
             file_path = models_dir / filename
 
             # Save model + metadata using pickle
-            payload = {"model": model, "metadata": metadata, "version": model_version}
+            payload = {"model": model, "metadata": metadata, "version": payload_format}
             with open(file_path, "wb") as f:
 
                 pickle.dump(payload, f)
 
             logger.info(f"Saved model to: {file_path}")
-            return {"model_file_path": str(file_path), "model_version": model_version}
+            return {"model_file_path": str(file_path)}
 
         except Exception as e:
             logger.error(f"Error saving model: {str(e)}", exc_info=True)
@@ -2689,6 +2690,38 @@ class TrainModelNode(BaseNode):
                 error_key=ErrorKey.INTERNAL_ERROR,
                 error_detail=f"Failed to save model: {str(e)}",
             ) from e
+
+    def _remember_version(self, version: Any) -> None:
+        """Keep the version registration recorded, for the node's output."""
+        number = getattr(version, "version_number", None)
+        if isinstance(number, int):
+            self._registered_version = {
+                "version_id": str(version.id),
+                "version_number": number,
+                "version_stage": "candidate" if getattr(version, "stage", None) == "candidate" else "retired",
+            }
+
+    async def _remember_active_version(self, ml_service: Any, model: Any) -> None:
+        """Keep the model's Active version (the one this run just recorded)."""
+        versions = getattr(ml_service, "versions", None)
+        active_id = getattr(model, "active_version_id", None)
+        if versions is None or active_id is None:
+            return
+        try:
+            self._remember_version(await versions.get_version(model.id, active_id))
+        except Exception as e:  # the output only loses the version label
+            logger.warning(f"Could not read the version just registered: {e}")
+            return
+        if self._registered_version:
+            self._registered_version["version_stage"] = "active"
+
+    def _registered_version_output(self) -> dict:
+        """The version fields of the node's output: model_version is "v<n>", or
+        None when no version was registered."""
+        version = getattr(self, "_registered_version", None)
+        if not version:
+            return {"model_version": None}
+        return {"model_version": f"v{version['version_number']}", **version}
 
     def _node_marker(self) -> str:
         # Old pods and models from before the owner columns still match on this text.
@@ -2799,7 +2832,8 @@ class TrainModelNode(BaseNode):
                 run. The new file replaces the model's, so ``None`` and an empty
                 dictionary both record that it has no validation metrics.
             target_model_id: When set (an ML Model Pipeline run targets a
-                specific model), that model is updated directly. Otherwise
+                specific model), the run is kept as a candidate version of that
+                model, which goes Active only when the run is promoted. Otherwise
                 falls back to looking the model up by ``name`` — which is
                 usually just the node's generic display label ("Train
                 Model") for ad-hoc/test-node runs with no pipeline context.
@@ -2819,6 +2853,7 @@ class TrainModelNode(BaseNode):
                 as it was.
         """
         resolved_pkl_file_id = None
+        self._registered_version = None
         try:
             from app.schemas.ml_model import MLModelCreate, MLModelUpdate
             from app.dependencies.injector import injector
@@ -2858,9 +2893,16 @@ class TrainModelNode(BaseNode):
                 if type_mismatch:
                     raise ModelTypeMismatchError(type_mismatch)
 
+            # A pipeline run whose model can't be read registers nothing: finding
+            # a model by name instead would make the run's file Active with no
+            # Promote. Its file is still uploaded, so Promote can use it.
+            target_unreadable = (
+                bool(target_model_id) and pipeline_target is None and self._pipeline_run_id() is not None
+            )
+
             trained_by = None
             existing = pipeline_target
-            if existing is None:
+            if existing is None and not target_unreadable:
                 trained_by = self._trained_by()
                 existing, refusal = await self._model_for_name(ml_service, name, target_column)
                 # A pipeline run whose model wasn't found still uploads, so it can be promoted.
@@ -2944,7 +2986,38 @@ class TrainModelNode(BaseNode):
                 target_variable=target_column,
                 feature_count=len(feature_columns),
             )
+            if target_unreadable:
+                return (
+                    None,
+                    resolved_pkl_file_id,
+                    f"Could not read the model this pipeline trains ({target_model_id}); "
+                    "the trained file is kept for Promote and no model was changed.",
+                    registration_warnings,
+                )
+            if (
+                pipeline_target is not None
+                and self._pipeline_run_id() is not None
+                and getattr(existing, "active_version_id", None)
+            ):
+                # A pipeline run (scheduled or Run now) keeps its result as a
+                # candidate: the model's Active version, and so what Inference
+                # serves, changes only when the run is promoted. Only a pipeline
+                # run can be promoted, so a run that merely names a model_id, or
+                # whose target was found by name instead, updates it as before. A
+                # model with no Active version yet (a pipeline's model before its
+                # first run) has nothing to keep serving, so it goes Active below.
+                version = await ml_service.register_candidate(
+                    existing.id,
+                    MLModelUpdate(**model_fields),
+                    version_origin,
+                    artifact_contract=artifact_contract,
+                    training_metrics=training_metrics,
+                )
+                self._remember_version(version)
+                return str(existing.id), resolved_pkl_file_id, None, registration_warnings
             if existing:
+                # A workflow run retrains its own model, which goes Active at once,
+                # so the workflow's Inference node serves what it just trained.
                 updated = await ml_service.update(
                     existing.id,
                     MLModelUpdate(**model_fields),
@@ -2953,6 +3026,7 @@ class TrainModelNode(BaseNode):
                     trained_by=trained_by,
                     version_origin=version_origin,
                 )
+                await self._remember_active_version(ml_service, updated)
                 return str(updated.id), resolved_pkl_file_id, None, registration_warnings
 
             # The description is written only when this node registers the
@@ -2973,6 +3047,7 @@ class TrainModelNode(BaseNode):
                 trained_by=trained_by,
                 version_origin=version_origin,
             )
+            await self._remember_active_version(ml_service, created)
             return str(created.id), resolved_pkl_file_id, None, registration_warnings
 
         except (ModelTypeMismatchError, ModelNameTakenError):
