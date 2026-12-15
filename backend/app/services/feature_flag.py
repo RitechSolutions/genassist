@@ -12,6 +12,8 @@ from app.core.exceptions.exception_classes import AppException
 from app.core.exceptions.error_messages import ErrorKey
 
 TEMPLATE_MARKETPLACE_FLAG = "feature.templateMarketplace"
+# The ML redesign (GEN-81 onwards), e.g. the promote permission (GEN-91).
+ML_REDESIGN_FLAG = "workflow.mlRedesign"
 
 
 @inject

@@ -240,3 +240,11 @@ describe('mlModelSaveErrorMessage', () => {
     ).toBe('Registry fields do not match the model file. Missing features: lag_24.');
   });
 });
+
+describe("mlModelSaveErrorMessage on a refused file change (GEN-91)", () => {
+  it("names the Promote permission for a 403 on update", () => {
+    const refused = { response: { status: 403, data: { error_key: "NOT_AUTHORIZED_ACCESS_RESOURCE" } } };
+    expect(mlModelSaveErrorMessage(refused, "update")).toMatch(/Promote permission/);
+    expect(mlModelSaveErrorMessage(refused, "create")).not.toMatch(/Promote permission/);
+  });
+});

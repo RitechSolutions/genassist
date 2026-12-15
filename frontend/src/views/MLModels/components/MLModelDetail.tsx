@@ -58,6 +58,7 @@ import {
   getModelPipelineConfigs,
   getModelPipelineRuns,
   getPipelineRunArtifacts,
+  getPromoteAccess,
   promotePipelineRun,
   updatePipelineConfig,
 } from "@/services/mlModelPipelines";
@@ -85,7 +86,10 @@ import {
   isRunDefaultPipeline,
   isRunFullyPromoted,
   isRunPromoted,
+  isForbidden,
   isValidCron,
+  PROMOTE_REFUSED_MESSAGE,
+  promoteAccess,
   runModelFilePath,
   runStatusMeta,
 } from "../helpers/pipelineRuns";
@@ -219,6 +223,16 @@ const MLModelDetail: React.FC = () => {
     queryFn: () => getMLModel(id as string),
     enabled: !!id,
   });
+
+  // Asked again each time the page opens: the user, role or switch may have changed.
+  const promoteAccessQuery = useQuery({
+    queryKey: ["ml-model-promote-access"],
+    queryFn: getPromoteAccess,
+    retry: false,
+    staleTime: 0,
+    gcTime: 0,
+  });
+  const canPromote = promoteAccess(promoteAccessQuery.data);
 
   const configsQuery = useQuery({
     queryKey: ["ml-model-pipeline-configs", id],
@@ -447,7 +461,9 @@ const MLModelDetail: React.FC = () => {
       ]);
     } catch (error) {
       toast.error(
-        extractErrorMessage(error, "Failed to promote the pipeline run."),
+        isForbidden(error)
+          ? PROMOTE_REFUSED_MESSAGE
+          : extractErrorMessage(error, "Failed to promote the pipeline run."),
       );
     } finally {
       setPromotingRunId(null);
@@ -842,6 +858,8 @@ const MLModelDetail: React.FC = () => {
                             size="sm"
                             loading={promotingRunId === run.id}
                             icon={<Star className="h-4 w-4" />}
+                            disabled={promoteAccessQuery.isPending || !canPromote.allowed}
+                            title={canPromote.reason}
                             onClick={() => handlePromoteRun(run)}
                           >
                             Promote

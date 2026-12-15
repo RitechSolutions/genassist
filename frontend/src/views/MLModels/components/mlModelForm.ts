@@ -190,5 +190,11 @@ export const mlModelSaveErrorMessage = (
     return 'An ML model with this name already exists.';
   }
 
+  const status = (error as { response?: { status?: unknown } } | null)?.response?.status;
+  if (status === 403 && action === 'update') {
+    // GEN-91: with the ML redesign on, a new model file takes the promote permission.
+    return "You don't have permission for this change. Replacing a model's file needs the Promote permission for ML models; ask an admin.";
+  }
+
   return extractErrorMessage(error, `Failed to ${action} ML model.`);
 };

@@ -90,7 +90,8 @@ describe("updateMLModel", () => {
     const updated = { id: "m1" };
     mockApiRequest.mockResolvedValue(updated as never);
     expect(await updateMLModel("m1", modelData)).toBe(updated);
-    expect(mockApiRequest).toHaveBeenCalledWith("PUT", "ml-models/m1", modelData);
+    // A 403 (no promote permission for a new file) must fail the save (GEN-91).
+    expect(mockApiRequest).toHaveBeenCalledWith("PUT", "ml-models/m1", modelData, {}, { rethrowForbidden: true });
   });
 
   it("rethrows when apiRequest rejects", async () => {
