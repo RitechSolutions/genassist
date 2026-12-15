@@ -218,7 +218,7 @@ async def _save_through_route(current, incoming, saved):
     knowledge_service.repository.db.execute = AsyncMock(return_value=locked_read)
     rag_manager = AsyncMock()
     with patch.object(route_module, "schedule_rag_load") as schedule, patch.object(
-        route_module, "populate_remote_file_metadata", new=AsyncMock()
+        route_module, "populate_remote_file_metadata", new=AsyncMock(return_value=frozenset())
     ), patch.object(route_module, "set_url_content_if_no_rag", new=AsyncMock()):
         await route_module.update_knowledge_item(
             current.id, incoming, knowledge_service=knowledge_service, rag_manager=rag_manager, file_manager_service=AsyncMock()
@@ -245,7 +245,7 @@ async def test_update_route_keeps_content_when_nothing_outdates_it(current_type,
     schedule, rag_manager = await _save_through_route(current, incoming, saved)
 
     rag_manager.clear_documents.assert_not_awaited()
-    schedule.assert_called_once_with(rag_manager, saved, action="update")
+    schedule.assert_called_once_with(rag_manager, saved, action="update", store_links=frozenset())
 
 
 @pytest.mark.asyncio
@@ -262,7 +262,7 @@ async def test_update_route_clears_with_the_previous_settings_before_responding(
     assert rag_manager.mock_calls.index(call.clear_documents(current)) < rag_manager.mock_calls.index(
         call.cleanup_service(str(current.id))
     )
-    schedule.assert_called_once_with(rag_manager, saved, action="update")
+    schedule.assert_called_once_with(rag_manager, saved, action="update", store_links=frozenset())
 
 
 @pytest.mark.asyncio

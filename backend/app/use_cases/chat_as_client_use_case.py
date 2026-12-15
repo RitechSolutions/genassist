@@ -7,7 +7,7 @@ from datetime import datetime, timezone
 from typing import Any, Optional
 from uuid import UUID
 
-from app.api.v1.routes.agents import run_query_agent_logic
+from app.api.v1.routes.agents import caller_metadata, run_query_agent_logic
 from app.core.exceptions.error_messages import ErrorKey
 from app.core.exceptions.exception_classes import AppException
 from app.core.observability import datadog_observability
@@ -35,6 +35,7 @@ from app.services.guardrails import GuardrailService
 from app.services.translations import TranslationsService
 from app.core.utils.custom_attributes import extract_custom_attributes, get_hidden_keys
 from app.core.utils.sensitive_data_utils import build_hidden_value_map, mask_hidden_values
+from app.modules.workflow.agents.attachment_trust import sign_attachment, strip_server_attachment_fields
 from app.modules.workflow.engine.pii_anonymizer import PIIAnonymizer
 from app.services.file_manager import FileManagerService
 from app.services.realtime_notifications import (
@@ -385,11 +386,9 @@ async def process_conversation_update_with_agent(
 
         model.metadata["thread_id"] = str(conversation_id)
 
-        # Only the live voice route may supply live_result; a client's copy would replace the agent's reply.
-        if not live_voice:
-            model.metadata = {
-                key: value for key, value in model.metadata.items() if "live_result" not in key.split(".")
-            }
+        # Drop keys that would set the server's own workflow state (`__dict__.attachments`, the
+        # message, ...); only the live voice route may supply live_result.
+        model.metadata = caller_metadata(model.metadata, allow_live_result=live_voice)
 
         # Inject audio data into metadata for the workflow engine (base64, in-memory only)
         if audio_bytes:
@@ -486,7 +485,7 @@ async def process_conversation_update_with_agent(
                     response_time_ms=response_time_ms,
                 )
                 # Fire incremental analytics update in background
-                spawn(update_stats_incrementally(agent_response), name=f"analytics:turn:{conversation_id}")
+                spawn(update_stats_incrementally(agent_response, response_time_ms=response_time_ms), name=f"analytics:turn:{conversation_id}")
         except Exception as e:
             logger.warning(f"Failed to persist AgentResponseLog after update: {e}", exc_info=True)
 
@@ -630,6 +629,18 @@ async def get_or_create_conversation(
     return open_conversation
 
 
+def is_chat_upload_of(file: Any, conversation_id: UUID) -> bool:
+    """True when `file` was uploaded to this conversation through the chat upload route.
+
+    The browser names attachments by file id; only files stored under this conversation's
+    upload folder (agents_config/upload-chat-files/<conversation id>/, possibly behind a
+    tenant prefix on S3) are resolved, so a visitor cannot make the agent read another
+    conversation's upload or any other File Manager file by sending its id.
+    """
+    path = str(getattr(file, "path", "") or "").replace("\\", "/")
+    return f"upload-chat-files/{conversation_id}/" in path
+
+
 async def process_attachments_from_metadata(
     base_url: str,
     conversation_id: UUID,
@@ -639,72 +650,65 @@ async def process_attachments_from_metadata(
     file_manager_service: FileManagerService,
 ) -> None:
     """
-    Process attachments from conversation metadata.
-    Handles file retrieval, OpenAI upload, and file processing.
+    Resolve the files attached to this chat turn: where each one is stored and its link,
+    and record it on the conversation. Only files uploaded to this conversation resolve;
+    an attachment naming any other file is removed, so no node can read it by its id.
     """
-    # Check for attachments on metadata
-    if model.metadata and model.metadata.get("attachments"):
-        supported_file_extensions = ["pdf"]
+    if not model.metadata:
+        return
+    # The server's own file fields (path on disk, storage, link) are dropped from what the
+    # browser sent, so only the lookups below can set them; the workflow reads files based on them.
+    attachments = strip_server_attachment_fields(model.metadata)
+    if not attachments:
+        return
 
-        # process attachments
-        for attachment in model.metadata.get("attachments"):
-            if not attachment.get("type"):
-                attachment["file_local_path"] = attachment.get("url")
-                attachment["file_mime_type"] = attachment.get("mime_type")
-            else:
-                file_type = attachment.get("type")
+    kept = []
+    for attachment in attachments:
+        if not attachment.get("type"):
+            # A legacy attachment with no type: passed on as the caller sent it (its url),
+            # never read from the server's disk.
+            attachment["file_mime_type"] = attachment.get("mime_type")
+            kept.append(attachment)
+            continue
 
-                # get file by file_id
-                file = await file_manager_service.get_file_by_id(attachment.get("file_id"))
-                if not file:
-                    pass
-                else:
-                    # get the file url for local storage provider missing the base url
-                    file_url = await file_manager_service.get_file_url(file)
-                    chat_file_url = file_url
+        file = await file_manager_service.get_file_by_id(attachment.get("file_id"))
+        if not file:
+            continue
+        if not is_chat_upload_of(file, conversation_id):
+            logger.warning(
+                "Ignoring attachment %s on conversation %s: not uploaded to this conversation",
+                attachment.get("file_id"),
+                conversation_id,
+            )
+            continue
 
-                    # add to attachments local path when the storage provider is local
-                    if file.storage_provider == "local":
-                        chat_file_url = f"{base_url}{file_url.rstrip('/')}"
-                        attachment["file_local_path"] = f"{file.storage_path}/{file.path}"
+        # The turn runs on its own FileManagerService, which has no base URL
+        # of its own; local files get their link on this request's address.
+        chat_file_url = await file_manager_service.get_file_url(file, base_url=base_url)
 
-                    attachment["file_url"] = chat_file_url
-                    attachment["file_mime_type"] = file.mime_type
-                    attachment["file_storage_provider"] = file.storage_provider
+        # add to attachments local path when the storage provider is local
+        if file.storage_provider == "local":
+            attachment["file_local_path"] = f"{file.storage_path}/{file.path}"
 
-                    # Check if file has OpenAI file_id stored or upload if needed
-                    if not attachment.get("openai_file_id"):
-                        # Get file extension from filename or file_extension attribute
-                        file_extension = ""
-                        if hasattr(file, "file_extension") and file.file_extension:
-                            file_extension = file.file_extension.lower()
-                        elif file.name and "." in file.name:
-                            file_extension = file.name.split(".")[-1].lower()
+        attachment["file_url"] = chat_file_url
+        attachment["file_mime_type"] = file.mime_type
+        attachment["file_storage_provider"] = file.storage_provider
 
-                        # Optionally upload to OpenAI if it's a PDF, DOCX, or TXT and not already uploaded
-                        if file_extension in supported_file_extensions:
-                            try:
-                                from app.services.open_ai_fine_tuning import OpenAIFineTuningService
+        # process the file upload from chat
+        await process_file_upload_from_chat(
+            conversation_id=conversation_id,
+            file_id=file.id,
+            file_url=chat_file_url,
+            file_name=file.name,
+            file_type=attachment.get("type"),
+            tenant_id=tenant_id,
+            current_user_id=current_user_id,
+        )
+        # Vouches for the file fields above: the nodes read files only from signed ones.
+        kept.append(sign_attachment(attachment))
 
-                                openai_service = injector.get(OpenAIFineTuningService)
-                                openai_file_id = await openai_service.upload_file_for_chat(
-                                    file_url=chat_file_url, filename=file.name, purpose="user_data"
-                                )
-                                attachment["openai_file_id"] = openai_file_id
-                                logger.info(f"Uploaded file to OpenAI: {openai_file_id}")
-                            except Exception as e:
-                                logger.warning(f"Failed to upload file to OpenAI: {str(e)}")
-
-                    # process the file upload from chat
-                    await process_file_upload_from_chat(
-                        conversation_id=conversation_id,
-                        file_id=file.id,
-                        file_url=chat_file_url,
-                        file_name=file.name,
-                        file_type=file_type,
-                        tenant_id=tenant_id,
-                        current_user_id=current_user_id,
-                    )
+    # Only the attachments the turn resolved (or the legacy ones without a type) go on.
+    model.metadata["attachments"] = kept
 
 
 async def process_file_upload_from_chat(
@@ -751,6 +755,10 @@ async def process_file_upload_from_chat(
         await send_message_to_socket(message, conversation_id, current_user_id, tenant_id)
 
         return conversation
-    except Exception as e:
-        logger.error(f"Error processing file upload from chat: {str(e)}")
-        raise AppException(ErrorKey.ERROR_PROCESSING_FILE_UPLOAD_FROM_CHAT)
+    except AppException:
+        # Keep the server's answer (e.g. CONVERSATION_FINALIZED, which tells the widget to
+        # start a new conversation) instead of hiding it behind a generic failure.
+        raise
+    except Exception:
+        logger.exception("Error processing file upload from chat on conversation %s", conversation_id)
+        raise AppException(ErrorKey.INTERNAL_ERROR, status_code=500)

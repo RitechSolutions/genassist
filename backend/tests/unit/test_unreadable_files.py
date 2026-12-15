@@ -998,11 +998,11 @@ async def test_a_powerpoint_kept_on_s3_storage_is_read_by_its_uploaded_name(tmp_
         "original_file_name": "hours.pptx",
     }
 
-    def download(url, target):
+    async def download(url, target, **_):
         with open(target, "wb") as handle:
             handle.write(deck_bytes)
 
-    with patch("urllib.request.urlretrieve", new=download):
+    with patch.object(manager_module, "_download_checked_link", new=download):
         results, service = await _index_file_items([stored_on_s3])
 
     assert indexing_outcome(results) == ("success", "")
@@ -1034,7 +1034,7 @@ async def test_a_file_named_without_extension_is_judged_by_the_extension_it_was_
     }
     reader = SimpleNamespace(extract=lambda path: "")
 
-    with patch("urllib.request.urlretrieve", new=lambda url, target: None), patch.object(
+    with patch.object(manager_module, "_download_checked_link", new=AsyncMock()), patch.object(
         manager_module, "FileTextExtractor", new=lambda: reader
     ):
         results, _ = await _index_file_items([named_without_extension])
@@ -1052,9 +1052,6 @@ async def test_files_are_read_off_the_event_loop(tmp_path, stored_as):
         threads.append(threading.get_ident())
         return "Acme opening hours"
 
-    def download(url, target):
-        threads.append(threading.get_ident())
-
     feed = tmp_path / "feed.xml"
     feed.write_text("<item>Acme opening hours</item>", encoding="utf-8")
     linked = {
@@ -1064,7 +1061,7 @@ async def test_files_are_read_off_the_event_loop(tmp_path, stored_as):
     }
     item = str(feed) if stored_as == "file on the server" else linked
 
-    with patch("urllib.request.urlretrieve", new=download), patch.object(
+    with patch.object(manager_module, "_download_checked_link", new=AsyncMock()), patch.object(
         manager_module, "FileTextExtractor", new=lambda: SimpleNamespace(extract=read)
     ):
         results, _ = await _index_file_items([item])

@@ -320,7 +320,7 @@ class TestDryRun:
 
 
 class TestActiveVersionKey:
-    def test_added_not_valid_then_validated_by_00138(self, db, migration, monkeypatch):
+    def test_added_not_valid_then_validated_by_00139(self, db, migration, monkeypatch):
         _seed(db)
         migration.run(db, "upgrade")
         validated = (
@@ -329,7 +329,7 @@ class TestActiveVersionKey:
         with db.connect() as conn:
             assert conn.execute(sa.text(validated)).scalar_one() is False
 
-        follow_up = _load(_MIGRATION_PATH.with_name("00138_validate_ml_model_active_version_key.py"), "migration_00138")
+        follow_up = _load(_MIGRATION_PATH.with_name("00139_validate_ml_model_active_version_key.py"), "migration_00139")
         with db.begin() as conn:
             monkeypatch.setattr(follow_up, "op", Operations(MigrationContext.configure(conn)))
             follow_up.upgrade()
