@@ -52,9 +52,10 @@ def run_async_in_celery(
     """
     Drive an async coroutine to completion inside a sync Celery task body.
 
-    Always creates a fresh event loop via ``asyncio.run`` so connection-pool
-    state (httpx, AsyncOpenAI, asyncpg) cannot leak across invocations in the
-    solo worker.
+    Always creates a fresh event loop via ``asyncio.run``. Process-wide pools
+    that outlive it (async Redis, LangChain's cached model HTTP clients) are
+    dropped when each task ends, and the model clients also when it starts, so
+    no task reuses a connection bound to an earlier, closed loop.
 
     If ``timeout`` is provided, the coroutine is wrapped in ``asyncio.wait_for``
     so a hung downstream call raises ``asyncio.TimeoutError`` instead of
@@ -62,6 +63,8 @@ def run_async_in_celery(
     unreliable with the solo pool — this is the actual enforcement point.
     """
     async def _runner() -> Any:
+        # A client a previous task cached was bound to that task's loop, now closed.
+        reset_cached_llm_http_clients()
         try:
             if timeout is None:
                 return await coro
@@ -78,8 +81,38 @@ def run_async_in_celery(
             # Before the pools go: sending a notification still needs Redis.
             await flush_pending_notifications()
             await disconnect_async_redis_pools()
+            reset_cached_llm_http_clients()
+            # Dropped clients schedule their own close on this loop; let it start before the loop ends.
+            await asyncio.sleep(0)
 
     return asyncio.run(_runner())
+
+
+# LangChain's chat models share one async HTTP client per process (an lru_cache in each
+# integration), bound to the event loop that first used it. Every task here runs on a new
+# loop, so the next task's first model call reused a connection of a closed loop and failed
+# with "Connection error." (RuntimeError: Event loop is closed): in evaluation runs, the
+# first case of every run after the first. Clearing the caches makes each task build its own.
+_CACHED_ASYNC_LLM_HTTP_CLIENTS = (
+    ("langchain_openai.chat_models._client_utils", "_cached_async_httpx_client"),
+    ("langchain_anthropic._client_utils", "_get_default_async_httpx_client"),
+)
+
+
+def reset_cached_llm_http_clients() -> None:
+    """Forget the async HTTP clients LangChain's chat model integrations cached in this process."""
+    import sys
+
+    for module_name, attribute in _CACHED_ASYNC_LLM_HTTP_CLIENTS:
+        # Only integrations already imported can hold a client; nothing is imported here.
+        module = sys.modules.get(module_name)
+        cache_clear = getattr(getattr(module, attribute, None), "cache_clear", None)
+        if cache_clear is None:
+            continue
+        try:
+            cache_clear()
+        except Exception as exc:  # cleanup must never fail the task
+            logger.debug("Clearing cached %s.%s skipped: %s", module_name, attribute, exc)
 
 
 async def flush_pending_notifications() -> None:

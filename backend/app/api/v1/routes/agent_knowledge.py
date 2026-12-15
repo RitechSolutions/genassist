@@ -150,10 +150,10 @@ async def create_knowledge_item(
     result = await knowledge_service.create(item)
 
     # Enrich files with storage metadata when using remote providers (S3, etc.)
-    await populate_remote_file_metadata(result, file_manager_service)
+    store_links = await populate_remote_file_metadata(result, file_manager_service)
 
     # Load knowledge item using simplified manager in the background
-    schedule_rag_load(rag_manager, result, action="create")
+    schedule_rag_load(rag_manager, result, action="create", store_links=store_links)
     return result
 
 
@@ -194,7 +194,7 @@ async def update_knowledge_item(
     result = await knowledge_service.update(item_id, item)
 
     # Enrich files with storage metadata when using remote providers (S3, etc.)
-    await populate_remote_file_metadata(result, file_manager_service)
+    store_links = await populate_remote_file_metadata(result, file_manager_service)
 
     # Clear with the previous settings, which point to the store holding the old documents.
     if load_action == "clear":
@@ -206,7 +206,7 @@ async def update_knowledge_item(
     await rag_manager.cleanup_service(str(item_id))
 
     # Load knowledge item using simplified manager
-    schedule_rag_load(rag_manager, result, action="update")
+    schedule_rag_load(rag_manager, result, action="update", store_links=store_links)
     return result
 
 

@@ -1,3 +1,4 @@
+import copy
 from uuid import UUID
 from injector import inject
 import logging
@@ -434,6 +435,36 @@ class MLModelPipelineRunService:
             if isinstance(execution_output.get("baseline"), dict):
                 training_metrics = {**run_metrics, "baseline": execution_output["baseline"]}
 
+        candidate = await self._run_candidate(model_id, run_id, pkl_file_id) if promotes_run_file else None
+        if candidate is not None:
+            # The run kept its model as a candidate version: make that version
+            # Active. It carries the run's file, inputs and scores, so no new
+            # version is recorded for them.
+            # The model's settings as they are now, before the row takes the
+            # candidate's: a run that reported no feature list leaves them as they are.
+            current_params = copy.deepcopy(model.inference_params)
+            await self.model_service.versions.activate(model_id, candidate.id)
+            await self.model_service.versions.retire_candidates_before(model_id, candidate)
+            follow_up = {}
+            merged_params = model_updates.get("inference_params", current_params)
+            if merged_params != candidate.inference_params:
+                # Inference settings changed on the model since the run (an edit
+                # after training) still apply, as a version on top of the run's.
+                follow_up["inference_params"] = merged_params
+            # update_metrics=False: the model takes the run's file without its
+            # scores, so it ends with none, as a file switch without metrics does.
+            cleared_metrics = {} if not promote_data.update_metrics and candidate.training_metrics else None
+            if follow_up or cleared_metrics is not None:
+                await self.model_service.update(
+                    model_id,
+                    MLModelUpdate(**follow_up),
+                    training_metrics=cleared_metrics,
+                    version_origin=VersionOrigin(source="edit"),
+                )
+            self.model_manager.invalidate_model(model_id)
+            result["model_updated"] = True
+            return result
+
         if model_updates or training_metrics is not None:
             try:
                 # One update, so the file and its metrics change together. A new
@@ -459,6 +490,15 @@ class MLModelPipelineRunService:
                 raise
 
         return result
+
+
+    async def _run_candidate(self, model_id: UUID, run_id: UUID, pkl_file_id) -> Optional[object]:
+        """The candidate version this run registered for its model file, or None
+        (a run from before candidates, or a model without versions)."""
+        versions = getattr(self.model_service, "versions", None)
+        if versions is None:
+            return None
+        return await versions.repository.get_for_run(model_id, run_id, pkl_file_id)
 
 
 @inject

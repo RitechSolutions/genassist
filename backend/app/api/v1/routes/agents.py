@@ -14,6 +14,7 @@ from app.cache.redis_cache import invalidate_agent_cache
 from app.core.exceptions.error_messages import ErrorKey
 from app.core.exceptions.exception_classes import AppException
 from app.core.utils.db_connection_utils import release_idle_connection
+from app.modules.workflow.agents.attachment_trust import strip_server_attachment_fields
 from app.modules.workflow.engine.pii_anonymizer import PIIAnonymizer
 from app.modules.workflow.registry import RegistryItem
 from app.schemas.agent import QueryRequest, QueryResponse
@@ -24,6 +25,25 @@ logger = logging.getLogger(__name__)
 router = APIRouter()
 _pii_redactor = PIIAnonymizer(entities=["CREDIT_CARD", "IBAN_CODE", "US_SSN"])
 _RESERVED_METADATA_ROOTS = {"message", "session", "initial_values", "__dict__"}
+
+
+def caller_metadata(metadata: Optional[Dict[str, Any]], *, allow_live_result: bool = False) -> Dict[str, Any]:
+    """The caller's metadata without the keys that would set the server's own workflow state.
+
+    The workflow state expands dotted keys by walking its attributes, so a reserved root
+    (the message, the session, the initial values) or any `__dunder__` segment
+    (`__dict__.attachments`) would set values around the server's own checks. Only the live
+    voice route may supply `live_result`; a client's copy would replace the agent's reply.
+    """
+    kept: Dict[str, Any] = {}
+    for key, value in (metadata or {}).items():
+        segments = str(key).split(".")
+        if segments[0] in _RESERVED_METADATA_ROOTS or any(s.startswith("__") for s in segments):
+            continue
+        if not allow_live_result and "live_result" in segments:
+            continue
+        kept[key] = value
+    return kept
 
 
 @router.post("/switch/{agent_id}", response_model=Dict[str, Any], dependencies=[
@@ -71,11 +91,10 @@ async def query_agent(
 ):
     if api_key and thread_id == api_key:
         logger.warning("API key used as thread_id for agent %s; send a per-conversation id instead", str(agent_id)[:8])
-    metadata = {
-        key: value
-        for key, value in (request.metadata or {}).items()
-        if key.split(".")[0] not in _RESERVED_METADATA_ROOTS and "live_result" not in key.split(".")
-    }
+    metadata = caller_metadata(request.metadata)
+    # This route has no conversation, so nothing here resolves an attachment: the caller's
+    # copy must not carry the server's own file fields (a local path the agent would read).
+    strip_server_attachment_fields(metadata)
     result = await run_query_agent_logic(
         agent_service, str(agent_id), _pii_redactor.redact(request.query), {**metadata, "thread_id": thread_id}
     )

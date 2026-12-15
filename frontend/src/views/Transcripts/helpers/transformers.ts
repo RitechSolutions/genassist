@@ -178,6 +178,14 @@ export function transformTranscript(backendData: BackendTranscript): Transcript 
       thumbs_up_count: backendData.thumbs_up_count ?? 0,
       thumbs_down_count: backendData.thumbs_down_count ?? 0,
       custom_attributes: backendData.custom_attributes ?? null,
+      replyStats:
+        typeof backendData.cost_incomplete === "boolean"
+          ? {
+              slowestReplyMs: backendData.slowest_reply_ms ?? null,
+              totalCostUsd: backendData.total_cost_usd ?? null,
+              costIncomplete: backendData.cost_incomplete,
+            }
+          : undefined,
     };
   } catch (error) {
     return {
