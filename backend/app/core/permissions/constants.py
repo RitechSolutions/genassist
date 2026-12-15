@@ -105,6 +105,9 @@ class MlModelPermissions:
     READ = "read:ml_model"
     UPDATE = "update:ml_model"
     DELETE = "delete:ml_model"
+    # Putting a candidate live by hand (GEN-91): it changes what client
+    # workflows predict, so it is granted on its own, not with update.
+    PROMOTE = "promote:ml_model"
 
 
 class OperatorPermissions:

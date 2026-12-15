@@ -205,6 +205,8 @@ async def _run_scheduler(config, active_users=()):
         await module.check_and_execute_scheduled_pipelines_async()
 
     delay.assert_called_once()
+    # GEN-95: the run is marked scheduled, so its end can be alerted.
+    assert delay.call_args.kwargs == {"scheduled": True}
     assert get_current_user_id() is None
     return created_as
 

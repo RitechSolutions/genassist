@@ -330,6 +330,40 @@ APP_SETTINGS_SCHEMAS: Dict[str, TypeSchema] = {
             ),
         ],
     ),
+    # GEN-95: who hears when a scheduled ML pipeline run is kept, stopped or
+    # failed. Slack posts with the bot token of the active Slack setting.
+    "MLRunAlerts": TypeSchema(
+        name="ML Run Alerts",
+        fields=[
+            FieldSchema(
+                name="email_recipients",
+                label="Email recipients",
+                type="text",
+                required=False,
+                placeholder="owner@example.com, ml-team@example.com",
+                description="Addresses emailed when a scheduled run is kept, stopped or failed, separated by commas. Needs SMTP set up.",
+                encrypted=False,
+            ),
+            FieldSchema(
+                name="slack_channel",
+                label="Slack channel",
+                type="text",
+                required=False,
+                placeholder="#ml-retrains or C0123456789",
+                description="Channel (or a person's email for a direct message) posted to by the active Slack setting's bot. Invite the bot to the channel.",
+                encrypted=False,
+            ),
+            FieldSchema(
+                name="app_link",
+                label="Web app address",
+                type="text",
+                required=False,
+                placeholder="https://genassist.example.com",
+                description="Where people open GenAssist, so an alert links to the model's page. Left empty, the alert names the model only.",
+                encrypted=False,
+            ),
+        ],
+    ),
     "FileManagerSettings": TypeSchema(
         name="FileManagerSettings",
         fields=[
