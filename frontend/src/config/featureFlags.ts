@@ -49,8 +49,9 @@ export const FeatureFlags = {
       // Webhook Trigger node: hidden from the palette until an admin enables it.
       WEBHOOK_TRIGGER: 'workflow.webhookTrigger',
       // ML redesign (GEN-81, GEN-87, GEN-88): Train Model in five sections, its
-      // Type/Model/Target card, and other new ML screens, such as the files of
-      // runs from before the run files fix. Off until an admin enables it.
+      // Type/Model/Target card, and other new ML screens, such as a model
+      // version's recipe and the files of runs from before the run files fix.
+      // Off until an admin enables it.
       ML_REDESIGN: 'workflow.mlRedesign',
     },
 
