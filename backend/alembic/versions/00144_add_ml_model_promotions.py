@@ -47,12 +47,8 @@ def upgrade() -> None:
         sa.Column("to_version_number", sa.Integer(), nullable=False),
         sa.Column("action", sa.String(length=16), nullable=False),
         sa.Column("reason", sa.Text(), nullable=True),
-        sa.Column(
-            "pipeline_run_id",
-            sa.UUID(),
-            sa.ForeignKey("ml_model_pipeline_runs.id", ondelete="SET NULL"),
-            nullable=True,
-        ),
+        # No ON DELETE action: SET NULL would be an UPDATE, which the trigger refuses.
+        sa.Column("pipeline_run_id", sa.UUID(), sa.ForeignKey("ml_model_pipeline_runs.id"), nullable=True),
         sa.Column("created_by", sa.UUID(), nullable=True),
         sa.Column("updated_by", sa.UUID(), nullable=True),
         sa.Column(

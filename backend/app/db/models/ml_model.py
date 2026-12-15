@@ -125,7 +125,7 @@ class MLModelVersion(Base):
 PROMOTION_ACTIONS = ("promote", "roll_back", "automatic", "training", "upload", "edit")
 
 # Postgres refuses to change or delete an entry, also for SQL that bypasses the
-# ORM. Created with the table (migration 00142, and create_all in tests).
+# ORM. Created with the table (migration 00144, and create_all in tests).
 PROMOTIONS_APPEND_ONLY_SQL = (
     "CREATE OR REPLACE FUNCTION ml_model_promotions_append_only() RETURNS trigger AS $$ "
     "BEGIN RAISE EXCEPTION 'ml_model_promotions entries can''t be changed or deleted'; END; "
@@ -140,7 +140,7 @@ class MLModelPromotion(Base):
 
     created_by and created_at say who made the change and when. Entries are only
     added: the ORM and a database trigger refuse to update or delete one, and
-    the keys don't cascade, so a model's history can't be removed with it (models
+    the keys have no ON DELETE action (SET NULL would be an update), so a model's history can't be removed with it (models
     are soft-deleted). Version numbers are kept on the entry itself.
     """
 
@@ -162,7 +162,7 @@ class MLModelPromotion(Base):
     action: Mapped[str] = mapped_column(String(16), nullable=False)
     reason: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
     pipeline_run_id: Mapped[Optional[uuid.UUID]] = mapped_column(
-        UUID(as_uuid=True), ForeignKey("ml_model_pipeline_runs.id", ondelete="SET NULL"), nullable=True
+        UUID(as_uuid=True), ForeignKey("ml_model_pipeline_runs.id"), nullable=True
     )
 
 

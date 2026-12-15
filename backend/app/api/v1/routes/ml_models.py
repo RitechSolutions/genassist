@@ -21,7 +21,12 @@ from pydantic import BaseModel
 from sqlglot import exp
 
 from app.auth.dependencies import auth, permissions
-from app.auth.ml_promote import may_promote, promote_permission, replaces_model_file
+from app.auth.ml_promote import (
+    may_promote,
+    promote_permission,
+    replaces_model_file,
+    require_promote_permission,
+)
 from app.core.config.settings import settings
 from app.core.exceptions.error_messages import ErrorKey
 from app.core.exceptions.exception_classes import AppException
@@ -202,12 +207,6 @@ async def get_ml_model_version(
     return MLModelVersionRead.of(version, model.active_version_id, *history.get(version.id, (None, None)))
 
 
-# Who may change a model's Active version by hand. GEN-91 (#1422) adds
-# require_promote_permission (promote:ml_model behind the ML switch); these
-# routes take it in place of this one when that merges.
-_require_promote = permissions(P.MlModel.UPDATE)
-
-
 async def _change_active_version(
     service: MLModelsService,
     versions: MLModelVersionsService,
@@ -227,7 +226,7 @@ async def _change_active_version(
 @router.post(
     "/{ml_model_id}/versions/{version_id}/promote",
     response_model=MLModelPromotionRead,
-    dependencies=[Depends(auth), Depends(_require_promote)],
+    dependencies=[Depends(auth), Depends(require_promote_permission)],
 )
 async def promote_ml_model_version(
     ml_model_id: UUID,
@@ -247,7 +246,7 @@ async def promote_ml_model_version(
 @router.post(
     "/{ml_model_id}/versions/{version_id}/roll-back",
     response_model=MLModelPromotionRead,
-    dependencies=[Depends(auth), Depends(_require_promote)],
+    dependencies=[Depends(auth), Depends(require_promote_permission)],
 )
 async def roll_back_ml_model_version(
     ml_model_id: UUID,

@@ -217,13 +217,14 @@ async def test_different_inputs_answer_409_until_confirmed(sessions, monkeypatch
 
 def test_promote_and_roll_back_need_the_promote_check_and_history_is_read_only():
     from app.api.v1.routes import ml_models as routes
+    from app.auth.ml_promote import require_promote_permission
 
     by_path = {}
     for route in routes.router.routes:
         by_path.setdefault(route.path, set()).update(route.methods)
         if route.path.endswith(("/promote", "/roll-back")) and "/versions/" in route.path:
             calls = [d.dependency for d in route.dependencies]
-            assert routes._require_promote in calls
+            assert require_promote_permission in calls
     assert by_path["/{ml_model_id}/promotions"] == {"GET"}
     assert not any("promotions/" in path for path in by_path)
 
