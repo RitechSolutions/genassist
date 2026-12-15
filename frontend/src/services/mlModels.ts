@@ -35,7 +35,50 @@ export interface MLModelVersion {
   // was made before recipes were recorded.
   recipe?: Record<string, unknown> | null;
   created_at: string;
+  // Who last made this version Active, and when (GEN-85).
+  promoted_by?: string | null;
+  promoted_at?: string | null;
+  // For an edit: the version whose file and scores it keeps (GEN-85).
+  based_on_version_number?: number | null;
 }
+
+/** One change of a model's Active version (GEN-85). */
+export interface MLModelPromotion {
+  id: string;
+  model_id: string;
+  action: "promote" | "roll_back" | "automatic" | "training" | "upload" | "edit";
+  from_version_id?: string | null;
+  from_version_number?: number | null;
+  to_version_id: string;
+  to_version_number: number;
+  reason?: string | null;
+  pipeline_run_id?: string | null;
+  created_by?: string | null;
+  created_at: string;
+}
+
+/**
+ * Promote a candidate version or roll back to a retired one (GEN-85). Without
+ * ``confirm``, a version whose inputs, target or model type differ from the
+ * Active version's is refused with 409 ML_MODEL_VERSION_INPUTS_DIFFER. Errors,
+ * a 403 included, are thrown so the caller can show them.
+ */
+export const changeActiveMLModelVersion = async (
+  modelId: string,
+  versionId: string,
+  action: "promote" | "roll_back",
+  options: { reason?: string; confirm?: boolean } = {}
+): Promise<MLModelPromotion | null> => {
+  const path = action === "promote" ? "promote" : "roll-back";
+  const reason = options.reason?.trim();
+  return apiRequest<MLModelPromotion>(
+    "POST",
+    `${BASE}/${modelId}/versions/${versionId}/${path}`,
+    { ...(reason ? { reason } : {}), ...(options.confirm ? { confirm: true } : {}) },
+    {},
+    { rethrowForbidden: true }
+  );
+};
 
 /** A model's versions, newest first. */
 export const getMLModelVersions = async (modelId: string): Promise<MLModelVersion[]> =>

@@ -652,6 +652,15 @@ const MLModelDetail: React.FC = () => {
             // Refetched whenever a run's status changes (a run that finishes
             // has registered a new version).
             refreshKey={runs.map((run) => `${run.id}:${run.status}`).join(",")}
+            promoteAccess={canPromote}
+            // Promote or Roll back changes the model's file, inputs and scores.
+            onActiveChanged={() =>
+              Promise.all([
+                queryClient.invalidateQueries({ queryKey: ["ml-model", id] }),
+                queryClient.invalidateQueries({ queryKey: ["ml-models"] }),
+                queryClient.invalidateQueries({ queryKey: ["ml-model-pipeline-runs", id] }),
+              ])
+            }
           />
         </SectionCard>
       )}
