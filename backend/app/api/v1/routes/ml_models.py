@@ -21,6 +21,7 @@ from pydantic import BaseModel
 from sqlglot import exp
 
 from app.auth.dependencies import auth, permissions
+from app.auth.ml_promote import may_promote, promote_permission, replaces_model_file
 from app.core.config.settings import settings
 from app.core.exceptions.error_messages import ErrorKey
 from app.core.exceptions.exception_classes import AppException
@@ -57,6 +58,7 @@ from app.schemas.ml_model import (
     is_in_ml_models_dir,
 )
 from app.services.app_settings import AppSettingsService
+from app.services.feature_flag import FeatureFlagService
 from app.services.file_manager import FileManagerService
 from app.services.ml_model_manager import get_ml_model_manager
 from app.services.ml_model_versions import MLModelVersionsService
@@ -193,6 +195,22 @@ async def get_all_ml_models(
     return await service.get_all()
 
 
+@router.get("/permissions/promote", dependencies=[
+    Depends(auth),
+    Depends(permissions(P.MlModel.READ))
+])
+async def get_promote_access(
+    request: Request,
+    flags: FeatureFlagService = Injected(FeatureFlagService),
+):
+    """Whether the caller may put a model live by hand (GEN-91).
+
+    The model page asks here rather than reading the feature switch itself,
+    as only admins can read feature flags.
+    """
+    return {"allowed": await may_promote(request, flags), "requires": await promote_permission(flags)}
+
+
 @router.put("/{ml_model_id}", response_model=MLModelRead, dependencies=[
     Depends(auth),
     Depends(permissions(P.MlModel.UPDATE))
@@ -200,9 +218,17 @@ async def get_all_ml_models(
 async def update_ml_model(
     ml_model_id: UUID,
     ml_model_update: MLModelUpdate,
-    service: MLModelsService = Injected(MLModelsService)
+    request: Request,
+    service: MLModelsService = Injected(MLModelsService),
+    flags: FeatureFlagService = Injected(FeatureFlagService),
 ):
     """Update an existing ML model."""
+    sent = ml_model_update.model_dump(exclude_unset=True)
+    if {"pkl_file_id", "pkl_file"} & sent.keys():
+        # Replacing the file puts a different model live, like a promote (GEN-91).
+        required = await promote_permission(flags)
+        if required != P.MlModel.UPDATE and replaces_model_file(sent, await service.get_by_id(ml_model_id)):
+            await permissions(required)(request)
     notices: list[str] = []
     updated = await service.update(ml_model_id, ml_model_update, notices=notices)
     return _with_notices(updated, notices)

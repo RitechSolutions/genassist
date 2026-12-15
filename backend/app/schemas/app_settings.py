@@ -4,7 +4,8 @@ from uuid import UUID
 from datetime import datetime
 
 AppSettingsType = Literal["Zendesk", "WhatsApp",
-                          "Gmail", "Microsoft", "Slack", "Jira", "Salesforce", "FileManagerSettings", "Security", "Other"]
+                          "Gmail", "Microsoft", "Slack", "Jira", "Salesforce", "FileManagerSettings", "Security",
+                          "MLRunAlerts", "Other"]
 
 
 class AppSettingsBase(BaseModel):

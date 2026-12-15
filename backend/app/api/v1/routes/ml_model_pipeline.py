@@ -8,6 +8,7 @@ from fastapi.responses import FileResponse
 from fastapi_injector import Injected
 
 from app.auth.dependencies import auth, permissions
+from app.auth.ml_promote import require_promote_permission
 from app.core.exceptions.error_messages import ErrorKey
 from app.core.exceptions.exception_classes import AppException
 from app.core.permissions.constants import Permissions as P
@@ -232,7 +233,7 @@ async def create_pipeline_run(
 @router.post(
     "/{model_id}/pipeline-runs/{run_id}/promote",
     response_model=PipelineRunPromoteResponse,
-    dependencies=[Depends(auth), Depends(permissions(P.MlModel.UPDATE))]
+    dependencies=[Depends(auth), Depends(require_promote_permission)]
 )
 async def promote_pipeline_run(
     model_id: UUID,
