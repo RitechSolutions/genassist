@@ -44,6 +44,23 @@ class TestOutcome:
             assert secret not in alerts.safe_reason(f"failed with {secret} here")
         assert len(alerts.safe_reason("x " * 400)) == alerts.MAX_REASON
 
+    @pytest.mark.parametrize("error, shown", [
+        (
+            "Error executing node train: File not found: /app/uploads/tenant_a1/ml/acc_pr_1422_training_data_mxn6nwagxe4.csv",
+            "Error executing node train: File not found: acc_pr_1422_training_data_mxn6nwagxe4.csv",
+        ),
+        ("File not found: C:\\data\\churn.csv", "File not found: churn.csv"),
+        ("File not found: 0f9a8b7c6d5e4f3a2b1c0d9e8f7a6b5c4d3e2f1a.parquet",
+         "File not found: 0f9a8b7c6d5e4f3a2b1c0d9e8f7a6b5c4d3e2f1a.parquet"),
+        ("File not found: ./churn.csv", "File not found: churn.csv"),
+    ])
+    def test_a_missing_file_is_named_by_its_base_name(self, error, shown):
+        assert alerts.safe_reason(error) == shown
+
+    def test_a_long_secret_at_the_end_of_a_sentence_is_still_hidden(self):
+        token = "Zq8" * 14
+        assert token not in alerts.safe_reason(f"Auth failed for {token}.")
+
     def test_the_reason_is_the_error_or_the_gate_decision(self):
         kept = {"output": {"quality_gate": {"decision": "kept_live", "reason": "RMSE 9.1 is worse than live 8.0"}}}
         assert alerts.run_reason(alerts.KEPT, None, kept) == "RMSE 9.1 is worse than live 8.0"

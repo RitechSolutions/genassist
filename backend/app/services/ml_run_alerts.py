@@ -37,11 +37,16 @@ STOPPED = "stopped"
 KEPT = "kept"
 
 _URL = re.compile(r"\b[a-z][a-z0-9+.-]*://\S+", re.IGNORECASE)
+# A file path: only its base name goes out, so the reader still learns which
+# file it was without the folders (which can name a tenant or a person).
+_PATH = re.compile(r"(?:[A-Za-z]:)?(?:[\w.~-]*[/\\])+([\w.-]+)")
 # Things that look like credentials: Slack/OpenAI/AWS-style keys, bearer
-# tokens, key=value secrets and long opaque strings.
+# tokens, key=value secrets and long opaque strings. A long string followed by
+# a file extension is a file name, not a secret.
 _SECRET = re.compile(
     r"(xox[a-z]-[\w-]+|sk-[\w-]{8,}|AKIA[0-9A-Z]{12,}|bearer\s+\S+"
-    r"|(?:password|passwd|pwd|secret|token|api[_-]?key|key)\s*[=:]\s*\S+|[A-Za-z0-9_\-/+=]{32,})",
+    r"|(?:password|passwd|pwd|secret|token|api[_-]?key|key)\s*[=:]\s*\S+"
+    r"|(?<![A-Za-z0-9_+=-])[A-Za-z0-9_+=-]{32,}(?![A-Za-z0-9_+=-])(?!\.[A-Za-z0-9]{1,8}\b))",
     re.IGNORECASE,
 )
 MAX_REASON = 200
@@ -138,7 +143,7 @@ def safe_reason(text: Any) -> Optional[str]:
     first = next((line.strip() for line in str(text or "").splitlines() if line.strip()), "")
     if not first:
         return None
-    cleaned = _SECRET.sub("[hidden]", _URL.sub("[link]", first))
+    cleaned = _SECRET.sub("[hidden]", _PATH.sub(r"\1", _URL.sub("[link]", first)))
     return cleaned if len(cleaned) <= MAX_REASON else cleaned[: MAX_REASON - 1] + "…"
 
 
