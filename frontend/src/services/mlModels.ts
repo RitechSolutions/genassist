@@ -38,6 +38,8 @@ export interface MLModelVersion {
   // Who last made this version Active, and when (GEN-85).
   promoted_by?: string | null;
   promoted_at?: string | null;
+  // Whether it was ever Active: a retired version that was is rolled back to (GEN-85).
+  has_been_active?: boolean;
   // For an edit: the version whose file and scores it keeps (GEN-85).
   based_on_version_number?: number | null;
 }

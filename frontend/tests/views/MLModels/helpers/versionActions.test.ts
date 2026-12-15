@@ -10,10 +10,15 @@ import {
 } from "@/views/MLModels/helpers/versionActions";
 
 describe("versionAction", () => {
-  it("offers Promote on a candidate, Roll back on a retired version and nothing on the Active one", () => {
+  it("offers Promote on a candidate, Roll back on a version that was Active and nothing on the Active one", () => {
     expect(versionAction({ stage: "candidate" })).toBe("promote");
-    expect(versionAction({ stage: "retired" })).toBe("roll_back");
-    expect(versionAction({ stage: "active" })).toBeNull();
+    expect(versionAction({ stage: "retired", has_been_active: true })).toBe("roll_back");
+    expect(versionAction({ stage: "active", has_been_active: true })).toBeNull();
+  });
+
+  it("offers Promote, not Roll back, on a candidate retired without ever going live", () => {
+    expect(versionAction({ stage: "retired", has_been_active: false })).toBe("promote");
+    expect(versionAction({ stage: "retired" })).toBe("promote");
   });
 
   it("labels each action", () => {

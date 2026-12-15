@@ -173,9 +173,12 @@ async def list_ml_model_versions(
 ):
     """A model's versions, newest first. The Active one has stage "active"."""
     model = await _model_for_versions(service, ml_model_id)
-    history = _history_by_version(await versions.list_promotions(model.id))
+    entries = await versions.list_promotions(model.id)
+    history, were_active = _history_by_version(entries), _versions_seen_active(entries)
     return [
-        MLModelVersionRead.of(v, model.active_version_id, *history.get(v.id, (None, None)))
+        MLModelVersionRead.of(
+            v, model.active_version_id, *history.get(v.id, (None, None)), has_been_active=v.id in were_active
+        )
         for v in await versions.list_versions(model.id)
     ]
 
@@ -188,6 +191,13 @@ def _history_by_version(entries) -> dict:
         latest, _ = history.get(entry.to_version_id, (entry, None))
         history[entry.to_version_id] = (latest, entry)
     return history
+
+
+def _versions_seen_active(entries) -> set:
+    """Ids of the versions the history shows Active: made Active, or replaced."""
+    return {entry.to_version_id for entry in entries} | {
+        entry.from_version_id for entry in entries if entry.from_version_id is not None
+    }
 
 
 @router.get("/{ml_model_id}/versions/{version_id}", response_model=MLModelVersionRead, dependencies=[
@@ -203,8 +213,14 @@ async def get_ml_model_version(
     """One version of a model."""
     model = await _model_for_versions(service, ml_model_id)
     version = await versions.get_version(model.id, version_id)
-    history = _history_by_version(await versions.list_promotions(model.id))
-    return MLModelVersionRead.of(version, model.active_version_id, *history.get(version.id, (None, None)))
+    entries = await versions.list_promotions(model.id)
+    history = _history_by_version(entries)
+    return MLModelVersionRead.of(
+        version,
+        model.active_version_id,
+        *history.get(version.id, (None, None)),
+        has_been_active=version.id in _versions_seen_active(entries),
+    )
 
 
 async def _change_active_version(

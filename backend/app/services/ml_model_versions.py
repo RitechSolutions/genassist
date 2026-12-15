@@ -405,8 +405,9 @@ class MLModelVersionsService:
         """Make a version Active and record who did it, when, from which version and why.
 
         Promote, Roll back, Promote on a pipeline run and automatic promotions all
-        come here. A retired version going Active again is a roll back; a
-        candidate is a promotion. ``expect`` ("promote" or "roll_back") refuses the
+        come here. A retired version that has been Active before going Active
+        again is a roll back; a candidate, or a candidate retired without ever
+        going live, is a promotion. ``expect`` ("promote" or "roll_back") refuses the
         other kind, so each button does only what it says. With ``confirm`` false,
         a version whose inputs or target differ from the Active version's is
         refused with the differences, for the person to confirm. Call in the
@@ -421,8 +422,10 @@ class MLModelVersionsService:
             raise _not_promotable(f"{name} comes from a pipeline run that did not complete, so it can't be made Active.")
         if automatic:
             action = "automatic"
+        elif version.stage == "retired" and await self.has_been_active(version):
+            action = "roll_back"
         else:
-            action = "roll_back" if version.stage == "retired" else "promote"
+            action = "promote"
         if expect == "promote" and action == "roll_back":
             raise _not_promotable(f"{name} was retired. Roll back to it instead.")
         if expect == "roll_back" and action == "promote":
@@ -439,8 +442,10 @@ class MLModelVersionsService:
         await self.activate(model_id, version.id)
         # A newer model is live: older candidates are no longer on offer.
         await self.retire_candidates_before(model_id, version)
+        # Promote on the version names its pipeline run too, as Promote on the run does.
+        run_id = pipeline_run_id if pipeline_run_id is not None else version.pipeline_run_id
         entry = await self.record_promotion(
-            model_id, active, version, action, reason=reason, pipeline_run_id=pipeline_run_id
+            model_id, active, version, action, reason=reason, pipeline_run_id=run_id
         )
         if settings is not None:
             # Inference settings edited on the model after this version trained
@@ -449,6 +454,15 @@ class MLModelVersionsService:
             model.inference_params = settings
             await self.record_version(model, VersionOrigin(source="edit"))
         return entry
+
+    async def has_been_active(self, version: MLModelVersion) -> bool:
+        """Whether the version was ever the model's Active version, so making it
+        Active again is a roll back. A candidate retired when a newer one was
+        promoted, or when too many were open, never was. The migration's version
+        was Active when it was made, before the history existed."""
+        if version.source == "migration":
+            return True
+        return await self.repository.has_been_active(version.model_id, version.id)
 
     async def record_promotion(
         self,

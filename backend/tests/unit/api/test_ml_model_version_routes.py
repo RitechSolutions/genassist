@@ -190,6 +190,24 @@ async def test_roll_back_returns_to_a_retired_version_and_is_listed_first(sessio
     assert (back.action, back.from_version_number, back.to_version_number) == ("roll_back", 2, 1)
     assert [(e.action, e.to_version_number) for e in history] == [("roll_back", 1), ("promote", 2), ("upload", 1)]
     assert [(v.version_number, v.stage) for v in listed] == [(2, "retired"), (1, "active")]
+    # v2 was Active before it was retired, so the list offers Roll back on it.
+    assert [(v.version_number, v.has_been_active) for v in listed] == [(2, True), (1, True)]
+
+
+@pytest.mark.asyncio
+async def test_a_candidate_that_never_went_live_is_listed_as_never_active(sessions, monkeypatch):
+    routes, _ = _promote_routes(monkeypatch)
+    async with sessions() as session:
+        service, versions, model, candidate = await _model_with_a_candidate(session)
+        await versions.retire(model.id, candidate.id)
+        await session.commit()
+        listed = await list_ml_model_versions(model.id, service=service, versions=versions)
+        one = await get_ml_model_version(model.id, candidate.id, service=service, versions=versions)
+
+    assert [(v.version_number, v.stage, v.has_been_active) for v in listed] == [
+        (2, "retired", False), (1, "active", True)
+    ]
+    assert one.has_been_active is False
 
 
 @pytest.mark.asyncio

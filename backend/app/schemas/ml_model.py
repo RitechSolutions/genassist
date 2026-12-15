@@ -202,6 +202,14 @@ class MLModelVersionRead(BaseModel):
         description="Who last made this version Active (Promote, Roll back, or a save that made it Active).",
     )
     promoted_at: Optional[datetime] = Field(default=None, description="When that was.")
+    has_been_active: bool = Field(
+        default=False,
+        description=(
+            "Whether the version was ever the Active version. A retired version that was "
+            "can be rolled back to; one retired without going live (an older candidate) "
+            "is promoted instead."
+        ),
+    )
     based_on_version_number: Optional[int] = Field(
         default=None,
         description=(
@@ -215,13 +223,23 @@ class MLModelVersionRead(BaseModel):
 
     @classmethod
     def of(
-        cls, version, active_version_id: Optional[UUID], promotion=None, first_entry=None
+        cls,
+        version,
+        active_version_id: Optional[UUID],
+        promotion=None,
+        first_entry=None,
+        has_been_active: bool = False,
     ) -> "MLModelVersionRead":
         """``promotion``: the latest history entry that made this version Active;
-        ``first_entry``: the first one, which for an edit names the version it edited."""
-        derived = ("stage", "promoted_by", "promoted_at", "based_on_version_number")
+        ``first_entry``: the first one, which for an edit names the version it edited;
+        ``has_been_active``: the history shows it Active at some point (see
+        MLModelVersionsService.has_been_active)."""
+        derived = ("stage", "promoted_by", "promoted_at", "based_on_version_number", "has_been_active")
         data = {field: getattr(version, field) for field in cls.model_fields if field not in derived}
         data["stage"] = "active" if version.id == active_version_id else version.stage
+        data["has_been_active"] = bool(
+            has_been_active or version.id == active_version_id or version.source == "migration"
+        )
         if promotion is not None:
             data["promoted_by"] = promotion.created_by
             data["promoted_at"] = promotion.created_at

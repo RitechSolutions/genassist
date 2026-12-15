@@ -2,7 +2,7 @@ from typing import List, Optional
 from uuid import UUID
 
 from injector import inject
-from sqlalchemy import func, update
+from sqlalchemy import func, or_, update
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.future import select
 
@@ -183,6 +183,19 @@ class MLModelVersionsRepository(DbRepository[MLModelVersion]):
             self.db.add(promotion)
             await self.db.flush()
         return promotion
+
+    async def has_been_active(self, model_id: UUID, version_id: UUID) -> bool:
+        """True when the history shows the version Active at some point: an entry
+        made it Active, or one replaced it."""
+        result = await self.db.execute(
+            select(MLModelPromotion.id)
+            .where(
+                MLModelPromotion.model_id == model_id,
+                or_(MLModelPromotion.to_version_id == version_id, MLModelPromotion.from_version_id == version_id),
+            )
+            .limit(1)
+        )
+        return result.first() is not None
 
     async def list_promotions(self, model_id: UUID) -> List[MLModelPromotion]:
         """The model's promotions and roll backs, newest first."""

@@ -5,13 +5,15 @@ export type VersionAction = "promote" | "roll_back";
 export const INPUTS_DIFFER_KEY = "ML_MODEL_VERSION_INPUTS_DIFFER";
 
 /**
- * What a version's button does (GEN-85): a candidate can be promoted, a
- * retired version rolled back to, and the Active version has no button.
+ * What a version's button does (GEN-85): a retired version that was Active
+ * before can be rolled back to; a candidate, or a candidate retired without
+ * ever going live, is promoted; the Active version has no button.
  */
-export function versionAction(version: Pick<MLModelVersion, "stage">): VersionAction | null {
-  if (version.stage === "candidate") return "promote";
-  if (version.stage === "retired") return "roll_back";
-  return null;
+export function versionAction(
+  version: Pick<MLModelVersion, "stage" | "has_been_active">
+): VersionAction | null {
+  if (version.stage === "active") return null;
+  return version.stage === "retired" && version.has_been_active ? "roll_back" : "promote";
 }
 
 export function versionActionLabel(action: VersionAction): string {
