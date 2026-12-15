@@ -187,6 +187,14 @@ class MLModelVersionRead(BaseModel):
     trained_by_workflow_version: Optional[str] = None
     trained_by_node_id: Optional[str] = None
     pipeline_run_id: Optional[UUID] = None
+    recipe: Optional[dict] = Field(
+        default=None,
+        description=(
+            "How the version was trained (GEN-87): data rows, dates and fingerprint, steps, "
+            "parameters given and used, tuning, library versions and random seed. None for "
+            "versions not made by training, or made before recipes were recorded."
+        ),
+    )
     created_at: datetime
     created_by: Optional[UUID] = None
 

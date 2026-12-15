@@ -8,6 +8,7 @@ import asyncio
 import logging
 import os
 import pickle
+from pathlib import Path
 import re
 from typing import Any, Dict, List, Optional
 from uuid import UUID
@@ -49,6 +50,7 @@ from app.modules.workflow.engine.base_node import BaseNode
 from app.modules.workflow.engine.nodes.ml import baselines
 from app.modules.workflow.engine.nodes.ml import hyperparameter_optimization as hpo_module
 from app.modules.workflow.engine.nodes.ml import ml_utils
+from app.modules.workflow.engine.nodes.ml import recipe as recipe_module
 from app.modules.workflow.engine.nodes.ml import model_registry
 from app.modules.workflow.engine.nodes.ml import training_checks
 from app.modules.workflow.engine.nodes.ml import training_data_storage
@@ -333,6 +335,9 @@ class TrainModelNode(BaseNode):
             target_column = config.get("targetColumn", "")
             feature_columns = config.get("featureColumns", [])
             model_parameters = config.get("modelParameters", {})
+            # As the user gave them; tuning adds its best values to
+            # model_parameters later (the recipe shows both).
+            parameters_given = dict(model_parameters) if isinstance(model_parameters, dict) else {}
             validation_split = config.get("validationSplit", 0.2)
             random_seed = config.get("randomSeed")
             if random_seed in (None, ""):
@@ -619,6 +624,7 @@ class TrainModelNode(BaseNode):
             # normalize_dtypes_for_training.
             df = ml_utils.normalize_dtypes_for_training(df)
             logger.info(f"Loaded {len(df)} rows from {file_url}")
+            rows_received = len(df)
             training_progress.report("preparing", f"Preparing {len(df):,} rows", 15)
 
             # Validate columns exist
@@ -722,6 +728,30 @@ class TrainModelNode(BaseNode):
                 },
             )
 
+            # For the version's recipe (GEN-87): the data's size, columns and
+            # fingerprint, taken now and kept small - no copy of the data is
+            # held for the rest of the run. The fingerprint covers everything
+            # that shapes the model: features, target, the ratio baseline and
+            # a time split's dates.
+            recipe_rows_with_target = len(X)
+            recipe_columns = [*X.columns, y.name]
+            recipe_fingerprint = None
+            try:
+                recipe_fingerprint = recipe_module.data_fingerprint(
+                    X,
+                    y,
+                    df[baseline_column].reindex(X.index)
+                    if baseline_column and baseline_column in df.columns and baseline_column not in feature_columns
+                    else None,
+                    df[date_column].reindex(X.index)
+                    if split_method == "time_based" and date_column in df.columns
+                    else None,
+                )
+            except Exception as fingerprint_error:
+                logger.warning(f"Could not fingerprint the training data: {fingerprint_error}")
+            recipe_date_ranges: Dict[str, Optional[Dict[str, str]]] = {}
+            split_stratified = False
+
             # Split BEFORE fitting any preprocessing (imputation medians/modes,
             # one-hot categories) — fitting those on the full dataset would leak
             # validation-row statistics into training, which for a time-based
@@ -744,6 +774,12 @@ class TrainModelNode(BaseNode):
             if validation_split > 0 and validation_split < 1:
                 if split_method == "time_based":
                     split_idx = int(len(X) * (1 - validation_split))
+                    if date_column in df.columns:
+                        split_dates = pd.to_datetime(df[date_column], errors="coerce").reindex(X.index)
+                        recipe_date_ranges = {
+                            "training": recipe_module.date_range(split_dates.iloc[:split_idx]),
+                            "validation": recipe_module.date_range(split_dates.iloc[split_idx:]),
+                        }
                     X_train, X_val = X.iloc[:split_idx].copy(), X.iloc[split_idx:].copy()
                     y_train, y_val = y.iloc[:split_idx], y.iloc[split_idx:]
                     if baseline_series is not None:
@@ -784,6 +820,7 @@ class TrainModelNode(BaseNode):
                             *split_arrays, test_size=validation_split, random_state=random_seed,
                             stratify=y if is_classification else None,
                         )
+                        split_stratified = bool(is_classification)
                     except ValueError as split_error:
                         # Stratification needs every class to have at least 2
                         # members. A classification taskType override can be
@@ -858,6 +895,7 @@ class TrainModelNode(BaseNode):
             # Told to the user in the result's "warnings": with no Missing
             # Value Handling configured, this fill used to be silent.
             auto_fill_warnings: List[str] = []
+            auto_filled_columns: List[str] = []
             if has_missing:
                 logger.warning("Found missing values in features. Filling with median for numeric and mode for categorical.")
                 for col in X_train.columns:
@@ -881,6 +919,7 @@ class TrainModelNode(BaseNode):
                     if X_val is not None:
                         X_val[col].fillna(fill_value, inplace=True)
                     missing_value_fills[col] = fill_value
+                    auto_filled_columns.append(str(col))
                     auto_fill_warnings.append(
                         f"Column '{col}': {missing_count} empty value(s) filled automatically with the "
                         f"{fill_kind} ({training_checks.format_value(fill_value)}) of the training data. Set Missing Value Handling "
@@ -1202,6 +1241,67 @@ class TrainModelNode(BaseNode):
                 if span
             }
 
+            # The version's recipe (GEN-87): how this model was trained, so its
+            # result can be explained and repeated. Never fails the training.
+            training_recipe: Optional[Dict[str, Any]] = None
+            try:
+                trained_by = self._trained_by()
+                pipeline_run_id = self._pipeline_run_id()
+                random_split = split_method != "time_based" and 0 < validation_split < 1
+                training_recipe = recipe_module.build_recipe(
+                    source=Path(str(file_url)).name if file_url else None,
+                    rows={
+                        "received": rows_received,
+                        "with_target": recipe_rows_with_target,
+                        "training": len(X_train),
+                        "validation": len(X_val) if X_val is not None else 0,
+                        # Left out by training steps (outliers, drop rows, ratio
+                        # baseline, classes only in validation).
+                        "left_out_by_steps": recipe_rows_with_target
+                        - len(X_train)
+                        - (len(X_val) if X_val is not None else 0),
+                    },
+                    fingerprint=recipe_fingerprint,
+                    columns=recipe_columns,
+                    date_column=date_column if split_method == "time_based" else None,
+                    # The ranges of the rows actually used (after a split
+                    # gap and dropped rows), as the baseline reports them (GEN-81).
+                    date_ranges=date_ranges or recipe_date_ranges,
+                    split={
+                        "method": split_method,
+                        "validation_split": validation_split,
+                        "stratified": split_stratified,
+                    },
+                    steps={
+                        "missing_value_handling": missing_value_handling,
+                        "automatic_fills": sorted(auto_filled_columns),
+                        "outlier_handling": outlier_handling,
+                        "categorical_encoding": categorical_encoding,
+                        "feature_engineering": feature_engineering,
+                        "target_transform": target_transform,
+                        "scaling": {"requested": scaling_method, "used": resolved_scaling_method},
+                    },
+                    model_type=model_type,
+                    task_type="classification" if is_classification else "regression",
+                    parameters_given=parameters_given,
+                    model=model,
+                    # A search asked for but skipped (nothing left to tune) is
+                    # recorded as none: the model was a plain fit.
+                    tuning={
+                        "method": hyperparameter_optimization if search_metadata is not None else "none",
+                        "settings": optimization_config if search_metadata is not None else {},
+                        "best_parameters": (search_metadata or {}).get("best_params"),
+                    },
+                    random_seed=random_seed if random_split else None,
+                    run={
+                        "workflow_id": str(trained_by[0]) if trained_by else None,
+                        "node_id": self.node_id,
+                        "pipeline_run_id": str(pipeline_run_id) if pipeline_run_id else None,
+                    },
+                )
+            except Exception as recipe_error:
+                logger.warning(f"Could not build the version's recipe: {recipe_error}", exc_info=True)
+
             # Save model to .pkl file (model + metadata payload)
             training_progress.report("saving", "Saving the model", 92)
             model_artifact = await self._save_model(
@@ -1222,6 +1322,13 @@ class TrainModelNode(BaseNode):
                     **({"baseline": baseline_result} if baseline_result else {}),
                     **({"date_ranges": date_ranges} if date_ranges else {}),
                     "random_seed": random_seed,
+                    # The file keeps the exact library versions (the version's
+                    # recipe has major.minor only).
+                    **(
+                        {"recipe": {**training_recipe, "libraries": recipe_module.library_versions()}}
+                        if training_recipe
+                        else {}
+                    ),
                     **(
                         {"feature_engineering_steps": feature_engineering_steps}
                         if feature_engineering_steps else {}
@@ -1310,6 +1417,7 @@ class TrainModelNode(BaseNode):
                     target_model_id=target_model_id,
                     target_transform=target_transform,
                     categorical_feature_contracts=categorical_feature_contracts,
+                    recipe=training_recipe,
                 )
             )
             if missing_value_fills:
@@ -1355,6 +1463,7 @@ class TrainModelNode(BaseNode):
                 "metrics": metrics,
                 **({"baseline": ml_utils.sanitize_for_json(baseline_result)} if baseline_result else {}),
                 **({"date_ranges": date_ranges} if date_ranges else {}),
+                **({"recipe": training_recipe} if training_recipe else {}),
                 "ml_model_id": ml_model_id,
                 "pkl_file_id": pkl_file_id,
                 "model_parameters": model_parameters,
@@ -2909,6 +3018,7 @@ class TrainModelNode(BaseNode):
         target_model_id: Optional[str] = None,
         target_transform: Optional[dict] = None,
         categorical_feature_contracts: Optional[Dict[str, Any]] = None,
+        recipe: Optional[Dict[str, Any]] = None,
     ) -> tuple[Optional[str], Optional[str], Optional[str], List[str]]:
         """
         Upload the trained .pkl through the file manager and create/update the
@@ -3037,6 +3147,7 @@ class TrainModelNode(BaseNode):
                 file_sha256=file_sha256,
                 # A pipeline run trains its own model: the version names the run.
                 pipeline_run_id=self._pipeline_run_id() if target_model_id else None,
+                recipe=recipe,
             )
 
             model_fields = {

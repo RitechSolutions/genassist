@@ -74,7 +74,10 @@ import { extractErrorMessage } from "@/helpers/apiError";
 import { formatDateTime } from "@/helpers/utils";
 import { downloadFileManagerFile } from "@/services/fileManager";
 import { modelTypeLabel } from "../helpers/modelTypes";
+import { useFeatureFlagVisible } from "@/components/featureFlag";
+import { FeatureFlags } from "@/config/featureFlags";
 import { useStoredFileName } from "../helpers/useStoredFileName";
+import { ModelVersions } from "./ModelVersions";
 import {
   CRON_PRESETS,
   CUSTOM_CRON,
@@ -242,6 +245,8 @@ const MLModelDetail: React.FC = () => {
 
   // Runs poll only while something is in flight; react-query pauses the interval
   // in a hidden tab, so a finished run appears without a manual refresh.
+  // GEN-87: the versions list with each version's recipe.
+  const showVersions = useFeatureFlagVisible(FeatureFlags.WORKFLOW.ML_REDESIGN);
   const runsQuery = useQuery({
     queryKey: ["ml-model-pipeline-runs", id],
     queryFn: () => getModelPipelineRuns(id as string),
@@ -319,8 +324,13 @@ const MLModelDetail: React.FC = () => {
       : "Enter five cron fields, e.g. 0 3 * * 1-5.";
   }, [effectiveCron]);
 
+  // A run that trains or is promoted makes a new version, so the versions
+  // list (GEN-87) is refreshed with the runs.
   const invalidateRuns = () =>
-    queryClient.invalidateQueries({ queryKey: ["ml-model-pipeline-runs", id] });
+    Promise.all([
+      queryClient.invalidateQueries({ queryKey: ["ml-model-pipeline-runs", id] }),
+      queryClient.invalidateQueries({ queryKey: ["ml-model-versions", id] }),
+    ]);
   const invalidateConfigs = () =>
     queryClient.invalidateQueries({ queryKey: ["ml-model-pipeline-configs", id] });
 
@@ -623,6 +633,18 @@ const MLModelDetail: React.FC = () => {
       </SectionCard>
 
       {/* Training pipeline configurations */}
+      {/* Versions and their recipes (GEN-87), behind the ML redesign switch */}
+      {showVersions && (
+        <SectionCard title="Versions">
+          <ModelVersions
+            modelId={model.id}
+            // Refetched whenever a run's status changes (a run that finishes
+            // has registered a new version).
+            refreshKey={runs.map((run) => `${run.id}:${run.status}`).join(",")}
+          />
+        </SectionCard>
+      )}
+
       <SectionCard
         title="Training pipelines"
         meta={
