@@ -40,14 +40,14 @@ class WorkflowScheduleBase(BaseModel):
         default=None, max_length=255, description="Thread id reused when thread_id_mode is fixed"
     )
 
+
+class WorkflowScheduleCreate(WorkflowScheduleBase):
+    # Checked when a schedule is saved, not when one is read: a schedule saved
+    # before the check (e.g. fixed thread id "/nightly") must still list.
     @field_validator("fixed_thread_id")
     @classmethod
     def validate_fixed_thread_id(cls, v):
         return _checked_thread_id(v)
-
-
-class WorkflowScheduleCreate(WorkflowScheduleBase):
-    pass
 
 
 class WorkflowScheduleUpdate(BaseModel):

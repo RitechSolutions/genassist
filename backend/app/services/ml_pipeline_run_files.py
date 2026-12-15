@@ -131,19 +131,22 @@ def real_run_dirs(run_id: UUID) -> List[Tuple[str, str]]:
     return found
 
 
-def is_reserved_train_path(path: Any) -> bool:
-    """Whether a path inside DATA_VOLUME/train is in a pipeline run's folder
-    other than the run executing now - somewhere nothing else may write."""
-    try:
-        relative = os.path.relpath(os.path.realpath(str(path)), os.path.realpath(str(DATA_VOLUME / "train")))
-    except ValueError:
-        return False
-    if relative.startswith(".."):
-        return False
-    try:
-        check_thread_id(relative.split(os.sep)[0])
-    except ReservedThreadIdError:
-        return True
+def is_reserved_run_path(path: Any) -> bool:
+    """Whether a path is in a pipeline run's folder (DATA_VOLUME/ml_models or
+    train /pipeline_run_<uuid>) other than the run executing now - somewhere
+    nothing else may write (a File Manager upload, for one)."""
+    real = os.path.realpath(str(path))
+    for root in ("ml_models", "train"):
+        try:
+            relative = os.path.relpath(real, os.path.realpath(str(DATA_VOLUME / root)))
+        except ValueError:
+            continue
+        if relative.startswith(".."):
+            continue
+        try:
+            check_thread_id(relative.split(os.sep)[0])
+        except ReservedThreadIdError:
+            return True
     return False
 
 

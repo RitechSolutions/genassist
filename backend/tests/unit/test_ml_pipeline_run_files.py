@@ -326,13 +326,15 @@ class TestThirdReview:
         a, b = WorkflowState(workflow={}), WorkflowState(workflow={})
         assert a.thread_id != b.thread_id  # no shared default
 
-    def test_downloads_never_land_in_another_runs_folder(self, volume):
+    def test_nothing_else_may_write_into_a_runs_folders(self, volume):
         run_id = uuid4()
-        assert run_files.is_reserved_train_path(volume / "train" / f"pipeline_run_{run_id}" / "x.csv")
-        assert not run_files.is_reserved_train_path(volume / "train" / str(uuid4()) / "x.csv")
+        assert run_files.is_reserved_run_path(volume / "train" / f"pipeline_run_{run_id}" / "x.csv")
+        assert run_files.is_reserved_run_path(volume / "ml_models" / f"pipeline_run_{run_id}" / "m.pkl")
+        assert not run_files.is_reserved_run_path(volume / "train" / str(uuid4()) / "x.csv")
+        assert not run_files.is_reserved_run_path(volume / "uploads" / f"pipeline_run_{run_id}" / "x.csv")
         token = run_files.allow_run_thread(run_id)
         try:
-            assert not run_files.is_reserved_train_path(volume / "train" / f"pipeline_run_{run_id}" / "x.csv")
+            assert not run_files.is_reserved_run_path(volume / "ml_models" / f"pipeline_run_{run_id}" / "m.pkl")
         finally:
             run_files.reset_run_thread(token)
 
@@ -372,21 +374,27 @@ class TestThirdReview:
 
 
 class TestModelFileNames:
-    """A model file is named after the model, its type and when it was trained."""
+    """A model file is named after the model, the node and its type."""
 
     def test_the_name_says_which_model_it_is(self):
-        from datetime import datetime, timezone
-
         from app.modules.workflow.engine.nodes.ml.train_model_node import model_file_name
 
-        when = datetime(2026, 12, 10, 14, 37, 29, tzinfo=timezone.utc)
-        assert model_file_name("Sales forecast", "xgboost", when) == "Sales_forecast_xgboost_20261210_143729.pkl"
-        assert model_file_name("Sales forecast", "xgboost", when, suffix=2) == (
-            "Sales_forecast_xgboost_20261210_143729_2.pkl"
+        assert model_file_name("Churn model", "xgboost", "Train Model") == "Churn_model_Train_Model_xgboost.pkl"
+        # A node named like its model isn't repeated
+        assert model_file_name("Sales forecast", "random_forest", "Sales forecast") == (
+            "Sales_forecast_random_forest.pkl"
         )
-        assert model_file_name("", "", when) == "model_20261210_143729.pkl"
-        assert model_file_name("../../etc/x", "rf", when) == "etc_x_rf_20261210_143729.pkl"
-        assert len(model_file_name("n" * 300, "xgboost", when)) < 120
+        assert model_file_name("", "", "") == "model.pkl"
+        assert model_file_name("../../etc/x", "rf") == "etc_x_rf.pkl"
+        assert len(model_file_name("n" * 300, "xgboost", "m" * 300)) < 200
+        # BC5: the name doesn't change between trainings, so a retrain in the
+        # same thread overwrites the node's file, as before
+        assert model_file_name("Nightly", "linear_regression", "Train Model") == model_file_name(
+            "Nightly", "linear_regression", "Train Model"
+        )
+        assert model_file_name("Nightly", "linear_regression", "Train Model 2") != model_file_name(
+            "Nightly", "linear_regression", "Train Model"
+        )
 
     def test_a_pipeline_run_names_the_registered_model(self):
         from app.modules.workflow.engine.nodes.ml.train_model_node import TrainModelNode
@@ -396,3 +404,65 @@ class TestModelFileNames:
         assert TrainModelNode(node_id="t", node_config={}, state=state)._model_file_label("Train Model") == "Churn model"
         plain = TrainModelNode(node_id="t", node_config={}, state=WorkflowState(workflow={}))
         assert plain._model_file_label("Train Model") == "Train Model"
+
+
+class TestAcceptanceFindings:
+    def test_a_saved_schedule_with_an_old_thread_id_still_reads(self):
+        """BC1: the check is on saving, not on reading a schedule saved before it."""
+        from pydantic import ValidationError
+
+        from app.schemas.workflow_schedule import WorkflowScheduleBase, WorkflowScheduleCreate
+
+        # The Read schema inherits the base: an old "/nightly" passes there
+        base_fields = {k: f for k, f in WorkflowScheduleBase.model_fields.items()}
+        assert "fixed_thread_id" in base_fields
+        sample = {"fixed_thread_id": "/nightly", "thread_id_mode": "fixed", "workflow_id": str(uuid4()),
+                  "cron_schedule": "0 3 * * *"}
+        assert "validate_fixed_thread_id" not in WorkflowScheduleBase.__pydantic_decorators__.field_validators
+        with pytest.raises(ValidationError):
+            WorkflowScheduleCreate.model_validate({k: v for k, v in sample.items() if k in WorkflowScheduleCreate.model_fields})
+
+    def test_a_file_manager_upload_cant_land_in_a_runs_folder(self, volume):
+        """BC3: an upload into ml_models/pipeline_run_<id> is refused."""
+        from app.modules.filemanager.providers.local.provider import LocalFileSystemProvider
+
+        provider = LocalFileSystemProvider.__new__(LocalFileSystemProvider)
+        provider.base_path = volume
+        with pytest.raises(ValueError):
+            provider._resolve_path(f"ml_models/pipeline_run_{uuid4()}/planted.pkl")
+        assert provider._resolve_path("uploads/report.csv") == (volume / "uploads" / "report.csv").resolve()
+
+
+@pytest.mark.asyncio
+async def test_a_runs_file_downloads_when_train_is_a_linked_volume(volume, tmp_path_factory, monkeypatch):
+    """BC4: with train/ a mounted (linked) folder, the run's listed files download."""
+    from app.api.v1.routes import ml_model_pipeline as routes
+
+    run_id, model_id = uuid4(), uuid4()
+    mount = tmp_path_factory.mktemp("mounted_train")
+    os.symlink(mount, volume / "train")
+    csv = _write(mount / f"pipeline_run_{run_id}" / "data.csv", b"a,b\n1,2\n")
+    listed = run_files.scan_run_files(run_id)
+    assert [f["artifact_name"] for f in listed] == ["data.csv"]
+
+    artifact = SimpleNamespace(
+        artifact_path=listed[0]["artifact_path"], artifact_name="data.csv",
+        artifact_type=SimpleNamespace(value="data"),
+    )
+    service = MagicMock()
+    service.get_by_id = AsyncMock(return_value=artifact)
+    response = await routes.download_artifact(model_id, run_id, uuid4(), service=service)
+    assert response.status_code == 200
+    assert os.path.realpath(response.path) == os.path.realpath(csv)
+
+    # Another run's file is still not served as this run's
+    other = SimpleNamespace(
+        artifact_path=str(_write(mount / f"pipeline_run_{uuid4()}" / "x.csv")), artifact_name="x.csv",
+        artifact_type=SimpleNamespace(value="data"),
+    )
+    service.get_by_id = AsyncMock(return_value=other)
+    from fastapi import HTTPException
+
+    with pytest.raises(HTTPException) as exc_info:
+        await routes.download_artifact(model_id, run_id, uuid4(), service=service)
+    assert exc_info.value.status_code == 404

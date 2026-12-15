@@ -8,7 +8,6 @@ import asyncio
 import logging
 import os
 import pickle
-from datetime import datetime, timezone
 import re
 from typing import Any, Dict, List, Optional
 from uuid import UUID
@@ -61,19 +60,20 @@ logger = logging.getLogger(__name__)
 _MAX_FILE_LABEL = 80
 
 
-def model_file_name(label: str, model_type: str, when: Optional[datetime] = None, suffix: int = 1) -> str:
-    """A model file's name: <model>_<type>_<YYYYMMDD_HHMMSS>.pkl (GEN-88), e.g.
-    Sales_forecast_xgboost_20261210_143729.pkl, so a downloaded model says
-    which one it is. suffix > 1 tells apart two saved in the same second."""
+def model_file_name(label: str, model_type: str, node_name: str = "") -> str:
+    """A model file's name (GEN-88): <model>_<node>_<type>.pkl, e.g.
+    Churn_model_Train_Model_xgboost.pkl, so a downloaded model says which one
+    it is. The node's name is left out when it is the model's name. The name
+    doesn't change between trainings, so retraining in the same thread
+    overwrites the node's file, as before; two Train Model nodes for the same
+    model in one run keep a file each."""
     def safe(text: str) -> str:
         cleaned = "".join(c if c.isalnum() or c in ("-", "_") else "_" for c in str(text or ""))
         return cleaned.strip("_")[:_MAX_FILE_LABEL]
 
-    stamp = (when or datetime.now(timezone.utc)).strftime("%Y%m%d_%H%M%S")
-    parts = [p for p in (safe(label) or "model", safe(model_type), stamp) if p]
-    if suffix > 1:
-        parts.append(str(suffix))
-    return "_".join(parts) + ".pkl"
+    model, node = safe(label) or "model", safe(node_name)
+    parts = [model, node if node and node != model else "", safe(model_type)]
+    return "_".join(p for p in parts if p) + ".pkl"
 
 # Single-node tests used to run under a throwaway "test-trainModelNode-<time>" id,
 # so models they registered carry a marker no node can match again (68072).
@@ -2695,13 +2695,9 @@ class TrainModelNode(BaseNode):
             # not the model's version, which registration assigns.
             payload_format = "v2.0"
 
-            # Named after the model, its type and when it was trained (GEN-88),
-            # not "<node name>_v2.0.pkl" for every model.
-            file_path = models_dir / model_file_name(self._model_file_label(name), model_type)
-            suffix = 2
-            while file_path.exists():  # two trainings in the same second
-                file_path = models_dir / model_file_name(self._model_file_label(name), model_type, suffix=suffix)
-                suffix += 1
+            # Named after the model, the node and its type (GEN-88), not the
+            # node's name alone for every model.
+            file_path = models_dir / model_file_name(self._model_file_label(name), model_type, name)
 
             # Save model + metadata using pickle
             payload = {"model": model, "metadata": metadata, "version": payload_format}

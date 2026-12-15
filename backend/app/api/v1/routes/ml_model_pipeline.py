@@ -12,9 +12,7 @@ from app.auth.dependencies import auth, permissions
 from app.core.exceptions.error_messages import ErrorKey
 from app.core.exceptions.exception_classes import AppException
 from app.core.permissions.constants import Permissions as P
-from app.core.project_path import DATA_VOLUME
 from app.core.utils.cache_headers import no_store_headers
-from app.core.utils.file_system_utils import get_safe_file_path
 from app.schemas.ml_model_pipeline import (
     MLModelPipelineArtifactRead,
     MLModelPipelineConfigCreate,
@@ -295,24 +293,24 @@ async def download_artifact(
     try:
         artifact = await service.get_by_id(model_id, run_id, artifact_id)
 
-        safe_serving_path = get_safe_file_path(
-            artifact.artifact_path,
-            DATA_VOLUME,
-            must_exist=False,
-        )
-        if not Path(safe_serving_path).exists():
+        # Only a file inside the run's own folders (GEN-88). That check follows
+        # the run's folders wherever they are, so a run's file downloads when
+        # train/ or ml_models/ is a mounted (linked) volume, which the general
+        # data-volume path check refuses; a path later turned into a link
+        # elsewhere isn't served.
+        from app.services.ml_pipeline_run_files import is_run_file
+
+        if ".." in str(artifact.artifact_path).replace("\\", "/").split("/"):
+            raise HTTPException(status_code=400, detail="Invalid file path")
+        if not Path(artifact.artifact_path).exists():
             raise HTTPException(
                 status_code=404,
                 detail="Artifact file not found on disk"
             )
-        # Only a file inside the run's own folders (GEN-88): a recorded path
-        # later turned into a link elsewhere in the data volume isn't served.
-        from app.services.ml_pipeline_run_files import is_run_file
-
-        if not is_run_file(str(safe_serving_path), run_id):
+        if not is_run_file(str(artifact.artifact_path), run_id):
             raise HTTPException(status_code=404, detail="Artifact file not found in the run's folders")
         # Serve the file that was checked, not a path that could be relinked since.
-        safe_serving_path = os.path.realpath(str(safe_serving_path))
+        safe_serving_path = os.path.realpath(str(artifact.artifact_path))
 
         # Determine media type based on artifact type
         media_type = "application/octet-stream"
