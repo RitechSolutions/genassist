@@ -1284,9 +1284,13 @@ There is one `output_<case id>` handler per entry in `cases` (case `case_1` → 
 | targetColumn | text | Yes | Target variable column name |
 | featureColumns | tags | Yes | Feature column names |
 | validationSplit | number | Yes | Train/test split ratio (default: 0.2, range: 0.1–0.5) |
+| splitMethod | select | No | random or time_based. Defaults to time_based when dateColumn is set (validation rows are the latest), else random |
+| dateColumn | text | No | Date/time column a time_based split sorts by |
+| splitGapDays | number | No | time_based only: leave out training rows dated within this many days before the first validation row (e.g. 7) |
+| randomSeed | number | No | Seed of the random split (default 42) |
 | name | text | No | Node name |
 | modelParameters | object | No | Model-specific hyperparameters |
-| missingValueHandling | list | No | Per-column `{columnName, strategy}`: drop_rows, drop_column, impute_constant (+ imputeValue), impute_mean, impute_median, impute_mode. Remaining missing values are always filled automatically (median / most frequent) before feature engineering |
+| missingValueHandling | list | No | Per-column `{columnName, strategy}`: impute_constant (+ imputeValue), impute_mean, impute_median, impute_mode. Remaining missing values are always filled automatically (median / most frequent) before feature engineering. To remove a column or the rows where a column is missing, use a Data Preprocessing Remove Column/Row step instead (drop_column / drop_rows still run in saved workflows but are no longer offered) |
 | featureEngineering | list | No | Derived features `{newColumnName, strategy, ...}`: custom_expression (expression, e.g. `price * quantity`), bin_numeric (binColumn, numBins), polynomial (polynomialColumns, polynomialDegree), datetime_features (datetimeColumn, datetimeParts: year, month, day, day_of_week, quarter, hour, is_weekend; hour only when values have a time; the date column becomes these parts), log_transform (sourceColumns; log(1 + x), values ≥ 0), math_transform (sourceColumns, mathFunction sin/cos/sqrt/abs/square/cbrt; sqrt needs values ≥ 0), quantile_transform (sourceColumns, quantileOutputDistribution uniform/normal, nQuantiles), power_transform (sourceColumns, powerMethod yeo-johnson/box-cox), pca (sourceColumns ≥ 2, pcaComponents, pcaStandardize). Column transforms accept replaceSourceColumns (default true for pca). normalize/standardize are retired - use scalingMethod |
 | scalingMethod | select | No | auto, standard, minmax, maxabs, robust, none - applied to all numeric features after feature engineering |
 

@@ -592,9 +592,11 @@ async def analyze_csv(
                 )
                 # Execute preprocessing code using shared utility
                 # Use raise_on_error=True to raise exceptions for API endpoint
-                processed_df, _, _ = await ml_utils.execute_and_process_preprocessing_code(
+                processed_df, _, response = await ml_utils.execute_and_process_preprocessing_code(
                     python_code, df, code_file_url, raise_on_error=True
                 )
+                # How much data each removing step dropped, shown under the step
+                step_reports, _ = ml_utils.collect_step_reports((response or {}).get("output"))
 
                 # Save processed data to a temporary CSV file. Keep the column
                 # types the preprocessing code produced, so the analysis reports
@@ -614,7 +616,10 @@ async def analyze_csv(
                             except OSError as e:
                                 logger.warning(f"Failed to delete temporary file {leftover}: {str(e)}")
 
-                return await asyncio.to_thread(_analyze_processed)
+                analysis = await asyncio.to_thread(_analyze_processed)
+                if isinstance(analysis, dict) and step_reports:
+                    analysis["step_reports"] = step_reports
+                return analysis
 
             except AppException as e:
                 # Convert AppException to HTTPException for API endpoint
@@ -831,6 +836,64 @@ async def get_training_data_limits() -> TrainingDataLimits:
         max_rows=settings.ML_EXTRACT_MAX_ROWS,
         supported_extensions=sorted(SUPPORTED_TRAINING_FILE_SUFFIXES),
     )
+
+
+class SearchPlanRequest(BaseModel):
+    modelType: str
+    modelParameters: dict[str, Any] = {}
+    hyperparameterOptimization: str = "none"
+    optimizationConfig: dict[str, Any] = {}
+
+
+@router.post("/search-plan", dependencies=[
+    Depends(auth),
+    Depends(permissions(P.MlModel.READ))
+])
+async def get_search_plan(plan_request: SearchPlanRequest = Body(...)) -> dict:
+    """The Train Model dialog's parameter form and search size estimate.
+
+    "parameters" is the model's curated parameter space (the same one the
+    search uses); "plan" is how many models the configured search would train
+    ({"candidates", "cv_folds", "fits"}), or None when no search runs or a
+    setting is not a number yet (e.g. a {{template}}); "maxFits" is the limit a
+    search may not exceed.
+    """
+    from app.modules.workflow.engine.nodes.ml import hyperparameter_optimization as hpo_module
+    from app.modules.workflow.engine.nodes.ml import training_checks
+    from app.modules.workflow.engine.nodes.ml.hyperparameter_spaces import get_space
+
+    method = plan_request.hyperparameterOptimization
+
+    def plan_it() -> tuple[Optional[dict], Optional[str]]:
+        # The same checks and limits as a test run of the node (TM-17), so a
+        # request can't ask for an enormous grid. A {{template}} is only known
+        # when the node runs: its key is skipped, the rest still checked.
+        config = plan_request.optimizationConfig
+        resolved = {k: v for k, v in config.items() if not (isinstance(v, str) and "{{" in v)}
+        try:
+            settings_checked = training_checks.check_optimization_config(method, dict(resolved))
+            training_checks.check_search_limits(method, settings_checked, new_value_maxima=True)
+            if len(resolved) < len(config):
+                return None, None  # the plan needs the templated value
+            return (
+                hpo_module.plan_search(
+                    plan_request.modelType, plan_request.modelParameters, method, settings_checked
+                ),
+                None,
+            )
+        except AppException as e:
+            return None, e.error_detail
+        except (TypeError, ValueError, OverflowError):
+            # e.g. a {{template}} only known when the node runs
+            return None, None
+
+    plan, problem = await asyncio.to_thread(plan_it)
+    return {
+        "parameters": get_space(plan_request.modelType),
+        "plan": plan,
+        "maxFits": settings.ML_HPO_MAX_FITS,
+        **({"error": problem} if problem else {}),
+    }
 
 
 @router.post("/analyze-file", dependencies=[
