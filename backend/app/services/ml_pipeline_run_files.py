@@ -106,6 +106,30 @@ def check_thread_id(thread_id: Any, pipeline_run_id: Optional[UUID] = None) -> N
         )
 
 
+def is_run_folder_name(name: Any) -> bool:
+    """Whether a folder name is a pipeline run's (pipeline_run_<uuid>, any
+    case; a trailing dot or space, which Windows drops, doesn't hide it)."""
+    return bool(_RESERVED_THREAD.match(str(name or "").rstrip(". ")))
+
+
+def has_run_folder(path: Any) -> bool:
+    """Whether any folder of a storage path is named like a pipeline run's
+    (GEN-88). Only a run puts files in such a folder: on the data volume
+    (ml_models/, train/) and in its stored copies (ml_training/), so a
+    File Manager upload there would be listed or restored as the run's."""
+    return any(is_run_folder_name(part) for part in re.split(r"[\\/]+", str(path or "")))
+
+
+def is_other_runs_folder(relative_path: Any, thread_id: Any) -> bool:
+    """Whether a path inside train/ is in a run's folder that isn't the
+    caller's own thread nor the run executing now."""
+    first = str(relative_path or "").replace("\\", "/").split("/")[0].rstrip(". ")
+    if not is_run_folder_name(first):
+        return False
+    own = {str(thread_id or "").split("/")[0].rstrip(". ").lower(), str(_ACTIVE_RUN_THREAD.get() or "").lower()}
+    return first.lower() not in own
+
+
 def run_output_dirs(run_id: UUID) -> List[Tuple[str, Path]]:
     """(label, folder) of every folder a run's files can be in."""
     thread_id = run_thread_id(run_id)

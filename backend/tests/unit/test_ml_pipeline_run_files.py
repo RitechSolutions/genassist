@@ -433,6 +433,45 @@ class TestAcceptanceFindings:
         assert provider._resolve_path("uploads/report.csv") == (volume / "uploads" / "report.csv").resolve()
 
 
+class TestRerunFindings:
+    @pytest.mark.parametrize("folder", [
+        "ml_models/pipeline_run_{id}",
+        "ml_models/PIPELINE_RUN_{ID}",          # any case (BC3 rerun)
+        "train/pipeline_run_{id}.",             # a trailing dot Windows drops
+        "tenants/master/ml_training/pipeline_run_{id}",  # a run's stored copy (BC7)
+        "a\\pipeline_run_{id}\\b",
+    ])
+    def test_file_manager_never_adds_a_file_to_a_runs_folder(self, folder):
+        """BC3/BC7: every File Manager upload builds its path here, whatever
+        the storage, so none lands in a run's folder or its stored copy."""
+        from app.core.exceptions.exception_classes import AppException
+        from app.services.file_manager import FileManagerService
+
+        run_id = uuid4()
+        path = folder.format(id=run_id, ID=str(run_id).upper())
+        with pytest.raises(AppException):
+            FileManagerService._build_file_path(path, "pkl")
+
+    @pytest.mark.parametrize("folder", ["ml_models", "uploads/pipeline_run_notes", "pipeline_run_", None])
+    def test_other_folders_still_take_uploads(self, folder):
+        from app.services.file_manager import FileManagerService
+
+        assert FileManagerService._build_file_path(folder, "csv").endswith(".csv")
+
+    def test_only_the_callers_own_run_folder_counts_as_its_own(self):
+        run_id = uuid4()
+        rel = f"pipeline_run_{run_id}/data.csv"
+        assert run_files.is_other_runs_folder(rel, "studio-test-thread")
+        assert run_files.is_other_runs_folder(rel.upper(), "studio-test-thread")
+        assert not run_files.is_other_runs_folder(rel, f"pipeline_run_{run_id}")
+        assert not run_files.is_other_runs_folder("thread-1/data.csv", "studio-test-thread")
+        token = run_files.allow_run_thread(run_id)
+        try:
+            assert not run_files.is_other_runs_folder(rel, "a-nested-execution")
+        finally:
+            run_files.reset_run_thread(token)
+
+
 @pytest.mark.asyncio
 async def test_a_runs_file_downloads_when_train_is_a_linked_volume(volume, tmp_path_factory, monkeypatch):
     """BC4: with train/ a mounted (linked) folder, the run's listed files download."""
