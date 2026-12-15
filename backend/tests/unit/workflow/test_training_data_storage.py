@@ -147,6 +147,54 @@ async def test_another_server_downloads_the_output_with_its_column_types(volume,
 
 
 @pytest.mark.asyncio
+async def test_a_finished_runs_own_data_downloads_back_into_its_folder(volume, storage):
+    """BC2 (#1414): a pipeline run's CSV, missing on this server, is fetched
+    from storage after the run has finished, as before GEN-88."""
+    from app.services import ml_pipeline_run_files as run_files
+
+    run_id = uuid.uuid4()
+    with tenant("acme"):
+        token = run_files.allow_run_thread(run_id)
+        try:
+            csv_path = await _write_output(thread_id=run_files.run_thread_id(run_id))
+            await training_data_storage.save_training_data(csv_path)
+        finally:
+            run_files.reset_run_thread(token)
+        _new_server(volume)
+
+        await training_data_storage.fetch_training_data(str(csv_path))
+        loaded = ml_utils.load_csv_file(str(csv_path))
+
+    assert csv_path.parent.name == f"pipeline_run_{run_id}"
+    assert loaded["code"].tolist() == ["001", "002"]
+
+
+@pytest.mark.asyncio
+async def test_another_workflow_never_restores_into_a_runs_folder(volume, storage):
+    """BC7 (#1414 rerun): a workflow naming pipeline_run_<id>/<file>.csv
+    doesn't write that run's stored copy into the run's folder; the run
+    itself still can."""
+    from app.services import ml_pipeline_run_files as run_files
+
+    run_id = uuid.uuid4()
+    with tenant("acme"):
+        token = run_files.allow_run_thread(run_id)
+        try:
+            csv_path = await _write_output(thread_id=run_files.run_thread_id(run_id))
+            await training_data_storage.save_training_data(csv_path)
+        finally:
+            run_files.reset_run_thread(token)
+        _new_server(volume)
+
+        await training_data_storage.fetch_training_data(str(csv_path), thread_id="studio-test-thread")
+        assert not csv_path.exists()
+        assert not storage.downloads
+
+        await training_data_storage.fetch_training_data(str(csv_path), thread_id=run_files.run_thread_id(run_id))
+        assert csv_path.exists()
+
+
+@pytest.mark.asyncio
 async def test_a_relative_reference_is_found_through_the_thread_folder(volume, storage):
     with tenant("acme"):
         csv_path = await _write_output()

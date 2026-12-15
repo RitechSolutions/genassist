@@ -283,6 +283,7 @@ async def execute_workflow(
             "edges": workflow.edges,
         }
         thread_id = input_data.get("thread_id", str(uuid.uuid4()))
+        _check_thread_id_or_400(thread_id)
         workflow_engine = WorkflowEngine(workflow_config)
 
         state = await workflow_engine.execute_from_node(
@@ -297,9 +298,22 @@ async def execute_workflow(
 
         return state.format_state_as_response()
 
+    except HTTPException:
+        raise
     except Exception as e:
         logger.error(f"Error executing workflow with new engine: {e}")
         raise HTTPException(status_code=500, detail=str(e))
+
+
+def _check_thread_id_or_400(thread_id) -> None:
+    """A thread id that would write into a pipeline run's folders is refused
+    with 400 (GEN-88), not left to fail inside the run."""
+    from app.services.ml_pipeline_run_files import ReservedThreadIdError, check_thread_id
+
+    try:
+        check_thread_id(thread_id)
+    except ReservedThreadIdError as e:
+        raise HTTPException(status_code=400, detail=str(e)) from e
 
 
 def _training_job_owner() -> str:
@@ -528,6 +542,7 @@ async def test_workflow(
             nonlocal queued
             try:
                 thread_id = input_data.get("thread_id", str(uuid.uuid4()))
+                _check_thread_id_or_400(thread_id)
                 start_node_id = input_data.get("human_in_the_loop_node_id")
 
                 # Training would hold this request (and the API) for as long as

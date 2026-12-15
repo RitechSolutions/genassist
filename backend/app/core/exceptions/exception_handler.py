@@ -50,6 +50,13 @@ def stream_error_body(request: Request, error: Exception) -> dict:
 
 
 def init_error_handlers(app):
+    from app.services.ml_pipeline_run_files import ReservedThreadIdError
+
+    @app.exception_handler(ReservedThreadIdError)
+    async def reserved_thread_id_handler(request, exc: ReservedThreadIdError):
+        # A thread id that would write into a pipeline run's folders (GEN-88).
+        return JSONResponse(status_code=400, content={"detail": str(exc)})
+
     @app.exception_handler(AppException)
     def handle_app_exception(request: Request, error: AppException):
         return JSONResponse(content=jsonable_encoder(_app_exception_body(request, error)), status_code=error.status_code)

@@ -324,13 +324,16 @@ class WorkflowEngine:
         self,
         start_node_id: Optional[str] = None,
         input_data: Optional[Dict[str, Any]] = None,
-        thread_id: str = str(uuid.uuid4()),
+        # None, not str(uuid.uuid4()): a default is made once at import, so
+        # every execution without a thread id would share one (and its files).
+        thread_id: Optional[str] = None,
         persist: Optional[bool] = True,
         registry_managed: bool = False,
         await_persist: bool = False,
         usage_context: Optional[WorkflowUsageContext] = None,
         usage_sink: Optional[list] = None,
         state_sink: Optional[list] = None,
+        pipeline_run_id: Optional[Any] = None,
     ) -> WorkflowState:
         """
         Execute workflow starting from a specific node.
@@ -351,10 +354,18 @@ class WorkflowEngine:
                 with usage_context; when neither is set, behavior is unchanged.
             state_sink: Receives the execution state as soon as it exists, so a caller
                 can still read a run that raised or was cancelled.
+            pipeline_run_id: The pipeline run this execution is, which alone may use
+                the thread id pipeline_run_<run id> (its files are listed from the
+                folders named after it - see ml_pipeline_run_files.check_thread_id).
 
         Returns:
             WorkflowState with execution results
         """
+        from app.services.ml_pipeline_run_files import check_thread_id
+
+        check_thread_id(thread_id, pipeline_run_id)
+        # Made here so the trace and the state carry the same id.
+        thread_id = thread_id or str(uuid.uuid4())
         if not input_data:
             input_data = {}
             logger.warning("Input data is empty, using empty input data")
