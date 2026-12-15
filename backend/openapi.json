@@ -4428,6 +4428,39 @@
               ],
               "title": "Offset"
             }
+          },
+          {
+            "name": "before_modified_at",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string",
+                  "format": "date-time"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Before Modified At"
+            }
+          },
+          {
+            "name": "before_id",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "integer"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Before Id"
+            }
           }
         ],
         "responses": {
@@ -4850,6 +4883,44 @@
               "title": "Limit"
             },
             "description": "Maximum number of agents to return"
+          },
+          {
+            "name": "today_start",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string",
+                  "format": "date-time"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Inclusive start of the client's current day, requires today_end and a timezone offset",
+              "title": "Today Start"
+            },
+            "description": "Inclusive start of the client's current day, requires today_end and a timezone offset"
+          },
+          {
+            "name": "today_end",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string",
+                  "format": "date-time"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Exclusive end of the client's current day, requires today_start and a timezone offset",
+              "title": "Today End"
+            },
+            "description": "Exclusive end of the client's current day, requires today_start and a timezone offset"
           }
         ],
         "responses": {
@@ -6129,15 +6200,20 @@
             "schema": {
               "anyOf": [
                 {
-                  "type": "string",
-                  "maxLength": 50
+                  "type": "array",
+                  "items": {
+                    "type": "string",
+                    "maxLength": 50
+                  }
                 },
                 {
                   "type": "null"
                 }
               ],
+              "description": "Filter by tracked resolution status; repeat the param to match any of several",
               "title": "Status"
-            }
+            },
+            "description": "Filter by tracked resolution status; repeat the param to match any of several"
           },
           {
             "name": "feedback_id",
@@ -6351,6 +6427,99 @@
             "OAuth2PasswordBearer": []
           }
         ]
+      }
+    },
+    "/api/conversations/tool-options": {
+      "get": {
+        "tags": [
+          "v1",
+          "Conversations"
+        ],
+        "summary": "Get Tool Options",
+        "operationId": "get_tool_options_api_conversations_tool_options_get",
+        "security": [
+          {
+            "APIKeyHeader": []
+          },
+          {
+            "OAuth2PasswordBearer": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "from_date",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string",
+                  "format": "date"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "From Date"
+            }
+          },
+          {
+            "name": "to_date",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string",
+                  "format": "date-time"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "To Date"
+            }
+          },
+          {
+            "name": "agent_id",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string",
+                  "format": "uuid"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Agent Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ToolOptionsRead"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
       }
     },
     "/api/conversations/{conversation_id}": {
@@ -6941,6 +7110,55 @@
                 }
               ],
               "title": "Custom Attributes"
+            }
+          },
+          {
+            "name": "failed_step",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "boolean"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Failed Step"
+            }
+          },
+          {
+            "name": "tool",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string",
+                  "maxLength": 255
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Tool"
+            }
+          },
+          {
+            "name": "tool_failed",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "boolean"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Tool Failed"
             }
           }
         ],
@@ -7998,6 +8216,55 @@
               ],
               "title": "Custom Attributes"
             }
+          },
+          {
+            "name": "failed_step",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "boolean"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Failed Step"
+            }
+          },
+          {
+            "name": "tool",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string",
+                  "maxLength": 255
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Tool"
+            }
+          },
+          {
+            "name": "tool_failed",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "boolean"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Tool Failed"
+            }
           }
         ],
         "responses": {
@@ -8603,6 +8870,55 @@
               ],
               "title": "Custom Attributes"
             }
+          },
+          {
+            "name": "failed_step",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "boolean"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Failed Step"
+            }
+          },
+          {
+            "name": "tool",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string",
+                  "maxLength": 255
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Tool"
+            }
+          },
+          {
+            "name": "tool_failed",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "boolean"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Tool Failed"
+            }
           }
         ],
         "responses": {
@@ -9085,7 +9401,69 @@
             "description": "Successful Response",
             "content": {
               "application/json": {
-                "schema": {}
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/AgentResponseLogSummaryRead"
+                  },
+                  "title": "Response Get Agent Response Logs By Conversation Api Conversations  Conversation Id  Agent Response Logs Get"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/conversations/{conversation_id}/guardrail-events": {
+      "get": {
+        "tags": [
+          "v1",
+          "Conversations"
+        ],
+        "summary": "Get Guardrail Events By Conversation",
+        "operationId": "get_guardrail_events_by_conversation_api_conversations__conversation_id__guardrail_events_get",
+        "security": [
+          {
+            "APIKeyHeader": []
+          },
+          {
+            "OAuth2PasswordBearer": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "conversation_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid",
+              "title": "Conversation Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/GuardrailEventRead"
+                  },
+                  "title": "Response Get Guardrail Events By Conversation Api Conversations  Conversation Id  Guardrail Events Get"
+                }
               }
             }
           },
@@ -9408,7 +9786,7 @@
         ],
         "parameters": [
           {
-            "name": "x-tenant-id",
+            "name": "X-Tenant-Id",
             "in": "header",
             "required": false,
             "schema": {
@@ -11325,9 +11703,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "type": "object",
-                  "additionalProperties": true,
-                  "title": "Response Query Agent Api Genagent Agents  Agent Id  Query  Thread Id  Post"
+                  "$ref": "#/components/schemas/QueryResponse"
                 }
               }
             }
@@ -11767,6 +12143,69 @@
         }
       }
     },
+    "/api/genagent/agents/configs/{agent_id}/guardrails/check": {
+      "post": {
+        "tags": [
+          "v1",
+          "agents"
+        ],
+        "summary": "Check Guardrails",
+        "description": "Try a message against a Guardrails policy without saving it",
+        "operationId": "check_guardrails_api_genagent_agents_configs__agent_id__guardrails_check_post",
+        "security": [
+          {
+            "APIKeyHeader": []
+          },
+          {
+            "OAuth2PasswordBearer": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "agent_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid",
+              "title": "Agent Id"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/GuardrailCheckRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/GuardrailCheckResponse"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/genagent/agents/configs/{agent_id}/welcome-image": {
       "post": {
         "tags": [
@@ -12112,6 +12551,41 @@
             }
           }
         }
+      }
+    },
+    "/api/genagent/knowledge/minimal": {
+      "get": {
+        "tags": [
+          "v1",
+          "Knowledge Base"
+        ],
+        "summary": "Get Knowledge Items Minimal",
+        "description": "Ids and names of all knowledge bases, without their content.",
+        "operationId": "get_knowledge_items_minimal_api_genagent_knowledge_minimal_get",
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "items": {
+                    "$ref": "#/components/schemas/KBMinimal"
+                  },
+                  "type": "array",
+                  "title": "Response Get Knowledge Items Minimal Api Genagent Knowledge Minimal Get"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "APIKeyHeader": []
+          },
+          {
+            "OAuth2PasswordBearer": []
+          }
+        ]
       }
     },
     "/api/genagent/knowledge/items/{item_id}": {
@@ -12934,7 +13408,7 @@
           "v1",
           "Knowledge Base"
         ],
-        "summary": "Runs the job that syncs the KB with files or Zendesk articles for this tenant",
+        "summary": "Starts the job that syncs the KB with files or Zendesk articles for this tenant",
         "operationId": "summarize_files_from_azure_api_genagent_knowledge_kb_batch_tasks_execution_get",
         "security": [
           {
@@ -12959,6 +13433,56 @@
                   "type": "null"
                 }
               ],
+              "title": "Kb Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/genagent/knowledge/kb-batch-tasks-status": {
+      "get": {
+        "tags": [
+          "v1",
+          "Knowledge Base"
+        ],
+        "summary": "Status of the KB's manual sync: the run in progress, else the last run's result",
+        "operationId": "get_manual_sync_status_api_genagent_knowledge_kb_batch_tasks_status_get",
+        "security": [
+          {
+            "APIKeyHeader": []
+          },
+          {
+            "OAuth2PasswordBearer": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "kb_id",
+            "in": "query",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid",
               "title": "Kb Id"
             }
           }
@@ -13387,6 +13911,135 @@
             }
           }
         },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/genagent/workflow/test-jobs/active": {
+      "get": {
+        "tags": [
+          "v1",
+          "Workflows"
+        ],
+        "summary": "Get Active Training Job",
+        "description": "The user's queued or running training test, to follow or cancel after leaving it.",
+        "operationId": "get_active_training_job_api_genagent_workflow_test_jobs_active_get",
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "APIKeyHeader": []
+          },
+          {
+            "OAuth2PasswordBearer": []
+          }
+        ]
+      }
+    },
+    "/api/genagent/workflow/test-jobs/{job_id}": {
+      "get": {
+        "tags": [
+          "v1",
+          "Workflows"
+        ],
+        "summary": "Get Training Job",
+        "description": "Status, progress and (once finished) result of a training test run.",
+        "operationId": "get_training_job_api_genagent_workflow_test_jobs__job_id__get",
+        "security": [
+          {
+            "APIKeyHeader": []
+          },
+          {
+            "OAuth2PasswordBearer": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "job_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Job Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/genagent/workflow/test-jobs/{job_id}/cancel": {
+      "post": {
+        "tags": [
+          "v1",
+          "Workflows"
+        ],
+        "summary": "Cancel Training Job",
+        "description": "Cancel a queued or running training test. A finished job is returned unchanged.",
+        "operationId": "cancel_training_job_api_genagent_workflow_test_jobs__job_id__cancel_post",
+        "security": [
+          {
+            "APIKeyHeader": []
+          },
+          {
+            "OAuth2PasswordBearer": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "job_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Job Id"
+            }
+          }
+        ],
         "responses": {
           "200": {
             "description": "Successful Response",
@@ -16955,15 +17608,44 @@
         "summary": "Upload Files",
         "description": "Upload multiple files and return UploadFileResponse-compatible dicts.\n\nThis endpoint mirrors the legacy `genagent/knowledge/upload` response shape,\nbut is owned by file-manager.",
         "operationId": "upload_files_api_file_manager_upload_post",
+        "security": [
+          {
+            "APIKeyHeader": []
+          },
+          {
+            "OAuth2PasswordBearer": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "purpose",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "const": "training_data",
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "'training_data' for Train Data Source uploads: they may be up to ML_TRAINING_UPLOAD_MAX_BYTES and must be a supported training file type.",
+              "title": "Purpose"
+            },
+            "description": "'training_data' for Train Data Source uploads: they may be up to ML_TRAINING_UPLOAD_MAX_BYTES and must be a supported training file type."
+          }
+        ],
         "requestBody": {
+          "required": true,
           "content": {
             "multipart/form-data": {
               "schema": {
                 "$ref": "#/components/schemas/Body_upload_files_api_file_manager_upload_post"
               }
             }
-          },
-          "required": true
+          }
         },
         "responses": {
           "200": {
@@ -16971,13 +17653,13 @@
             "content": {
               "application/json": {
                 "schema": {
+                  "type": "array",
                   "items": {
+                    "type": "object",
                     "additionalProperties": {
                       "type": "string"
-                    },
-                    "type": "object"
+                    }
                   },
-                  "type": "array",
                   "title": "Response Upload Files Api File Manager Upload Post"
                 }
               }
@@ -16993,15 +17675,7 @@
               }
             }
           }
-        },
-        "security": [
-          {
-            "APIKeyHeader": []
-          },
-          {
-            "OAuth2PasswordBearer": []
-          }
-        ]
+        }
       }
     },
     "/api/file-manager/upload-session": {
@@ -18608,6 +19282,116 @@
                     "additionalProperties": true
                   },
                   "title": "Response Get Custom Attribute Breakdown Api Analytics Custom Attributes Breakdown Get"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/analytics/guardrails": {
+      "get": {
+        "tags": [
+          "v1",
+          "Analytics"
+        ],
+        "summary": "Get guardrail event totals by check",
+        "operationId": "get_guardrail_totals_api_analytics_guardrails_get",
+        "security": [
+          {
+            "APIKeyHeader": []
+          },
+          {
+            "OAuth2PasswordBearer": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "agent_id",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string",
+                  "format": "uuid"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Agent Id"
+            }
+          },
+          {
+            "name": "group_id",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string",
+                  "format": "uuid"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Group Id"
+            }
+          },
+          {
+            "name": "activity_from_datetime",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string",
+                  "format": "date-time"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Activity From Datetime"
+            }
+          },
+          {
+            "name": "activity_to_datetime",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string",
+                  "format": "date-time"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Activity To Datetime"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/GuardrailTotalsResponse"
                 }
               }
             }
@@ -20887,7 +21671,7 @@
           "Test Cases"
         ],
         "summary": "Import Cases From Files",
-        "description": "Add the conversations in these dataset files; unreadable files are reported, not fatal.",
+        "description": "Add the conversations in these dataset files and set their expected articles on those already here; unreadable files are reported, not fatal.",
         "operationId": "import_cases_from_files_api_genagent_eval_suites__suite_id__cases_import_from_files_post",
         "security": [
           {
@@ -20926,6 +21710,199 @@
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/ImportCasesFromFilesResult"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/genagent/eval/suites/{suite_id}/cases/import-from-knowledge-base/estimate": {
+      "get": {
+        "tags": [
+          "v1",
+          "Test Cases"
+        ],
+        "summary": "Estimate Cases From Knowledge Base",
+        "description": "How many articles a run could read from the knowledge base and the model calls it would make.",
+        "operationId": "estimate_cases_from_knowledge_base_api_genagent_eval_suites__suite_id__cases_import_from_knowledge_base_estimate_get",
+        "security": [
+          {
+            "APIKeyHeader": []
+          },
+          {
+            "OAuth2PasswordBearer": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "suite_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid",
+              "title": "Suite Id"
+            }
+          },
+          {
+            "name": "knowledge_base_id",
+            "in": "query",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid",
+              "title": "Knowledge Base Id"
+            }
+          },
+          {
+            "name": "sample_size",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "integer"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Sample Size"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/WriteQuestionsEstimate"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/genagent/eval/suites/{suite_id}/cases/import-from-knowledge-base": {
+      "post": {
+        "tags": [
+          "v1",
+          "Test Cases"
+        ],
+        "summary": "Write Cases From Knowledge Base",
+        "description": "Start writing test questions from a knowledge base's articles.\n\nThe run adds them to the dataset in the background; while one is in progress\nits state is returned and no second run starts.",
+        "operationId": "write_cases_from_knowledge_base_api_genagent_eval_suites__suite_id__cases_import_from_knowledge_base_post",
+        "security": [
+          {
+            "APIKeyHeader": []
+          },
+          {
+            "OAuth2PasswordBearer": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "suite_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid",
+              "title": "Suite Id"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/WriteQuestionsRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "202": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/WriteQuestionsStatus"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      },
+      "get": {
+        "tags": [
+          "v1",
+          "Test Cases"
+        ],
+        "summary": "Get Cases From Knowledge Base Status",
+        "description": "The question-writing run in progress on this dataset, else its last run's outcome.",
+        "operationId": "get_cases_from_knowledge_base_status_api_genagent_eval_suites__suite_id__cases_import_from_knowledge_base_get",
+        "security": [
+          {
+            "APIKeyHeader": []
+          },
+          {
+            "OAuth2PasswordBearer": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "suite_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid",
+              "title": "Suite Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/WriteQuestionsStatus"
                 }
               }
             }
@@ -22282,7 +23259,7 @@
           "Test Evaluations"
         ],
         "summary": "Export Workflow Evaluations",
-        "description": "Every evaluation of this workflow as one portable bundle set.",
+        "description": "Every evaluation of this workflow, or those in one category, as one portable bundle set.",
         "operationId": "export_workflow_evaluations_api_genagent_eval_workflows__workflow_id__evaluations_export_get",
         "security": [
           {
@@ -22302,6 +23279,35 @@
               "format": "uuid",
               "title": "Workflow Id"
             }
+          },
+          {
+            "name": "category",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string",
+                  "maxLength": 50
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Category"
+            }
+          },
+          {
+            "name": "uncategorized",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "boolean",
+              "description": "Only evaluations without a category.",
+              "default": false,
+              "title": "Uncategorized"
+            },
+            "description": "Only evaluations without a category."
           }
         ],
         "responses": {
@@ -22467,7 +23473,7 @@
           "Test Evaluations"
         ],
         "summary": "Run Workflow Evaluations",
-        "description": "Queue a run for every evaluation that targets this workflow. Returns the\nper-evaluation outcome immediately; execution is handled by background\nworkers. Evaluations that could not be queued are reported individually.\n\nA Redis ``SET NX`` lock makes the \"no active run?\" check and the batch start\none atomic operation, so two concurrent requests cannot both start a batch.\nRefuses with 409 while a batch is starting or the workflow already has\nqueued/running evaluations.",
+        "description": "Queue a run for every evaluation that targets this workflow, or for those\nin one category. Returns the per-evaluation outcome immediately; execution\nis handled by background workers. Evaluations that could not be queued are\nreported individually.\n\nA Redis ``SET NX`` lock makes the \"no active run?\" check and the batch start\none atomic operation, so two concurrent requests cannot both start a batch.\nRefuses with 409 while a batch is starting or the workflow already has\nqueued/running evaluations.",
         "operationId": "run_workflow_evaluations_api_genagent_eval_workflows__workflow_id__evaluations_run_post",
         "security": [
           {
@@ -22534,6 +23540,41 @@
         }
       }
     },
+    "/api/genagent/eval/categories": {
+      "get": {
+        "tags": [
+          "v1",
+          "Test Evaluations"
+        ],
+        "summary": "List Categories",
+        "description": "The categories datasets and evaluations use, for pickers and filters.",
+        "operationId": "list_categories_api_genagent_eval_categories_get",
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "items": {
+                    "type": "string"
+                  },
+                  "type": "array",
+                  "title": "Response List Categories Api Genagent Eval Categories Get"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "APIKeyHeader": []
+          },
+          {
+            "OAuth2PasswordBearer": []
+          }
+        ]
+      }
+    },
     "/api/genagent/eval/workflows/evaluation-summaries": {
       "get": {
         "tags": [
@@ -22541,7 +23582,7 @@
           "Test Evaluations"
         ],
         "summary": "List Workflow Evaluation Summaries",
-        "description": "One row per workflow (and the unassigned bucket): count, health, running.\n\nWith a search, only workflows with evaluations whose name or description match.",
+        "description": "One row per workflow (and the unassigned bucket): count, health, running.\n\nWith a search or category, only workflows with evaluations that match.",
         "operationId": "list_workflow_evaluation_summaries_api_genagent_eval_workflows_evaluation_summaries_get",
         "security": [
           {
@@ -22568,6 +23609,35 @@
               ],
               "title": "Search"
             }
+          },
+          {
+            "name": "category",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string",
+                  "maxLength": 50
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Category"
+            }
+          },
+          {
+            "name": "uncategorized",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "boolean",
+              "description": "Only evaluations without a category.",
+              "default": false,
+              "title": "Uncategorized"
+            },
+            "description": "Only evaluations without a category."
           }
         ],
         "responses": {
@@ -22663,6 +23733,35 @@
               ],
               "title": "Search"
             }
+          },
+          {
+            "name": "category",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string",
+                  "maxLength": 50
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Category"
+            }
+          },
+          {
+            "name": "uncategorized",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "boolean",
+              "description": "Only evaluations without a category.",
+              "default": false,
+              "title": "Uncategorized"
+            },
+            "description": "Only evaluations without a category."
           }
         ],
         "responses": {
@@ -22931,6 +24030,356 @@
         }
       }
     },
+    "/api/ml-models/{ml_model_id}/versions": {
+      "get": {
+        "tags": [
+          "v1",
+          "ML Models"
+        ],
+        "summary": "List Ml Model Versions",
+        "description": "A model's versions, newest first. The Active one has stage \"active\".",
+        "operationId": "list_ml_model_versions_api_ml_models__ml_model_id__versions_get",
+        "security": [
+          {
+            "APIKeyHeader": []
+          },
+          {
+            "OAuth2PasswordBearer": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "ml_model_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid",
+              "title": "Ml Model Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/MLModelVersionRead"
+                  },
+                  "title": "Response List Ml Model Versions Api Ml Models  Ml Model Id  Versions Get"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/ml-models/{ml_model_id}/versions/{version_id}": {
+      "get": {
+        "tags": [
+          "v1",
+          "ML Models"
+        ],
+        "summary": "Get Ml Model Version",
+        "description": "One version of a model.",
+        "operationId": "get_ml_model_version_api_ml_models__ml_model_id__versions__version_id__get",
+        "security": [
+          {
+            "APIKeyHeader": []
+          },
+          {
+            "OAuth2PasswordBearer": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "ml_model_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid",
+              "title": "Ml Model Id"
+            }
+          },
+          {
+            "name": "version_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid",
+              "title": "Version Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/MLModelVersionRead"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/ml-models/{ml_model_id}/versions/{version_id}/promote": {
+      "post": {
+        "tags": [
+          "v1",
+          "ML Models"
+        ],
+        "summary": "Promote Ml Model Version",
+        "description": "Make a candidate version Active, and record who did it, when and why.\n\n409 when the version is Active, retired (use roll-back) or from a run that\ndidn't complete, and, without ``confirm``, when its inputs differ.",
+        "operationId": "promote_ml_model_version_api_ml_models__ml_model_id__versions__version_id__promote_post",
+        "security": [
+          {
+            "APIKeyHeader": []
+          },
+          {
+            "OAuth2PasswordBearer": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "ml_model_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid",
+              "title": "Ml Model Id"
+            }
+          },
+          {
+            "name": "version_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid",
+              "title": "Version Id"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/MLModelVersionPromote"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/MLModelPromotionRead"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/ml-models/{ml_model_id}/versions/{version_id}/roll-back": {
+      "post": {
+        "tags": [
+          "v1",
+          "ML Models"
+        ],
+        "summary": "Roll Back Ml Model Version",
+        "description": "Make a retired version Active again, and record who did it, when and why.\n\n409 when the version isn't retired (use promote), and, without ``confirm``,\nwhen its inputs differ from the Active version's.",
+        "operationId": "roll_back_ml_model_version_api_ml_models__ml_model_id__versions__version_id__roll_back_post",
+        "security": [
+          {
+            "APIKeyHeader": []
+          },
+          {
+            "OAuth2PasswordBearer": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "ml_model_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid",
+              "title": "Ml Model Id"
+            }
+          },
+          {
+            "name": "version_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid",
+              "title": "Version Id"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/MLModelVersionPromote"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/MLModelPromotionRead"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/ml-models/{ml_model_id}/promotions": {
+      "get": {
+        "tags": [
+          "v1",
+          "ML Models"
+        ],
+        "summary": "List Ml Model Promotions",
+        "description": "Every change of the model's Active version, newest first: Promote, Roll\nback, automatic promotions and saves that made their version Active at once.\nEntries can't be changed or deleted.",
+        "operationId": "list_ml_model_promotions_api_ml_models__ml_model_id__promotions_get",
+        "security": [
+          {
+            "APIKeyHeader": []
+          },
+          {
+            "OAuth2PasswordBearer": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "ml_model_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid",
+              "title": "Ml Model Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/MLModelPromotionRead"
+                  },
+                  "title": "Response List Ml Model Promotions Api Ml Models  Ml Model Id  Promotions Get"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/ml-models/permissions/promote": {
+      "get": {
+        "tags": [
+          "v1",
+          "ML Models"
+        ],
+        "summary": "Get Promote Access",
+        "description": "Whether the caller may put a model live by hand (GEN-91).\n\nThe model page asks here rather than reading the feature switch itself,\nas only admins can read feature flags.",
+        "operationId": "get_promote_access_api_ml_models_permissions_promote_get",
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "APIKeyHeader": []
+          },
+          {
+            "OAuth2PasswordBearer": []
+          }
+        ]
+      }
+    },
     "/api/ml-models/upload": {
       "post": {
         "tags": [
@@ -22980,6 +24429,98 @@
             "OAuth2PasswordBearer": []
           }
         ]
+      }
+    },
+    "/api/ml-models/upload/{file_id}": {
+      "delete": {
+        "tags": [
+          "v1",
+          "ML Models"
+        ],
+        "summary": "Discard Unused Upload",
+        "description": "Delete a .pkl uploaded for a save that was then rejected.\n\nOnly a recent ML model upload made by the caller and used by no model is deleted;\nany other file id answers 404.",
+        "operationId": "discard_unused_upload_api_ml_models_upload__file_id__delete",
+        "security": [
+          {
+            "APIKeyHeader": []
+          },
+          {
+            "OAuth2PasswordBearer": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "file_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid",
+              "title": "File Id"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "Successful Response"
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/ml-models/training-data/upload/{file_id}": {
+      "delete": {
+        "tags": [
+          "v1",
+          "ML Models"
+        ],
+        "summary": "Discard Unused Training Upload",
+        "description": "Delete a Train Data Source upload that was rejected, replaced, removed or cancelled.\n\nOnly a recent training upload made by the caller that no live workflow version or ML\nmodel points at is deleted; any other file id answers 404.",
+        "operationId": "discard_unused_training_upload_api_ml_models_training_data_upload__file_id__delete",
+        "security": [
+          {
+            "APIKeyHeader": []
+          },
+          {
+            "OAuth2PasswordBearer": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "file_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid",
+              "title": "File Id"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "Successful Response"
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
       }
     },
     "/api/ml-models/cache/stats": {
@@ -23159,6 +24700,188 @@
               }
             }
           }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "APIKeyHeader": []
+          },
+          {
+            "OAuth2PasswordBearer": []
+          }
+        ]
+      }
+    },
+    "/api/ml-models/training-data/limits": {
+      "get": {
+        "tags": [
+          "v1",
+          "ML Models"
+        ],
+        "summary": "Get Training Data Limits",
+        "description": "The largest training file a user can upload, and the extraction limits.",
+        "operationId": "get_training_data_limits_api_ml_models_training_data_limits_get",
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TrainingDataLimits"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "APIKeyHeader": []
+          },
+          {
+            "OAuth2PasswordBearer": []
+          }
+        ]
+      }
+    },
+    "/api/ml-models/search-plan": {
+      "post": {
+        "tags": [
+          "v1",
+          "ML Models"
+        ],
+        "summary": "Get Search Plan",
+        "description": "The Train Model dialog's parameter form and search size estimate.\n\n\"parameters\" is the model's curated parameter space (the same one the\nsearch uses); \"plan\" is how many models the configured search would train\n({\"candidates\", \"cv_folds\", \"fits\"}), or None when no search runs or a\nsetting is not a number yet (e.g. a {{template}}); \"maxFits\" is the limit a\nsearch may not exceed.",
+        "operationId": "get_search_plan_api_ml_models_search_plan_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/SearchPlanRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": true,
+                  "type": "object",
+                  "title": "Response Get Search Plan Api Ml Models Search Plan Post"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "APIKeyHeader": []
+          },
+          {
+            "OAuth2PasswordBearer": []
+          }
+        ]
+      }
+    },
+    "/api/ml-models/analyze-file": {
+      "post": {
+        "tags": [
+          "v1",
+          "ML Models"
+        ],
+        "summary": "Analyze Training File",
+        "description": "Preview an uploaded training file: CSV, Parquet, Excel or JSON.\n\nReads at most ML_PROFILE_MAX_ROWS rows through the same streaming readers\nthe Train Data Source node uses, so a large file is never loaded whole.\nReturns the analyze-csv report plus:\n    - rows_analyzed / rows_truncated: how much of the file the stats cover\n    - row_count: the file's total rows when known (Parquet metadata, or the\n      whole file was read), otherwise rows_analyzed\n    - sheet_names / sheet_name: for Excel workbooks",
+        "operationId": "analyze_training_file_api_ml_models_analyze_file_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/AnalyzeFileRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "APIKeyHeader": []
+          },
+          {
+            "OAuth2PasswordBearer": []
+          }
+        ]
+      }
+    },
+    "/api/ml-models/preview-query": {
+      "post": {
+        "tags": [
+          "v1",
+          "ML Models"
+        ],
+        "summary": "Preview Query",
+        "description": "Return a bounded, read-only preview of a database query.",
+        "operationId": "preview_query_api_ml_models_preview_query_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/QueryPreviewRequest"
+              }
+            }
+          },
+          "required": true
         },
         "responses": {
           "200": {
@@ -23817,7 +25540,7 @@
                 "$ref": "#/components/schemas/MLModelPipelineRunPromote",
                 "default": {
                   "update_model_file": true,
-                  "update_metrics": true
+                  "confirm": false
                 }
               }
             }
@@ -27423,7 +29146,7 @@
           "Workflow Manager"
         ],
         "summary": "Create Workflow From Wizard",
-        "description": "- Create a new Agent\n- Create a new workflow based on the wizard JSON",
+        "description": "Create a new Agent and its workflow from the wizard JSON.\n\nKept for existing callers. It first runs the same validated build as\n``/workflow-builder/config/from-builder`` (a spec without edges becomes a\nlinear chain). Wizard JSON that build rejects is created the way this endpoint\nalways did, so input it used to accept is never turned away. The response keeps\nits original ``worflow_json`` key (sic) next to ``workflow_json``.",
         "operationId": "create_workflow_from_wizard_api_workflow_manager_config_from_wizard_post",
         "requestBody": {
           "content": {
@@ -27493,6 +29216,410 @@
         ]
       }
     },
+    "/api/workflow-builder/drafts/{conversation_id}": {
+      "put": {
+        "tags": [
+          "v1",
+          "Workflow Builder"
+        ],
+        "summary": "Put Draft",
+        "description": "Start a builder turn from the canvas as the user currently has it\n(including unsaved changes). Replaces the conversation's draft, which from\nthen on belongs to the caller.",
+        "operationId": "put_draft_api_workflow_builder_drafts__conversation_id__put",
+        "security": [
+          {
+            "APIKeyHeader": []
+          },
+          {
+            "OAuth2PasswordBearer": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "conversation_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid",
+              "title": "Conversation Id"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CanvasSnapshot"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      },
+      "get": {
+        "tags": [
+          "v1",
+          "Workflow Builder"
+        ],
+        "summary": "Get Draft",
+        "description": "The conversation's draft: canvas-ready nodes and edges, what changed this turn, and open issues.",
+        "operationId": "get_draft_api_workflow_builder_drafts__conversation_id__get",
+        "security": [
+          {
+            "APIKeyHeader": []
+          },
+          {
+            "OAuth2PasswordBearer": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "conversation_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid",
+              "title": "Conversation Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/workflow-builder/usage": {
+      "get": {
+        "tags": [
+          "v1",
+          "Workflow Builder"
+        ],
+        "summary": "Get Builder Usage",
+        "description": "Tokens and cost the Workflow Builder spent: in this conversation and over all of\nthem, its test runs included. \"The builder\" is any agent whose workflow carries a\nWorkflow Builder Tools node, so renaming the agent changes nothing here.",
+        "operationId": "get_builder_usage_api_workflow_builder_usage_get",
+        "security": [
+          {
+            "APIKeyHeader": []
+          },
+          {
+            "OAuth2PasswordBearer": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "conversation_id",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string",
+                  "format": "uuid"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Conversation Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/workflow-builder/tools": {
+      "get": {
+        "tags": [
+          "v1",
+          "Workflow Builder"
+        ],
+        "summary": "List Builder Tools",
+        "description": "The tools a Workflow Builder Tools node can give an agent; the canvas uses it to describe the node.",
+        "operationId": "list_builder_tools_api_workflow_builder_tools_get",
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "items": {
+                    "additionalProperties": {
+                      "type": "string"
+                    },
+                    "type": "object"
+                  },
+                  "type": "array",
+                  "title": "Response List Builder Tools Api Workflow Builder Tools Get"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "APIKeyHeader": []
+          },
+          {
+            "OAuth2PasswordBearer": []
+          }
+        ]
+      }
+    },
+    "/api/workflow-builder/drafts/{conversation_id}/status": {
+      "get": {
+        "tags": [
+          "v1",
+          "Workflow Builder"
+        ],
+        "summary": "Get Draft Status",
+        "description": "Whether the builder agent has finalized a workflow in this conversation.\n\nReadable with the chat API key, so the pre-login onboarding chat can tell\nwhen the workflow is ready without parsing the agent's replies. ``spec`` is\nthe draft in the simplified specification format, for previewing, with every\ncredential removed. A draft a signed-in user opened from a canvas is theirs\nalone: to anyone else, the chat API key included, it reads as empty.",
+        "operationId": "get_draft_status_api_workflow_builder_drafts__conversation_id__status_get",
+        "security": [
+          {
+            "APIKeyHeader": []
+          },
+          {
+            "OAuth2PasswordBearer": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "conversation_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid",
+              "title": "Conversation Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/workflow-builder/validate": {
+      "post": {
+        "tags": [
+          "v1",
+          "Workflow Builder"
+        ],
+        "summary": "Validate",
+        "description": "Validate a workflow graph without saving anything.",
+        "operationId": "validate_api_workflow_builder_validate_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CanvasSnapshot"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "APIKeyHeader": []
+          },
+          {
+            "OAuth2PasswordBearer": []
+          }
+        ]
+      }
+    },
+    "/api/workflow-builder/assist": {
+      "post": {
+        "tags": [
+          "v1",
+          "Workflow Builder"
+        ],
+        "summary": "Assist Action",
+        "description": "One focused action on the canvas as it is: explain a step or a group, describe\nthe workflow, explain a step in the last test run, suggest test messages,\nreview, or propose a change (improved prompt, generated code, optimisations, one\nnew step after a given output).\nProposals are returned, not applied; the canvas applies them with /assist/apply.",
+        "operationId": "assist_action_api_workflow_builder_assist_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/AssistRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "APIKeyHeader": []
+          },
+          {
+            "OAuth2PasswordBearer": []
+          }
+        ]
+      }
+    },
+    "/api/workflow-builder/assist/apply": {
+      "post": {
+        "tags": [
+          "v1",
+          "Workflow Builder"
+        ],
+        "summary": "Assist Apply",
+        "description": "Apply approved operations to the canvas as sent, without a model call; returns the result.",
+        "operationId": "assist_apply_api_workflow_builder_assist_apply_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ApplyRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "APIKeyHeader": []
+          },
+          {
+            "OAuth2PasswordBearer": []
+          }
+        ]
+      }
+    },
     "/api/workflow-builder/config/from-builder": {
       "post": {
         "tags": [
@@ -27500,7 +29627,7 @@
           "Workflow Builder"
         ],
         "summary": "Create Workflow From Builder",
-        "description": "Create a new Agent + Workflow from a structured builder specification.\n\nThe builder format extends the wizard format with:\n- Explicit edges (supporting branching, tool connections)\n- Config overrides per node\n- Non-default sourceHandle/targetHandle for special ports\n\nFalls back to linear chain if edges are not provided.",
+        "description": "Create a new Agent + Workflow.\n\nPass ``conversation_id`` to create it from the draft the builder agent\nfinalized in that conversation, or ``workflow_json`` to build it from a\nsimplified specification (explicit edges, or a linear chain without them).\n\nThe workflow is validated first. An invalid one returns 400 with\n``detail.issues`` (node, field, message) and creates nothing. With\n``dry_run`` nothing is created either way.",
         "operationId": "create_workflow_from_builder_api_workflow_builder_config_from_builder_post",
         "requestBody": {
           "content": {
@@ -29459,6 +31586,11 @@
             "type": "boolean",
             "title": "Is System",
             "default": false
+          },
+          "is_mine": {
+            "type": "boolean",
+            "title": "Is Mine",
+            "default": false
           }
         },
         "type": "object",
@@ -29680,6 +31812,146 @@
         ],
         "title": "AgentRead"
       },
+      "AgentResponseLogSummaryRead": {
+        "properties": {
+          "transcript_message_id": {
+            "type": "string",
+            "format": "uuid",
+            "title": "Transcript Message Id"
+          },
+          "input_tokens": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Input Tokens"
+          },
+          "output_tokens": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Output Tokens"
+          },
+          "total_tokens": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Total Tokens"
+          },
+          "cost_usd": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Cost Usd"
+          },
+          "status": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Status"
+          },
+          "response_time_ms": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Response Time Ms"
+          },
+          "step_count": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Step Count"
+          },
+          "slowest_step": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ReplySlowestStep"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "failed_steps": {
+            "anyOf": [
+              {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Failed Steps"
+          },
+          "tool_calls": {
+            "anyOf": [
+              {
+                "items": {
+                  "$ref": "#/components/schemas/ReplyToolCall"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Tool Calls"
+          },
+          "knowledge_articles": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Knowledge Articles"
+          }
+        },
+        "type": "object",
+        "required": [
+          "transcript_message_id"
+        ],
+        "title": "AgentResponseLogSummaryRead"
+      },
       "AgentSecuritySettingsCreate": {
         "properties": {
           "token_based_auth": {
@@ -29827,6 +32099,17 @@
             ],
             "title": "Gcp Svc Account",
             "description": "GCP service account JSON in base64. If null, uses global default."
+          },
+          "guardrails": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/GuardrailPolicy-Input"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Guardrails policy. If null, Guardrails are off."
           }
         },
         "type": "object",
@@ -29979,6 +32262,17 @@
             ],
             "title": "Gcp Svc Account",
             "description": "GCP service account JSON in base64. If null, uses global default."
+          },
+          "guardrails": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/GuardrailPolicy-Output"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Guardrails policy. If null, Guardrails are off."
           },
           "id": {
             "type": "string",
@@ -30136,6 +32430,16 @@
               }
             ],
             "title": "Gcp Svc Account"
+          },
+          "guardrails": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/GuardrailPolicy-Input"
+              },
+              {
+                "type": "null"
+              }
+            ]
           }
         },
         "type": "object",
@@ -30400,6 +32704,58 @@
         },
         "type": "object",
         "title": "AgentUpdate"
+      },
+      "AnalyzeFileRequest": {
+        "properties": {
+          "file_id": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "uuid"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "File Id"
+          },
+          "file_url": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "File Url"
+          },
+          "file_name": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "File Name"
+          },
+          "sheet_name": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Sheet Name"
+          }
+        },
+        "type": "object",
+        "title": "AnalyzeFileRequest",
+        "description": "Input for previewing an uploaded training file of any supported type."
       },
       "ApiKeyBase": {
         "properties": {
@@ -30843,6 +33199,7 @@
               "Salesforce",
               "FileManagerSettings",
               "Security",
+              "MLRunAlerts",
               "Other"
             ],
             "title": "Type"
@@ -30895,6 +33252,7 @@
               "Salesforce",
               "FileManagerSettings",
               "Security",
+              "MLRunAlerts",
               "Other"
             ],
             "title": "Type"
@@ -30961,6 +33319,7 @@
               "Salesforce",
               "FileManagerSettings",
               "Security",
+              "MLRunAlerts",
               "Other"
             ],
             "title": "Type"
@@ -31006,6 +33365,7 @@
                   "Salesforce",
                   "FileManagerSettings",
                   "Security",
+                  "MLRunAlerts",
                   "Other"
                 ]
               },
@@ -31053,6 +33413,27 @@
         "type": "object",
         "title": "AppSettingsUpdate"
       },
+      "ApplyRequest": {
+        "properties": {
+          "snapshot": {
+            "$ref": "#/components/schemas/CanvasSnapshot"
+          },
+          "operations": {
+            "items": {
+              "additionalProperties": true,
+              "type": "object"
+            },
+            "type": "array",
+            "title": "Operations"
+          }
+        },
+        "type": "object",
+        "required": [
+          "snapshot",
+          "operations"
+        ],
+        "title": "ApplyRequest"
+      },
       "ArtifactType": {
         "type": "string",
         "enum": [
@@ -31063,6 +33444,46 @@
           "other"
         ],
         "title": "ArtifactType"
+      },
+      "AssistRequest": {
+        "properties": {
+          "snapshot": {
+            "$ref": "#/components/schemas/CanvasSnapshot"
+          },
+          "action": {
+            "type": "string",
+            "title": "Action"
+          },
+          "node_ids": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Node Ids"
+          },
+          "instruction": {
+            "type": "string",
+            "title": "Instruction",
+            "default": ""
+          },
+          "source_handle": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Source Handle"
+          }
+        },
+        "type": "object",
+        "required": [
+          "snapshot",
+          "action"
+        ],
+        "title": "AssistRequest"
       },
       "AudioProviderBase": {
         "properties": {
@@ -32192,19 +34613,42 @@
             "title": "Workflow Name"
           },
           "workflow_json": {
-            "type": "string",
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
             "title": "Workflow Json"
           },
           "workflow_description": {
             "type": "string",
             "title": "Workflow Description",
             "default": ""
+          },
+          "conversation_id": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "uuid"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Conversation Id"
+          },
+          "dry_run": {
+            "type": "boolean",
+            "title": "Dry Run",
+            "default": false
           }
         },
         "type": "object",
         "required": [
-          "workflow_name",
-          "workflow_json"
+          "workflow_name"
         ],
         "title": "Body_create_workflow_from_builder_api_workflow_builder_config_from_builder_post"
       },
@@ -32664,6 +35108,20 @@
             ],
             "title": "Expected Output"
           },
+          "expected_articles": {
+            "anyOf": [
+              {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Expected Articles"
+          },
           "tags": {
             "anyOf": [
               {
@@ -32738,6 +35196,17 @@
             ],
             "title": "Description"
           },
+          "category": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Category"
+          },
           "default_input_metadata": {
             "anyOf": [
               {
@@ -32781,6 +35250,17 @@
               }
             ],
             "title": "Description"
+          },
+          "category": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Category"
           },
           "techniques": {
             "items": {
@@ -33134,6 +35614,17 @@
             ],
             "title": "Description"
           },
+          "category": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Category"
+          },
           "default_input_metadata": {
             "anyOf": [
               {
@@ -33295,6 +35786,56 @@
         "type": "object",
         "title": "BundleSource",
         "description": "Where the bundle came from \u2014 display-only, never used for linking."
+      },
+      "CanvasSnapshot": {
+        "properties": {
+          "nodes": {
+            "items": {
+              "additionalProperties": true,
+              "type": "object"
+            },
+            "type": "array",
+            "title": "Nodes"
+          },
+          "edges": {
+            "items": {
+              "additionalProperties": true,
+              "type": "object"
+            },
+            "type": "array",
+            "title": "Edges"
+          },
+          "selected_node_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Selected Node Id"
+          },
+          "simulate_actions": {
+            "type": "boolean",
+            "title": "Simulate Actions",
+            "default": true
+          },
+          "last_test_run": {
+            "anyOf": [
+              {
+                "additionalProperties": true,
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Last Test Run"
+          }
+        },
+        "type": "object",
+        "title": "CanvasSnapshot"
       },
       "CaseSplit": {
         "properties": {
@@ -33889,6 +36430,39 @@
                 "type": "null"
               }
             ]
+          },
+          "slowest_reply_ms": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Slowest Reply Ms"
+          },
+          "total_cost_usd": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Total Cost Usd"
+          },
+          "cost_incomplete": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Cost Incomplete"
           }
         },
         "type": "object",
@@ -35117,6 +37691,11 @@
             "title": "Duplicates",
             "default": 0
           },
+          "articles_updated": {
+            "type": "integer",
+            "title": "Articles Updated",
+            "default": 0
+          },
           "repeated": {
             "type": "integer",
             "title": "Repeated",
@@ -35193,6 +37772,38 @@
           "message"
         ],
         "title": "DeleteJobFilesResponse"
+      },
+      "DeniedTopic": {
+        "properties": {
+          "name": {
+            "type": "string",
+            "maxLength": 100,
+            "minLength": 1,
+            "title": "Name"
+          },
+          "definition": {
+            "type": "string",
+            "maxLength": 300,
+            "minLength": 1,
+            "title": "Definition"
+          },
+          "examples": {
+            "items": {
+              "type": "string",
+              "maxLength": 200,
+              "minLength": 1
+            },
+            "type": "array",
+            "maxItems": 3,
+            "title": "Examples"
+          }
+        },
+        "type": "object",
+        "required": [
+          "name",
+          "definition"
+        ],
+        "title": "DeniedTopic"
       },
       "DeploymentStopResponse": {
         "properties": {
@@ -37071,6 +39682,19 @@
               }
             ],
             "title": "Content Type"
+          },
+          "purpose": {
+            "anyOf": [
+              {
+                "type": "string",
+                "const": "training_data"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Purpose",
+            "description": "Set to 'training_data' for Train Data Source uploads: they may be up to ML_TRAINING_UPLOAD_MAX_BYTES and must be a supported training file type."
           }
         },
         "type": "object",
@@ -37569,6 +40193,429 @@
         ],
         "title": "GroupAgentItem"
       },
+      "GuardrailCheckRequest": {
+        "properties": {
+          "policy": {
+            "$ref": "#/components/schemas/GuardrailPolicy-Input"
+          },
+          "text": {
+            "type": "string",
+            "maxLength": 20000,
+            "minLength": 1,
+            "title": "Text"
+          },
+          "previous_reply": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 20000
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Previous Reply"
+          }
+        },
+        "type": "object",
+        "required": [
+          "policy",
+          "text"
+        ],
+        "title": "GuardrailCheckRequest"
+      },
+      "GuardrailCheckResponse": {
+        "properties": {
+          "blocked": {
+            "type": "boolean",
+            "title": "Blocked"
+          },
+          "verdicts": {
+            "items": {
+              "$ref": "#/components/schemas/GuardrailVerdict"
+            },
+            "type": "array",
+            "title": "Verdicts"
+          }
+        },
+        "type": "object",
+        "required": [
+          "blocked",
+          "verdicts"
+        ],
+        "title": "GuardrailCheckResponse"
+      },
+      "GuardrailEventRead": {
+        "properties": {
+          "stage": {
+            "type": "string",
+            "title": "Stage"
+          },
+          "check_type": {
+            "type": "string",
+            "title": "Check Type"
+          },
+          "category": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Category"
+          },
+          "detector": {
+            "type": "string",
+            "title": "Detector"
+          },
+          "score": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Score"
+          },
+          "mode": {
+            "type": "string",
+            "title": "Mode"
+          },
+          "action": {
+            "type": "string",
+            "title": "Action"
+          },
+          "source": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Source"
+          },
+          "id": {
+            "type": "string",
+            "format": "uuid",
+            "title": "Id"
+          },
+          "transcript_message_id": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "uuid"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Transcript Message Id"
+          },
+          "created_at": {
+            "type": "string",
+            "format": "date-time",
+            "title": "Created At"
+          }
+        },
+        "type": "object",
+        "required": [
+          "stage",
+          "check_type",
+          "detector",
+          "mode",
+          "action",
+          "id",
+          "created_at"
+        ],
+        "title": "GuardrailEventRead"
+      },
+      "GuardrailPolicy-Input": {
+        "properties": {
+          "judge_provider_id": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "uuid"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Judge Provider Id"
+          },
+          "prompt_attack": {
+            "type": "string",
+            "enum": [
+              "off",
+              "low",
+              "medium",
+              "high"
+            ],
+            "title": "Prompt Attack",
+            "default": "off"
+          },
+          "harmful_content": {
+            "$ref": "#/components/schemas/HarmfulContent"
+          },
+          "denied_topics": {
+            "items": {
+              "$ref": "#/components/schemas/DeniedTopic"
+            },
+            "type": "array",
+            "maxItems": 20,
+            "title": "Denied Topics"
+          },
+          "blocked_words": {
+            "items": {
+              "type": "string",
+              "maxLength": 100,
+              "minLength": 1
+            },
+            "type": "array",
+            "maxItems": 200,
+            "title": "Blocked Words"
+          },
+          "previous_reply_context": {
+            "type": "boolean",
+            "title": "Previous Reply Context",
+            "default": false
+          },
+          "blocked_message": {
+            "type": "string",
+            "maxLength": 500,
+            "title": "Blocked Message",
+            "default": "Sorry, I can't help with that."
+          },
+          "mode": {
+            "type": "string",
+            "enum": [
+              "off",
+              "detect",
+              "block"
+            ],
+            "title": "Mode",
+            "default": "off"
+          },
+          "check_replies": {
+            "type": "boolean",
+            "title": "Check Replies",
+            "default": false
+          },
+          "untrusted_content": {
+            "type": "string",
+            "enum": [
+              "off",
+              "flag",
+              "block"
+            ],
+            "title": "Untrusted Content",
+            "default": "off"
+          }
+        },
+        "type": "object",
+        "title": "GuardrailPolicy"
+      },
+      "GuardrailPolicy-Output": {
+        "properties": {
+          "judge_provider_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Judge Provider Id"
+          },
+          "prompt_attack": {
+            "type": "string",
+            "enum": [
+              "off",
+              "low",
+              "medium",
+              "high"
+            ],
+            "title": "Prompt Attack",
+            "default": "off"
+          },
+          "harmful_content": {
+            "$ref": "#/components/schemas/HarmfulContent"
+          },
+          "denied_topics": {
+            "items": {
+              "$ref": "#/components/schemas/DeniedTopic"
+            },
+            "type": "array",
+            "maxItems": 20,
+            "title": "Denied Topics"
+          },
+          "blocked_words": {
+            "items": {
+              "type": "string",
+              "maxLength": 100,
+              "minLength": 1
+            },
+            "type": "array",
+            "maxItems": 200,
+            "title": "Blocked Words"
+          },
+          "previous_reply_context": {
+            "type": "boolean",
+            "title": "Previous Reply Context",
+            "default": false
+          },
+          "blocked_message": {
+            "type": "string",
+            "maxLength": 500,
+            "title": "Blocked Message",
+            "default": "Sorry, I can't help with that."
+          },
+          "mode": {
+            "type": "string",
+            "enum": [
+              "off",
+              "detect",
+              "block"
+            ],
+            "title": "Mode",
+            "default": "off"
+          },
+          "check_replies": {
+            "type": "boolean",
+            "title": "Check Replies",
+            "default": false
+          },
+          "untrusted_content": {
+            "type": "string",
+            "enum": [
+              "off",
+              "flag",
+              "block"
+            ],
+            "title": "Untrusted Content",
+            "default": "off"
+          }
+        },
+        "type": "object",
+        "title": "GuardrailPolicy"
+      },
+      "GuardrailTotalsItem": {
+        "properties": {
+          "check_type": {
+            "type": "string",
+            "title": "Check Type"
+          },
+          "blocked": {
+            "type": "integer",
+            "title": "Blocked"
+          },
+          "flagged": {
+            "type": "integer",
+            "title": "Flagged"
+          },
+          "errors": {
+            "type": "integer",
+            "title": "Errors"
+          }
+        },
+        "type": "object",
+        "required": [
+          "check_type",
+          "blocked",
+          "flagged",
+          "errors"
+        ],
+        "title": "GuardrailTotalsItem"
+      },
+      "GuardrailTotalsResponse": {
+        "properties": {
+          "items": {
+            "items": {
+              "$ref": "#/components/schemas/GuardrailTotalsItem"
+            },
+            "type": "array",
+            "title": "Items"
+          }
+        },
+        "type": "object",
+        "required": [
+          "items"
+        ],
+        "title": "GuardrailTotalsResponse"
+      },
+      "GuardrailVerdict": {
+        "properties": {
+          "stage": {
+            "type": "string",
+            "title": "Stage"
+          },
+          "check_type": {
+            "type": "string",
+            "title": "Check Type"
+          },
+          "category": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Category"
+          },
+          "detector": {
+            "type": "string",
+            "title": "Detector"
+          },
+          "score": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Score"
+          },
+          "mode": {
+            "type": "string",
+            "title": "Mode"
+          },
+          "action": {
+            "type": "string",
+            "title": "Action"
+          },
+          "source": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Source"
+          }
+        },
+        "type": "object",
+        "required": [
+          "stage",
+          "check_type",
+          "detector",
+          "mode",
+          "action"
+        ],
+        "title": "GuardrailVerdict"
+      },
       "HTTPValidationError": {
         "properties": {
           "detail": {
@@ -37581,6 +40628,78 @@
         },
         "type": "object",
         "title": "HTTPValidationError"
+      },
+      "HarmfulContent": {
+        "properties": {
+          "hate": {
+            "type": "string",
+            "enum": [
+              "off",
+              "low",
+              "medium",
+              "high"
+            ],
+            "title": "Hate",
+            "default": "off"
+          },
+          "insults": {
+            "type": "string",
+            "enum": [
+              "off",
+              "low",
+              "medium",
+              "high"
+            ],
+            "title": "Insults",
+            "default": "off"
+          },
+          "sexual": {
+            "type": "string",
+            "enum": [
+              "off",
+              "low",
+              "medium",
+              "high"
+            ],
+            "title": "Sexual",
+            "default": "off"
+          },
+          "violence": {
+            "type": "string",
+            "enum": [
+              "off",
+              "low",
+              "medium",
+              "high"
+            ],
+            "title": "Violence",
+            "default": "off"
+          },
+          "self_harm": {
+            "type": "string",
+            "enum": [
+              "off",
+              "low",
+              "medium",
+              "high"
+            ],
+            "title": "Self Harm",
+            "default": "off"
+          },
+          "misconduct": {
+            "type": "string",
+            "enum": [
+              "off",
+              "low",
+              "medium",
+              "high"
+            ],
+            "title": "Misconduct",
+            "default": "off"
+          }
+        },
+        "type": "object",
+        "title": "HarmfulContent"
       },
       "ImportCasesFromConversationRequest": {
         "properties": {
@@ -37683,6 +40802,11 @@
           "duplicates": {
             "type": "integer",
             "title": "Duplicates",
+            "default": 0
+          },
+          "articles_updated": {
+            "type": "integer",
+            "title": "Articles Updated",
             "default": 0
           },
           "repeated": {
@@ -38576,6 +41700,18 @@
             ],
             "title": "Last Sync Error"
           },
+          "last_successful_sync": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "date-time"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Last Successful Sync"
+          },
           "last_file_date": {
             "anyOf": [
               {
@@ -38843,6 +41979,18 @@
             ],
             "title": "Last Sync Error"
           },
+          "last_successful_sync": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "date-time"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Last Successful Sync"
+          },
           "last_file_date": {
             "anyOf": [
               {
@@ -39040,6 +42188,25 @@
         "title": "KBListItem",
         "description": "Minimal KB data for list view \u2014 optimized for performance."
       },
+      "KBMinimal": {
+        "properties": {
+          "id": {
+            "type": "string",
+            "format": "uuid",
+            "title": "Id"
+          },
+          "name": {
+            "type": "string",
+            "title": "Name"
+          }
+        },
+        "type": "object",
+        "required": [
+          "id",
+          "name"
+        ],
+        "title": "KBMinimal"
+      },
       "KBRead": {
         "properties": {
           "name": {
@@ -39226,6 +42393,18 @@
               }
             ],
             "title": "Last Sync Error"
+          },
+          "last_successful_sync": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "date-time"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Last Successful Sync"
           },
           "last_file_date": {
             "anyOf": [
@@ -42178,7 +45357,7 @@
               }
             ],
             "title": "Inference Params",
-            "description": "Per-model inference configuration. `ratioBaselineColumn` identifies an extra caller input needed to reconstruct ratio-target predictions. `featureDefaults` maps model feature names to deliberate fallback values for omitted or null inputs."
+            "description": "Per-model inference configuration. `ratioBaselineColumn` identifies an extra caller input needed to reconstruct ratio-target predictions. `featureDefaults` maps model feature names to deliberate fallback values for omitted or null inputs. `useTrainingFills` (default false) lets the values saved at training time (e.g. the median) fill the remaining missing inputs."
           }
         },
         "type": "object",
@@ -42435,14 +45614,14 @@
           "update_model_file": {
             "type": "boolean",
             "title": "Update Model File",
-            "description": "Whether to update model.pkl_file",
+            "description": "Whether to update the model file path and uploaded file ID",
             "default": true
           },
-          "update_metrics": {
+          "confirm": {
             "type": "boolean",
-            "title": "Update Metrics",
-            "description": "Whether to update model metadata with metrics",
-            "default": true
+            "title": "Confirm",
+            "description": "Make the run's version Active even though its inputs, target or model type differ from the Active version's. Without it, such a run answers 409 with the differences.",
+            "default": false
           }
         },
         "type": "object",
@@ -42568,6 +45747,116 @@
         ],
         "title": "MLModelPipelineRunRead"
       },
+      "MLModelPromotionRead": {
+        "properties": {
+          "id": {
+            "type": "string",
+            "format": "uuid",
+            "title": "Id"
+          },
+          "model_id": {
+            "type": "string",
+            "format": "uuid",
+            "title": "Model Id"
+          },
+          "action": {
+            "type": "string",
+            "enum": [
+              "promote",
+              "roll_back",
+              "automatic",
+              "training",
+              "upload",
+              "edit"
+            ],
+            "title": "Action"
+          },
+          "from_version_id": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "uuid"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "From Version Id"
+          },
+          "from_version_number": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "From Version Number"
+          },
+          "to_version_id": {
+            "type": "string",
+            "format": "uuid",
+            "title": "To Version Id"
+          },
+          "to_version_number": {
+            "type": "integer",
+            "title": "To Version Number"
+          },
+          "reason": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Reason"
+          },
+          "pipeline_run_id": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "uuid"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Pipeline Run Id"
+          },
+          "created_by": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "uuid"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Created By",
+            "description": "Who. For an automatic promotion (action automatic), the user the scheduled run runs as, empty when it has none."
+          },
+          "created_at": {
+            "type": "string",
+            "format": "date-time",
+            "title": "Created At"
+          }
+        },
+        "type": "object",
+        "required": [
+          "id",
+          "model_id",
+          "action",
+          "to_version_id",
+          "to_version_number",
+          "created_at"
+        ],
+        "title": "MLModelPromotionRead",
+        "description": "One change of a model's Active version. Entries are never changed or deleted.\n\naction: promote, roll_back or automatic (the quality gate); training, upload\nor edit when a save made its new version Active at once."
+      },
       "MLModelRead": {
         "properties": {
           "name": {
@@ -42671,12 +45960,38 @@
               }
             ],
             "title": "Inference Params",
-            "description": "Per-model inference configuration. `ratioBaselineColumn` identifies an extra caller input needed to reconstruct ratio-target predictions. `featureDefaults` maps model feature names to deliberate fallback values for omitted or null inputs."
+            "description": "Per-model inference configuration. `ratioBaselineColumn` identifies an extra caller input needed to reconstruct ratio-target predictions. `featureDefaults` maps model feature names to deliberate fallback values for omitted or null inputs. `useTrainingFills` (default false) lets the values saved at training time (e.g. the median) fill the remaining missing inputs."
           },
           "id": {
             "type": "string",
             "format": "uuid",
             "title": "Id"
+          },
+          "training_metrics": {
+            "anyOf": [
+              {
+                "additionalProperties": true,
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Training Metrics",
+            "description": "Validation metrics of the model's current file. Set only by Train Model registration and pipeline-run promotion, never by clients. An empty object means the current file has no recorded metrics; null means none were stored."
+          },
+          "active_version_id": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "uuid"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Active Version Id",
+            "description": "The model's Active version, whose file and inputs this row shows. Null only for a model with no usable file."
           },
           "created_at": {
             "type": "string",
@@ -42687,6 +46002,14 @@
             "type": "string",
             "format": "date-time",
             "title": "Updated At"
+          },
+          "registration_notices": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Registration Notices",
+            "description": "Notes from checking the model file on this create or update, such as features saved in the file's order or a target the file does not record. Not stored: always empty when reading a model."
           }
         },
         "type": "object",
@@ -42800,12 +46123,283 @@
               }
             ],
             "title": "Inference Params",
-            "description": "Per-model inference configuration. `ratioBaselineColumn` identifies an extra caller input needed to reconstruct ratio-target predictions. `featureDefaults` maps model feature names to deliberate fallback values for omitted or null inputs."
+            "description": "Per-model inference configuration. `ratioBaselineColumn` identifies an extra caller input needed to reconstruct ratio-target predictions. `featureDefaults` maps model feature names to deliberate fallback values for omitted or null inputs. `useTrainingFills` (default false) lets the values saved at training time (e.g. the median) fill the remaining missing inputs."
           }
         },
         "type": "object",
         "title": "MLModelUpdate",
         "description": "Update schema - all fields are optional"
+      },
+      "MLModelVersionPromote": {
+        "properties": {
+          "reason": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 1000
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Reason",
+            "description": "Why, shown in the history."
+          },
+          "confirm": {
+            "type": "boolean",
+            "title": "Confirm",
+            "description": "Make the version Active even though its inputs or target differ from the Active version's. Without it, such a version answers 409 with the differences.",
+            "default": false
+          }
+        },
+        "type": "object",
+        "title": "MLModelVersionPromote",
+        "description": "Promote or Roll back a version."
+      },
+      "MLModelVersionRead": {
+        "properties": {
+          "id": {
+            "type": "string",
+            "format": "uuid",
+            "title": "Id"
+          },
+          "model_id": {
+            "type": "string",
+            "format": "uuid",
+            "title": "Model Id"
+          },
+          "version_number": {
+            "type": "integer",
+            "title": "Version Number"
+          },
+          "stage": {
+            "type": "string",
+            "enum": [
+              "active",
+              "candidate",
+              "retired"
+            ],
+            "title": "Stage",
+            "description": "active when the model's pointer names this version; otherwise candidate or retired."
+          },
+          "pkl_file_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Pkl File Id"
+          },
+          "pkl_file": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Pkl File"
+          },
+          "file_sha256": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "File Sha256"
+          },
+          "model_type": {
+            "$ref": "#/components/schemas/ModelType"
+          },
+          "features": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Features"
+          },
+          "target_variable": {
+            "type": "string",
+            "title": "Target Variable"
+          },
+          "inference_params": {
+            "anyOf": [
+              {
+                "additionalProperties": true,
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Inference Params"
+          },
+          "training_metrics": {
+            "anyOf": [
+              {
+                "additionalProperties": true,
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Training Metrics"
+          },
+          "score_status": {
+            "type": "string",
+            "enum": [
+              "scored",
+              "not_scored",
+              "migrated"
+            ],
+            "title": "Score Status"
+          },
+          "score_note": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Score Note"
+          },
+          "source": {
+            "type": "string",
+            "enum": [
+              "migration",
+              "training",
+              "upload",
+              "edit"
+            ],
+            "title": "Source"
+          },
+          "trained_by_workflow_id": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "uuid"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Trained By Workflow Id"
+          },
+          "trained_by_workflow_version": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Trained By Workflow Version"
+          },
+          "trained_by_node_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Trained By Node Id"
+          },
+          "pipeline_run_id": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "uuid"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Pipeline Run Id"
+          },
+          "created_at": {
+            "type": "string",
+            "format": "date-time",
+            "title": "Created At"
+          },
+          "created_by": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "uuid"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Created By"
+          },
+          "promoted_by": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "uuid"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Promoted By",
+            "description": "Who last made this version Active (Promote, Roll back, or a save that made it Active)."
+          },
+          "promoted_at": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "date-time"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Promoted At",
+            "description": "When that was."
+          },
+          "based_on_version_number": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Based On Version Number",
+            "description": "For an edit: the version whose file and scores it keeps, with new settings. Promoting a version whose settings were edited since it trained makes such an edit on top of it, and the edit is what goes Active."
+          }
+        },
+        "type": "object",
+        "required": [
+          "id",
+          "model_id",
+          "version_number",
+          "stage",
+          "model_type",
+          "features",
+          "target_variable",
+          "score_status",
+          "source",
+          "created_at"
+        ],
+        "title": "MLModelVersionRead",
+        "description": "One version of a model. Versions never change once made, except their stage."
       },
       "MessageFeedbackRead": {
         "properties": {
@@ -44546,7 +48140,7 @@
               }
             ],
             "title": "Path",
-            "description": "Optional logical folder. When provided, the server uses it as the S3 key prefix (after sanitization). If omitted, defaults to the route's sub_folder."
+            "description": "Optional logical folder. When provided, the server uses it as the S3 key prefix inside the active tenant namespace (after sanitization). If omitted, defaults to the route's sub_folder."
           },
           "name": {
             "anyOf": [
@@ -44626,6 +48220,19 @@
               }
             ],
             "title": "Content Type"
+          },
+          "purpose": {
+            "anyOf": [
+              {
+                "type": "string",
+                "const": "training_data"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Purpose",
+            "description": "Set to 'training_data' for Train Data Source uploads: they may be up to ML_TRAINING_UPLOAD_MAX_BYTES and must be a supported training file type."
           }
         },
         "type": "object",
@@ -44803,6 +48410,17 @@
               }
             ],
             "title": "Query"
+          },
+          "sheet_name": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Sheet Name"
           }
         },
         "type": "object",
@@ -45720,6 +49338,49 @@
         ],
         "title": "PromptVersionRead"
       },
+      "QueryFailedNode": {
+        "properties": {
+          "node_id": {
+            "type": "string",
+            "title": "Node Id"
+          },
+          "name": {
+            "type": "string",
+            "title": "Name",
+            "default": ""
+          },
+          "type": {
+            "type": "string",
+            "title": "Type",
+            "default": ""
+          }
+        },
+        "type": "object",
+        "required": [
+          "node_id"
+        ],
+        "title": "QueryFailedNode"
+      },
+      "QueryPreviewRequest": {
+        "properties": {
+          "data_source_id": {
+            "type": "string",
+            "format": "uuid",
+            "title": "Data Source Id"
+          },
+          "query": {
+            "type": "string",
+            "title": "Query"
+          }
+        },
+        "type": "object",
+        "required": [
+          "data_source_id",
+          "query"
+        ],
+        "title": "QueryPreviewRequest",
+        "description": "Input for previewing a database query result."
+      },
       "QueryRequest": {
         "properties": {
           "query": {
@@ -45744,6 +49405,87 @@
           "query"
         ],
         "title": "QueryRequest"
+      },
+      "QueryResponse": {
+        "properties": {
+          "status": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Status"
+          },
+          "response": {
+            "title": "Response"
+          },
+          "agent_id": {
+            "type": "string",
+            "title": "Agent Id"
+          },
+          "thread_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Thread Id"
+          },
+          "rag_used": {
+            "type": "boolean",
+            "title": "Rag Used",
+            "default": false
+          },
+          "token_usage": {
+            "anyOf": [
+              {
+                "additionalProperties": true,
+                "type": "object"
+              },
+              {
+                "type": "string"
+              }
+            ],
+            "title": "Token Usage"
+          },
+          "cost_usd": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Cost Usd"
+          },
+          "has_failures": {
+            "type": "boolean",
+            "title": "Has Failures",
+            "default": false
+          },
+          "failed_nodes": {
+            "items": {
+              "$ref": "#/components/schemas/QueryFailedNode"
+            },
+            "type": "array",
+            "title": "Failed Nodes"
+          }
+        },
+        "type": "object",
+        "required": [
+          "agent_id"
+        ],
+        "title": "QueryResponse"
       },
       "QuestionCreate": {
         "properties": {
@@ -45904,6 +49646,48 @@
           "case_id"
         ],
         "title": "RegressionRef"
+      },
+      "ReplySlowestStep": {
+        "properties": {
+          "name": {
+            "type": "string",
+            "title": "Name"
+          },
+          "ms": {
+            "type": "integer",
+            "title": "Ms"
+          }
+        },
+        "type": "object",
+        "required": [
+          "name",
+          "ms"
+        ],
+        "title": "ReplySlowestStep"
+      },
+      "ReplyToolCall": {
+        "properties": {
+          "name": {
+            "type": "string",
+            "title": "Name"
+          },
+          "status": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Status"
+          }
+        },
+        "type": "object",
+        "required": [
+          "name"
+        ],
+        "title": "ReplyToolCall"
       },
       "ReportedIssueRead": {
         "properties": {
@@ -46629,11 +50413,59 @@
             ],
             "title": "Target Workflow Id",
             "description": "Run every evaluation against this workflow version instead of its own. Must be a version of the same workflow (same agent)."
+          },
+          "category": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Category",
+            "description": "Only the evaluations in this category, whatever its case."
+          },
+          "uncategorized": {
+            "type": "boolean",
+            "title": "Uncategorized",
+            "description": "Only the evaluations without a category.",
+            "default": false
           }
         },
         "type": "object",
         "title": "RunWorkflowEvaluationsRequest",
         "description": "Options for the workflow-wide Run all."
+      },
+      "SearchPlanRequest": {
+        "properties": {
+          "modelType": {
+            "type": "string",
+            "title": "Modeltype"
+          },
+          "modelParameters": {
+            "additionalProperties": true,
+            "type": "object",
+            "title": "Modelparameters",
+            "default": {}
+          },
+          "hyperparameterOptimization": {
+            "type": "string",
+            "title": "Hyperparameteroptimization",
+            "default": "none"
+          },
+          "optimizationConfig": {
+            "additionalProperties": true,
+            "type": "object",
+            "title": "Optimizationconfig",
+            "default": {}
+          }
+        },
+        "type": "object",
+        "required": [
+          "modelType"
+        ],
+        "title": "SearchPlanRequest"
       },
       "Sentiment": {
         "type": "string",
@@ -46663,7 +50495,9 @@
           "customer_satisfaction",
           "quality_of_service",
           "resolution_rate",
-          "efficiency"
+          "efficiency",
+          "slowest_reply",
+          "total_cost"
         ],
         "title": "SortField"
       },
@@ -47422,6 +51256,17 @@
             ],
             "title": "Publish Status"
           },
+          "rejection_reason": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Rejection Reason"
+          },
           "source_tenant": {
             "anyOf": [
               {
@@ -47799,6 +51644,21 @@
             "title": "Expected Output",
             "description": "Expected output (string/JSON) for evaluators."
           },
+          "expected_articles": {
+            "anyOf": [
+              {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Expected Articles",
+            "description": "Articles the knowledge search should find on this turn, each by title or id; finding any of them counts."
+          },
           "tags": {
             "anyOf": [
               {
@@ -47903,6 +51763,21 @@
             "title": "Expected Output",
             "description": "Expected output (string/JSON) for evaluators."
           },
+          "expected_articles": {
+            "anyOf": [
+              {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Expected Articles",
+            "description": "Articles the knowledge search should find on this turn, each by title or id; finding any of them counts."
+          },
           "tags": {
             "anyOf": [
               {
@@ -48000,6 +51875,20 @@
             ],
             "title": "Expected Output"
           },
+          "expected_articles": {
+            "anyOf": [
+              {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Expected Articles"
+          },
           "tags": {
             "anyOf": [
               {
@@ -48045,6 +51934,18 @@
               }
             ],
             "title": "Description"
+          },
+          "category": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Category",
+            "description": "Its category, shared with datasets."
           },
           "suite_id": {
             "type": "string",
@@ -48144,6 +52045,18 @@
             ],
             "title": "Description"
           },
+          "category": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Category",
+            "description": "Its category, shared with datasets."
+          },
           "suite_id": {
             "type": "string",
             "format": "uuid",
@@ -48216,6 +52129,18 @@
               }
             ],
             "title": "Description"
+          },
+          "category": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Category",
+            "description": "Its category, shared with datasets."
           },
           "suite_id": {
             "type": "string",
@@ -48321,6 +52246,18 @@
               }
             ],
             "title": "Description"
+          },
+          "category": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Category",
+            "description": "\"\" clears it."
           },
           "suite_id": {
             "anyOf": [
@@ -48784,6 +52721,18 @@
             ],
             "title": "Description"
           },
+          "category": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Category",
+            "description": "Its category, shared with evaluations."
+          },
           "workflow_id": {
             "anyOf": [
               {
@@ -48852,6 +52801,18 @@
             ],
             "title": "Description"
           },
+          "category": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Category",
+            "description": "Its category, shared with evaluations."
+          },
           "workflow_id": {
             "anyOf": [
               {
@@ -48908,6 +52869,18 @@
               }
             ],
             "title": "Description"
+          },
+          "category": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Category",
+            "description": "\"\" clears it."
           },
           "workflow_id": {
             "anyOf": [
@@ -49041,6 +53014,22 @@
         ],
         "title": "ThreadIdMode"
       },
+      "ToolOptionsRead": {
+        "properties": {
+          "tools": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Tools"
+          }
+        },
+        "type": "object",
+        "required": [
+          "tools"
+        ],
+        "title": "ToolOptionsRead"
+      },
       "TopicOption": {
         "properties": {
           "name": {
@@ -49098,6 +53087,43 @@
           "details"
         ],
         "title": "TopicsReport"
+      },
+      "TrainingDataLimits": {
+        "properties": {
+          "max_upload_bytes": {
+            "type": "integer",
+            "title": "Max Upload Bytes"
+          },
+          "max_upload_label": {
+            "type": "string",
+            "title": "Max Upload Label"
+          },
+          "json_max_bytes": {
+            "type": "integer",
+            "title": "Json Max Bytes"
+          },
+          "max_rows": {
+            "type": "integer",
+            "title": "Max Rows"
+          },
+          "supported_extensions": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Supported Extensions"
+          }
+        },
+        "type": "object",
+        "required": [
+          "max_upload_bytes",
+          "max_upload_label",
+          "json_max_bytes",
+          "max_rows",
+          "supported_extensions"
+        ],
+        "title": "TrainingDataLimits",
+        "description": "Effective Train Data Source limits, shown in the upload UI."
       },
       "TranscriptMessageRead": {
         "properties": {
@@ -52114,6 +56140,170 @@
         },
         "type": "object",
         "title": "WorkflowUpdate"
+      },
+      "WriteQuestionsEstimate": {
+        "properties": {
+          "articles": {
+            "type": "integer",
+            "title": "Articles"
+          },
+          "writing_calls": {
+            "type": "integer",
+            "title": "Writing Calls"
+          },
+          "judging_calls_at_most": {
+            "type": "integer",
+            "title": "Judging Calls At Most"
+          }
+        },
+        "type": "object",
+        "required": [
+          "articles",
+          "writing_calls",
+          "judging_calls_at_most"
+        ],
+        "title": "WriteQuestionsEstimate",
+        "description": "What a run would ask of the model"
+      },
+      "WriteQuestionsRequest": {
+        "properties": {
+          "knowledge_base_id": {
+            "type": "string",
+            "format": "uuid",
+            "title": "Knowledge Base Id"
+          },
+          "llm_provider_id": {
+            "type": "string",
+            "format": "uuid",
+            "title": "Llm Provider Id"
+          },
+          "sample_size": {
+            "anyOf": [
+              {
+                "type": "integer",
+                "minimum": 1.0
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Sample Size",
+            "description": "Use this many articles, picked at random; all of them when not set."
+          }
+        },
+        "type": "object",
+        "required": [
+          "knowledge_base_id",
+          "llm_provider_id"
+        ],
+        "title": "WriteQuestionsRequest",
+        "description": "Which knowledge base to write test questions from, and the model that writes them"
+      },
+      "WriteQuestionsStatus": {
+        "properties": {
+          "status": {
+            "type": "string",
+            "title": "Status"
+          },
+          "run_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Run Id"
+          },
+          "knowledge_base_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Knowledge Base Id"
+          },
+          "articles_total": {
+            "type": "integer",
+            "title": "Articles Total",
+            "default": 0
+          },
+          "articles_done": {
+            "type": "integer",
+            "title": "Articles Done",
+            "default": 0
+          },
+          "articles_failed": {
+            "type": "integer",
+            "title": "Articles Failed",
+            "default": 0
+          },
+          "messages_added": {
+            "type": "integer",
+            "title": "Messages Added",
+            "default": 0
+          },
+          "messages_dropped": {
+            "type": "integer",
+            "title": "Messages Dropped",
+            "default": 0
+          },
+          "started_at": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Started At"
+          },
+          "finished_at": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Finished At"
+          },
+          "error": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Error"
+          },
+          "started": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Started",
+            "description": "On a start only: whether this request started the run; false when another run held the dataset."
+          }
+        },
+        "type": "object",
+        "required": [
+          "status"
+        ],
+        "title": "WriteQuestionsStatus",
+        "description": "The run in progress on a dataset, else its last run's outcome"
       },
       "ZendeskClosedPayload": {
         "properties": {

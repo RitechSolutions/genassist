@@ -1,14 +1,33 @@
 import React, { useEffect, useRef, useState } from "react";
 import { useQuery } from "@tanstack/react-query";
+import { toast } from "react-hot-toast";
 import { Badge } from "@/components/badge";
 import { Button } from "@/components/button";
 import { Checkbox } from "@/components/checkbox";
-import { Dialog, DialogContent, DialogHeader, DialogTitle } from "@/components/dialog";
+import {
+  Dialog,
+  DialogContent,
+  DialogDescription,
+  DialogFooter,
+  DialogHeader,
+  DialogTitle,
+} from "@/components/dialog";
+import { Label } from "@/components/label";
 import { Skeleton } from "@/components/skeleton";
+import { Textarea } from "@/components/ui/textarea";
 import { cn } from "@/lib/utils";
+import { extractErrorMessage } from "@/helpers/apiError";
 import { formatDateTime } from "@/helpers/utils";
-import { getMLModelVersions, MLModelVersion } from "@/services/mlModels";
+import { changeActiveMLModelVersion, getMLModelVersions, MLModelVersion } from "@/services/mlModels";
 import { compareVersions, mainScore, versionSections } from "../helpers/recipe";
+import { isForbidden, PROMOTE_REFUSED_MESSAGE, PromoteAccess } from "../helpers/pipelineRuns";
+import {
+  isInputsDiffer,
+  VersionAction,
+  versionAction,
+  versionActionDone,
+  versionActionLabel,
+} from "../helpers/versionActions";
 
 const SOURCE_LABEL: Record<MLModelVersion["source"], string> = {
   training: "Trained",
@@ -17,16 +36,31 @@ const SOURCE_LABEL: Record<MLModelVersion["source"], string> = {
   migration: "Existing model",
 };
 
+/** A Promote or Roll back waiting in its dialog; ``differences`` once the server asked to confirm. */
+interface PendingChange {
+  version: MLModelVersion;
+  action: VersionAction;
+  differences?: string;
+}
+
 /**
  * A model's versions, each with its scores and the recipe it was trained with
- * (GEN-87); any two can be compared side by side. Shown on the model page
- * behind workflow.mlRedesign.
+ * (GEN-87); any two can be compared side by side. A candidate can be promoted
+ * and a retired version rolled back to, with an optional reason (GEN-85).
+ * Shown on the model page behind workflow.mlRedesign.
  */
-export const ModelVersions: React.FC<{ modelId: string; refreshKey?: string }> = ({
-  modelId,
-  refreshKey,
-}) => {
+export const ModelVersions: React.FC<{
+  modelId: string;
+  refreshKey?: string;
+  // Whether this user may change the Active version (GEN-91); the server checks too.
+  promoteAccess?: PromoteAccess;
+  // After the Active version changed, so the page can reload the model.
+  onActiveChanged?: () => void | Promise<unknown>;
+}> = ({ modelId, refreshKey, promoteAccess, onActiveChanged }) => {
   const [open, setOpen] = useState<MLModelVersion | null>(null);
+  const [pending, setPending] = useState<PendingChange | null>(null);
+  const [reason, setReason] = useState("");
+  const [changing, setChanging] = useState(false);
   const [picked, setPicked] = useState<string[]>([]);
   const [comparing, setComparing] = useState(false);
   const versionsQuery = useQuery({
@@ -49,6 +83,41 @@ export const ModelVersions: React.FC<{ modelId: string; refreshKey?: string }> =
   if (versions.length === 0) {
     return <p className="text-sm text-muted-foreground">This model has no versions yet.</p>;
   }
+
+  const startChange = (version: MLModelVersion, action: VersionAction) => {
+    setReason("");
+    setPending({ version, action });
+  };
+
+  const submitChange = async () => {
+    if (!pending) return;
+    const { version, action } = pending;
+    // A second press after the server listed the differences confirms them.
+    const confirm = pending.differences !== undefined;
+    setChanging(true);
+    try {
+      await changeActiveMLModelVersion(modelId, version.id, action, { reason, confirm });
+      toast.success(versionActionDone(action, version.version_number));
+      setPending(null);
+      await Promise.all([refetch(), onActiveChanged?.()]);
+    } catch (error) {
+      if (!confirm && isInputsDiffer(error)) {
+        setPending({
+          version,
+          action,
+          differences: extractErrorMessage(error, "This version's inputs differ from the Active version's."),
+        });
+        return;
+      }
+      toast.error(
+        isForbidden(error)
+          ? PROMOTE_REFUSED_MESSAGE
+          : extractErrorMessage(error, `Couldn't make v${version.version_number} Active.`)
+      );
+    } finally {
+      setChanging(false);
+    }
+  };
 
   const togglePicked = (id: string) =>
     setPicked((prev) =>
@@ -78,6 +147,7 @@ export const ModelVersions: React.FC<{ modelId: string; refreshKey?: string }> =
           const recipe = version.recipe ?? null;
           const rows = (recipe?.data as { rows?: { training?: number } } | undefined)?.rows;
           const score = mainScore(version.training_metrics);
+          const action = versionAction(version);
           return (
             <div key={version.id} className="flex flex-wrap items-center justify-between gap-3 px-4 py-3">
               <div className="flex min-w-0 flex-wrap items-center gap-2 text-sm">
@@ -93,20 +163,40 @@ export const ModelVersions: React.FC<{ modelId: string; refreshKey?: string }> =
                 <span className="text-muted-foreground">
                   {SOURCE_LABEL[version.source] ?? version.source} · {formatDateTime(version.created_at)}
                   {typeof rows?.training === "number" ? ` · ${rows.training} training rows` : ""}
+                  {version.based_on_version_number
+                    ? ` · settings edited on v${version.based_on_version_number}`
+                    : ""}
+                  {version.stage === "active" && version.promoted_at
+                    ? ` · Active since ${formatDateTime(version.promoted_at)}`
+                    : ""}
                 </span>
               </div>
-              {recipe || score ? (
-                <Button type="button" variant="outline" size="sm" onClick={() => setOpen(version)}>
-                  {recipe ? "Recipe" : "Scores"}
-                </Button>
-              ) : (
-                <span
-                  className="text-xs text-muted-foreground"
-                  title="Only versions made by Train Model since recipes were recorded have one."
-                >
-                  No recipe
-                </span>
-              )}
+              <div className="flex items-center gap-2">
+                {action && (
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant={action === "promote" ? "default" : "outline"}
+                    disabled={promoteAccess?.allowed === false}
+                    title={promoteAccess?.allowed === false ? promoteAccess.reason : undefined}
+                    onClick={() => startChange(version, action)}
+                  >
+                    {versionActionLabel(action)}
+                  </Button>
+                )}
+                {recipe || score ? (
+                  <Button type="button" variant="outline" size="sm" onClick={() => setOpen(version)}>
+                    {recipe ? "Recipe" : "Scores"}
+                  </Button>
+                ) : (
+                  <span
+                    className="text-xs text-muted-foreground"
+                    title="Only versions made by Train Model since recipes were recorded have one."
+                  >
+                    No recipe
+                  </span>
+                )}
+              </div>
             </div>
           );
         })}
@@ -134,6 +224,53 @@ export const ModelVersions: React.FC<{ modelId: string; refreshKey?: string }> =
               </div>
             ))}
           </div>
+        </DialogContent>
+      </Dialog>
+
+      <Dialog
+        open={pending !== null}
+        onOpenChange={(isOpen) => {
+          if (!isOpen && !changing) setPending(null);
+        }}
+      >
+        <DialogContent className="max-w-lg">
+          <DialogHeader>
+            <DialogTitle>
+              {pending?.action === "roll_back" ? "Roll back to" : "Promote"} v{pending?.version.version_number}
+            </DialogTitle>
+            <DialogDescription>
+              {pending?.action === "roll_back"
+                ? "This version becomes Active again exactly as it was. The current Active version is retired."
+                : "This version becomes Active and workflows that call the model use it. The current Active version is retired."}
+            </DialogDescription>
+          </DialogHeader>
+          {pending?.differences && (
+            <p
+              className="rounded-md border border-amber-300 bg-amber-50 p-3 text-sm dark:bg-amber-500/10"
+              data-testid="model-version-inputs-differ"
+            >
+              {pending.differences} Workflows that call this model will need to send the new inputs.
+            </p>
+          )}
+          <div className="space-y-1">
+            <Label htmlFor="model-version-reason">Reason (optional)</Label>
+            <Textarea
+              id="model-version-reason"
+              value={reason}
+              maxLength={1000}
+              onChange={(e) => setReason(e.target.value)}
+              placeholder="Shown in the version history"
+            />
+          </div>
+          <DialogFooter>
+            <Button type="button" variant="outline" disabled={changing} onClick={() => setPending(null)}>
+              Cancel
+            </Button>
+            <Button type="button" disabled={changing} onClick={() => void submitChange()}>
+              {pending ? versionActionLabel(pending.action) : ""}
+              {pending?.differences ? " anyway" : ""}
+            </Button>
+          </DialogFooter>
         </DialogContent>
       </Dialog>
 

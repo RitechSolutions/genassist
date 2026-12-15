@@ -21,7 +21,12 @@ from pydantic import BaseModel
 from sqlglot import exp
 
 from app.auth.dependencies import auth, permissions
-from app.auth.ml_promote import may_promote, promote_permission, replaces_model_file
+from app.auth.ml_promote import (
+    may_promote,
+    promote_permission,
+    replaces_model_file,
+    require_promote_permission,
+)
 from app.core.config.settings import settings
 from app.core.exceptions.error_messages import ErrorKey
 from app.core.exceptions.exception_classes import AppException
@@ -54,6 +59,8 @@ from app.schemas.ml_model import (
     MLModelCreate,
     MLModelRead,
     MLModelUpdate,
+    MLModelPromotionRead,
+    MLModelVersionPromote,
     MLModelVersionRead,
     is_in_ml_models_dir,
 )
@@ -166,7 +173,31 @@ async def list_ml_model_versions(
 ):
     """A model's versions, newest first. The Active one has stage "active"."""
     model = await _model_for_versions(service, ml_model_id)
-    return [MLModelVersionRead.of(v, model.active_version_id) for v in await versions.list_versions(model.id)]
+    entries = await versions.list_promotions(model.id)
+    history, were_active = _history_by_version(entries), _versions_seen_active(entries)
+    return [
+        MLModelVersionRead.of(
+            v, model.active_version_id, *history.get(v.id, (None, None)), has_been_active=v.id in were_active
+        )
+        for v in await versions.list_versions(model.id)
+    ]
+
+
+def _history_by_version(entries) -> dict:
+    """Version id to (the newest entry that made it Active, the first one).
+    Entries come newest first."""
+    history = {}
+    for entry in entries:
+        latest, _ = history.get(entry.to_version_id, (entry, None))
+        history[entry.to_version_id] = (latest, entry)
+    return history
+
+
+def _versions_seen_active(entries) -> set:
+    """Ids of the versions the history shows Active: made Active, or replaced."""
+    return {entry.to_version_id for entry in entries} | {
+        entry.from_version_id for entry in entries if entry.from_version_id is not None
+    }
 
 
 @router.get("/{ml_model_id}/versions/{version_id}", response_model=MLModelVersionRead, dependencies=[
@@ -181,7 +212,87 @@ async def get_ml_model_version(
 ):
     """One version of a model."""
     model = await _model_for_versions(service, ml_model_id)
-    return MLModelVersionRead.of(await versions.get_version(model.id, version_id), model.active_version_id)
+    version = await versions.get_version(model.id, version_id)
+    entries = await versions.list_promotions(model.id)
+    history = _history_by_version(entries)
+    return MLModelVersionRead.of(
+        version,
+        model.active_version_id,
+        *history.get(version.id, (None, None)),
+        has_been_active=version.id in _versions_seen_active(entries),
+    )
+
+
+async def _change_active_version(
+    service: MLModelsService,
+    versions: MLModelVersionsService,
+    ml_model_id: UUID,
+    version_id: UUID,
+    body: MLModelVersionPromote,
+    expect: str,
+) -> MLModelPromotionRead:
+    model = await _model_for_versions(service, ml_model_id)
+    entry = await versions.promote(
+        model.id, version_id, reason=body.reason, confirm=body.confirm, expect=expect
+    )
+    get_ml_model_manager().invalidate_model(model.id)
+    return MLModelPromotionRead.model_validate(entry)
+
+
+@router.post(
+    "/{ml_model_id}/versions/{version_id}/promote",
+    response_model=MLModelPromotionRead,
+    dependencies=[Depends(auth), Depends(require_promote_permission)],
+)
+async def promote_ml_model_version(
+    ml_model_id: UUID,
+    version_id: UUID,
+    body: MLModelVersionPromote = Body(default_factory=MLModelVersionPromote),
+    service: MLModelsService = Injected(MLModelsService),
+    versions: MLModelVersionsService = Injected(MLModelVersionsService),
+):
+    """Make a candidate version Active, and record who did it, when and why.
+
+    409 when the version is Active, retired (use roll-back) or from a run that
+    didn't complete, and, without ``confirm``, when its inputs differ.
+    """
+    return await _change_active_version(service, versions, ml_model_id, version_id, body, "promote")
+
+
+@router.post(
+    "/{ml_model_id}/versions/{version_id}/roll-back",
+    response_model=MLModelPromotionRead,
+    dependencies=[Depends(auth), Depends(require_promote_permission)],
+)
+async def roll_back_ml_model_version(
+    ml_model_id: UUID,
+    version_id: UUID,
+    body: MLModelVersionPromote = Body(default_factory=MLModelVersionPromote),
+    service: MLModelsService = Injected(MLModelsService),
+    versions: MLModelVersionsService = Injected(MLModelVersionsService),
+):
+    """Make a retired version Active again, and record who did it, when and why.
+
+    409 when the version isn't retired (use promote), and, without ``confirm``,
+    when its inputs differ from the Active version's.
+    """
+    return await _change_active_version(service, versions, ml_model_id, version_id, body, "roll_back")
+
+
+@router.get("/{ml_model_id}/promotions", response_model=list[MLModelPromotionRead], dependencies=[
+    Depends(auth),
+    Depends(permissions(P.MlModel.READ))
+])
+async def list_ml_model_promotions(
+    ml_model_id: UUID,
+    service: MLModelsService = Injected(MLModelsService),
+    versions: MLModelVersionsService = Injected(MLModelVersionsService),
+):
+    """Every change of the model's Active version, newest first: Promote, Roll
+    back, automatic promotions and saves that made their version Active at once.
+    Entries can't be changed or deleted."""
+    model = await _model_for_versions(service, ml_model_id)
+    return [MLModelPromotionRead.model_validate(e) for e in await versions.list_promotions(model.id)]
 
 
 @router.get("", response_model=list[MLModelRead], dependencies=[

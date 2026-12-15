@@ -117,8 +117,12 @@ class MLModelPipelineRunPromote(BaseModel):
         default=True,
         description="Whether to update the model file path and uploaded file ID",
     )
-    update_metrics: bool = Field(
-        default=True, description="Whether to update model metadata with metrics"
+    confirm: bool = Field(
+        default=False,
+        description=(
+            "Make the run's version Active even though its inputs, target or model type differ "
+            "from the Active version's. Without it, such a run answers 409 with the differences."
+        ),
     )
 
 

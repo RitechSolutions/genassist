@@ -12,6 +12,7 @@ from app.api.v1.routes.ml_models import get_ml_model, get_ml_model_version, list
 from app.core.exceptions.error_messages import ErrorKey
 from app.core.exceptions.exception_classes import AppException
 from app.schemas.ml_model import MLModelRead, MLModelUpdate
+from app.services.ml_model_versions import VersionOrigin
 from tests.unit.test_ml_model_versions_service import (  # noqa: F401  (fixtures)
     SHA,
     _create,
@@ -105,3 +106,172 @@ async def test_a_deleted_or_unknown_model_has_no_versions_to_read(sessions):
         with pytest.raises(AppException) as error:
             await get_ml_model_version(model.id, uuid.uuid4(), service=service, versions=versions)
         assert (error.value.error_key, error.value.status_code) == (ErrorKey.ML_MODEL_NOT_FOUND, 404)
+
+
+# -- Promote, Roll back and the history (GEN-85) -------------------------------
+
+
+def _promote_routes(monkeypatch):
+    """The routes with the model cache replaced, so its clearing can be seen."""
+    from unittest.mock import MagicMock
+
+    from app.api.v1.routes import ml_models as routes
+
+    manager = MagicMock()
+    monkeypatch.setattr(routes, "get_ml_model_manager", lambda: manager)
+    return routes, manager
+
+
+async def _model_with_a_candidate(session, features=("a", "b")):
+    service, versions = _services(session)
+    model = await service.create(_create())
+    candidate = await service.register_candidate(
+        model.id,
+        MLModelUpdate(features=list(features), target_variable="y", pkl_file_id=str(uuid.uuid4()), pkl_file=None),
+        VersionOrigin(source="training"),
+    )
+    await session.commit()
+    return service, versions, model, candidate
+
+
+@pytest.mark.asyncio
+async def test_promote_makes_the_candidate_active_and_the_list_says_who_and_when(sessions, monkeypatch):
+    from app.auth.utils import socket_user_id
+    from app.schemas.ml_model import MLModelVersionPromote
+
+    routes, manager = _promote_routes(monkeypatch)
+    user = uuid.uuid4()
+    async with sessions() as session:
+        service, versions, model, candidate = await _model_with_a_candidate(session)
+        token = socket_user_id.set(user)
+        try:
+            entry = await routes.promote_ml_model_version(
+                model.id, candidate.id, MLModelVersionPromote(reason="better scores"),
+                service=service, versions=versions,
+            )
+            await session.commit()
+        finally:
+            socket_user_id.reset(token)
+        listed = await list_ml_model_versions(model.id, service=service, versions=versions)
+        history = await routes.list_ml_model_promotions(model.id, service=service, versions=versions)
+
+    assert (entry.action, entry.from_version_number, entry.to_version_number) == ("promote", 1, 2)
+    assert (entry.reason, entry.created_by) == ("better scores", user)
+    manager.invalidate_model.assert_called_once_with(model.id)
+    v2, v1 = listed
+    assert (v2.stage, v2.promoted_by, v2.promoted_at) == ("active", user, entry.created_at)
+    assert (v1.stage, v1.promoted_by) == ("retired", None)
+    # Newest first: the promotion, then the upload that made v1 Active.
+    assert history[0] == entry
+    assert [(e.action, e.to_version_number, e.from_version_number) for e in history] == [
+        ("promote", 2, 1), ("upload", 1, None)
+    ]
+
+
+@pytest.mark.asyncio
+async def test_roll_back_returns_to_a_retired_version_and_is_listed_first(sessions, monkeypatch):
+    from app.schemas.ml_model import MLModelVersionPromote
+
+    routes, _ = _promote_routes(monkeypatch)
+    async with sessions() as session:
+        service, versions, model, candidate = await _model_with_a_candidate(session)
+        v1_id = model.active_version_id
+        await routes.promote_ml_model_version(
+            model.id, candidate.id, MLModelVersionPromote(), service=service, versions=versions
+        )
+        await session.commit()
+        back = await routes.roll_back_ml_model_version(
+            model.id, v1_id, MLModelVersionPromote(reason="v2 drifted"), service=service, versions=versions
+        )
+        await session.commit()
+        history = await routes.list_ml_model_promotions(model.id, service=service, versions=versions)
+        listed = await list_ml_model_versions(model.id, service=service, versions=versions)
+
+    assert (back.action, back.from_version_number, back.to_version_number) == ("roll_back", 2, 1)
+    assert [(e.action, e.to_version_number) for e in history] == [("roll_back", 1), ("promote", 2), ("upload", 1)]
+    assert [(v.version_number, v.stage) for v in listed] == [(2, "retired"), (1, "active")]
+    # v2 was Active before it was retired, so the list offers Roll back on it.
+    assert [(v.version_number, v.has_been_active) for v in listed] == [(2, True), (1, True)]
+
+
+@pytest.mark.asyncio
+async def test_a_candidate_that_never_went_live_is_listed_as_never_active(sessions, monkeypatch):
+    routes, _ = _promote_routes(monkeypatch)
+    async with sessions() as session:
+        service, versions, model, candidate = await _model_with_a_candidate(session)
+        await versions.retire(model.id, candidate.id)
+        await session.commit()
+        listed = await list_ml_model_versions(model.id, service=service, versions=versions)
+        one = await get_ml_model_version(model.id, candidate.id, service=service, versions=versions)
+
+    assert [(v.version_number, v.stage, v.has_been_active) for v in listed] == [
+        (2, "retired", False), (1, "active", True)
+    ]
+    assert one.has_been_active is False
+
+
+@pytest.mark.asyncio
+async def test_different_inputs_answer_409_until_confirmed(sessions, monkeypatch):
+    from app.schemas.ml_model import MLModelVersionPromote
+
+    routes, manager = _promote_routes(monkeypatch)
+    async with sessions() as session:
+        service, versions, model, candidate = await _model_with_a_candidate(session, features=("a", "c"))
+        model_id, candidate_id = model.id, candidate.id
+        with pytest.raises(AppException) as error:
+            await routes.promote_ml_model_version(
+                model_id, candidate_id, MLModelVersionPromote(), service=service, versions=versions
+            )
+        await session.rollback()
+        manager.invalidate_model.assert_not_called()
+        entry = await routes.promote_ml_model_version(
+            model_id, candidate_id, MLModelVersionPromote(confirm=True), service=service, versions=versions
+        )
+
+    assert (error.value.error_key, error.value.status_code) == (ErrorKey.ML_MODEL_VERSION_INPUTS_DIFFER, 409)
+    assert error.value.error_detail == "v2 adds c; drops b."
+    assert entry.to_version_id == candidate_id
+
+
+def test_promote_and_roll_back_need_the_promote_check_and_history_is_read_only():
+    from app.api.v1.routes import ml_models as routes
+    from app.auth.ml_promote import require_promote_permission
+
+    by_path = {}
+    for route in routes.router.routes:
+        by_path.setdefault(route.path, set()).update(route.methods)
+        if route.path.endswith(("/promote", "/roll-back")) and "/versions/" in route.path:
+            calls = [d.dependency for d in route.dependencies]
+            assert require_promote_permission in calls
+    assert by_path["/{ml_model_id}/promotions"] == {"GET"}
+    assert not any("promotions/" in path for path in by_path)
+
+
+@pytest.mark.asyncio
+async def test_promoting_after_a_settings_edit_lists_the_edit_as_based_on_the_promoted_version(
+    sessions, monkeypatch
+):
+    from app.schemas.ml_model import MLModelVersionPromote
+
+    routes, _ = _promote_routes(monkeypatch)
+    async with sessions() as session:
+        service, versions, model, candidate = await _model_with_a_candidate(session)
+        # v3: settings edited on the model after v2 trained.
+        await service.update(model.id, MLModelUpdate(inference_params={"featureDefaults": {"a": 5}}))
+        await session.commit()
+        await routes.promote_ml_model_version(
+            model.id, candidate.id, MLModelVersionPromote(), service=service, versions=versions
+        )
+        await session.commit()
+        listed = await list_ml_model_versions(model.id, service=service, versions=versions)
+        one = await get_ml_model_version(model.id, listed[0].id, service=service, versions=versions)
+
+    # v4 is v2's file and scores with the edited settings, and is what Inference serves.
+    assert [(v.version_number, v.stage, v.source, v.based_on_version_number) for v in listed] == [
+        (4, "active", "edit", 2), (3, "retired", "edit", 1), (2, "retired", "training", None),
+        (1, "retired", "upload", None),
+    ]
+    assert (listed[0].pkl_file_id, listed[0].inference_params) == (
+        candidate.pkl_file_id, {"featureDefaults": {"a": 5}}
+    )
+    assert one.based_on_version_number == 2

@@ -1,4 +1,3 @@
-import copy
 from uuid import UUID
 from injector import inject
 import logging
@@ -425,41 +424,28 @@ class MLModelPipelineRunService:
         run_file_is_current = bool(pkl_file_id) and str(model.pkl_file_id or "") == str(pkl_file_id)
         run_metrics = execution_output.get("metrics")
         training_metrics = None
-        if (
-            promote_data.update_metrics
-            and isinstance(run_metrics, dict)
-            and (promotes_run_file or run_file_is_current)
-        ):
+        if isinstance(run_metrics, dict) and (promotes_run_file or run_file_is_current):
             training_metrics = run_metrics
             # The baseline scored on the same rows (GEN-81) follows its metrics.
             if isinstance(execution_output.get("baseline"), dict):
                 training_metrics = {**run_metrics, "baseline": execution_output["baseline"]}
 
+        versions = getattr(self.model_service, "versions", None)
+        active_before = model.active_version_id
         candidate = await self._run_candidate(model_id, run_id, pkl_file_id) if promotes_run_file else None
         if candidate is not None:
             # The run kept its model as a candidate version: make that version
-            # Active. It carries the run's file, inputs and scores, so no new
-            # version is recorded for them.
-            # The model's settings as they are now, before the row takes the
-            # candidate's: a run that reported no feature list leaves them as they are.
-            current_params = copy.deepcopy(model.inference_params)
-            await self.model_service.versions.activate(model_id, candidate.id)
-            await self.model_service.versions.retire_candidates_before(model_id, candidate)
-            follow_up = {}
-            merged_params = model_updates.get("inference_params", current_params)
-            if merged_params != candidate.inference_params:
-                # Inference settings changed on the model since the run (an edit
-                # after training) still apply, as a version on top of the run's.
-                follow_up["inference_params"] = merged_params
-            # update_metrics=False: the model takes the run's file without its
-            # scores, so it ends with none, as a file switch without metrics does.
-            cleared_metrics = {} if not promote_data.update_metrics and candidate.training_metrics else None
-            if follow_up or cleared_metrics is not None:
-                await self.model_service.update(
-                    model_id,
-                    MLModelUpdate(**follow_up),
-                    training_metrics=cleared_metrics,
-                    version_origin=VersionOrigin(source="edit"),
+            # Active and record who did it. It carries the run's file, inputs and
+            # scores, so no new version is recorded for them. A run whose version
+            # was retired since (a later run was promoted) goes back to it: a
+            # roll back.
+            # Inference settings edited on the model since the run trained still
+            # apply: promote() adds them as an edit on top of the run's version.
+            # A run whose file the model already serves (its version, or such an
+            # edit on top of it, is Active: Promote pressed again) records nothing.
+            if active_before != candidate.id and not run_file_is_current:
+                await versions.promote(
+                    model_id, candidate.id, pipeline_run_id=run_id, confirm=promote_data.confirm
                 )
             self.model_manager.invalidate_model(model_id)
             result["model_updated"] = True
@@ -485,6 +471,8 @@ class MLModelPipelineRunService:
                         else None,
                     ),
                 )
+                # A run from before candidates: its file becomes a new Active
+                # version, recorded as a promotion by the versions service.
                 if promotes_run_file:
                     self.model_manager.invalidate_model(model_id)
                 result["model_updated"] = True

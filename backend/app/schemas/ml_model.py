@@ -197,11 +197,90 @@ class MLModelVersionRead(BaseModel):
     )
     created_at: datetime
     created_by: Optional[UUID] = None
+    promoted_by: Optional[UUID] = Field(
+        default=None,
+        description="Who last made this version Active (Promote, Roll back, or a save that made it Active).",
+    )
+    promoted_at: Optional[datetime] = Field(default=None, description="When that was.")
+    has_been_active: bool = Field(
+        default=False,
+        description=(
+            "Whether the version was ever the Active version. A retired version that was "
+            "can be rolled back to; one retired without going live (an older candidate) "
+            "is promoted instead."
+        ),
+    )
+    based_on_version_number: Optional[int] = Field(
+        default=None,
+        description=(
+            "For an edit: the version whose file and scores it keeps, with new settings. "
+            "Promoting a version whose settings were edited since it trained makes such an "
+            "edit on top of it, and the edit is what goes Active."
+        ),
+    )
 
     model_config = ConfigDict(from_attributes=True)
 
     @classmethod
-    def of(cls, version, active_version_id: Optional[UUID]) -> "MLModelVersionRead":
-        data = {field: getattr(version, field) for field in cls.model_fields if field != "stage"}
+    def of(
+        cls,
+        version,
+        active_version_id: Optional[UUID],
+        promotion=None,
+        first_entry=None,
+        has_been_active: bool = False,
+    ) -> "MLModelVersionRead":
+        """``promotion``: the latest history entry that made this version Active;
+        ``first_entry``: the first one, which for an edit names the version it edited;
+        ``has_been_active``: the history shows it Active at some point (see
+        MLModelVersionsService.has_been_active)."""
+        derived = ("stage", "promoted_by", "promoted_at", "based_on_version_number", "has_been_active")
+        data = {field: getattr(version, field) for field in cls.model_fields if field not in derived}
         data["stage"] = "active" if version.id == active_version_id else version.stage
+        data["has_been_active"] = bool(
+            has_been_active or version.id == active_version_id or version.source == "migration"
+        )
+        if promotion is not None:
+            data["promoted_by"] = promotion.created_by
+            data["promoted_at"] = promotion.created_at
+        if version.source == "edit" and first_entry is not None and first_entry.action == "edit":
+            data["based_on_version_number"] = first_entry.from_version_number
         return cls(**data)
+
+
+class MLModelVersionPromote(BaseModel):
+    """Promote or Roll back a version."""
+
+    reason: Optional[str] = Field(default=None, max_length=1000, description="Why, shown in the history.")
+    confirm: bool = Field(
+        default=False,
+        description=(
+            "Make the version Active even though its inputs or target differ from the Active "
+            "version's. Without it, such a version answers 409 with the differences."
+        ),
+    )
+
+
+class MLModelPromotionRead(BaseModel):
+    """One change of a model's Active version. Entries are never changed or deleted.
+
+    action: promote, roll_back or automatic (the quality gate); training, upload
+    or edit when a save made its new version Active at once.
+    """
+
+    id: UUID
+    model_id: UUID
+    action: Literal["promote", "roll_back", "automatic", "training", "upload", "edit"]
+    from_version_id: Optional[UUID] = None
+    from_version_number: Optional[int] = None
+    to_version_id: UUID
+    to_version_number: int
+    reason: Optional[str] = None
+    pipeline_run_id: Optional[UUID] = None
+    created_by: Optional[UUID] = Field(default=None, description=(
+        "Who. For an automatic promotion (action automatic), the user the scheduled run "
+        "runs as, empty when it has none."
+    ))
+    created_at: datetime
+
+    model_config = ConfigDict(from_attributes=True)

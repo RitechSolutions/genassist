@@ -154,6 +154,8 @@ class ErrorKey(Enum):
     ML_MODEL_NAME_EXISTS = "ML_MODEL_NAME_EXISTS"
     ML_MODEL_VERSION_NOT_FOUND = "ML_MODEL_VERSION_NOT_FOUND"
     ML_MODEL_VERSION_IS_ACTIVE = "ML_MODEL_VERSION_IS_ACTIVE"
+    ML_MODEL_VERSION_NOT_PROMOTABLE = "ML_MODEL_VERSION_NOT_PROMOTABLE"
+    ML_MODEL_VERSION_INPUTS_DIFFER = "ML_MODEL_VERSION_INPUTS_DIFFER"
     ML_INFERENCE_INPUT_INVALID = "ML_INFERENCE_INPUT_INVALID"
     ML_MODEL_ARTIFACT_INVALID = "ML_MODEL_ARTIFACT_INVALID"
     ML_PIPELINE_RUN_NOT_PROMOTABLE = "ML_PIPELINE_RUN_NOT_PROMOTABLE"
@@ -386,6 +388,10 @@ ERROR_MESSAGES = {
         ErrorKey.ML_MODEL_NAME_EXISTS: "A model with this name already exists.",
         ErrorKey.ML_MODEL_VERSION_NOT_FOUND: "This version of the model was not found.",
         ErrorKey.ML_MODEL_VERSION_IS_ACTIVE: "The Active version can't be retired. Make another version Active first.",
+        ErrorKey.ML_MODEL_VERSION_NOT_PROMOTABLE: "This version of the model can't be made Active this way.",
+        ErrorKey.ML_MODEL_VERSION_INPUTS_DIFFER: (
+            "This version's inputs differ from the Active version's. Confirm to make it Active anyway."
+        ),
         ErrorKey.ML_INFERENCE_INPUT_INVALID: "ML model inference received invalid input values.",
         ErrorKey.ML_MODEL_ARTIFACT_INVALID: "The model file does not match the registered features or target.",
         ErrorKey.ML_PIPELINE_RUN_NOT_PROMOTABLE: "This pipeline run cannot safely replace the model artifact.",

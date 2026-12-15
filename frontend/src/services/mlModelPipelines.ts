@@ -130,14 +130,17 @@ export const getPromoteAccess = async (): Promise<PromoteAccessResult | null> =>
 
 export const promotePipelineRun = async (
   modelId: string,
-  runId: string
+  runId: string,
+  // Make the run's version Active even though its inputs differ from the
+  // Active version's; without it the server answers 409 with the differences.
+  confirm = false
 ): Promise<PipelineRunPromoteResult | null> => {
   try {
     // A refused promote (GEN-91) must show as an error, not as success.
     return await apiRequest<PipelineRunPromoteResult>(
       "POST",
       `${BASE}/${modelId}/pipeline-runs/${runId}/promote`,
-      undefined,
+      confirm ? { confirm: true } : undefined,
       {},
       { rethrowForbidden: true }
     );
