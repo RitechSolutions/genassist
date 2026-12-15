@@ -239,3 +239,20 @@ class TestTaskWiring:
         schema = get_schema_for_type(alerts.ALERT_SETTINGS_TYPE)
         assert [f.name for f in schema.fields] == ["email_recipients", "slack_channel", "app_link"]
         assert not any(f.required for f in schema.fields)
+
+
+def test_ml_run_alerts_is_an_app_setting_type_the_api_and_database_accept():
+    """AC9: saving the ML Run Alerts setting failed with 422 - the type was in
+    the form schemas but not in AppSettingsType or the database constraint."""
+    from typing import get_args
+
+    from app.db.models.app_settings import AppSettingsModel
+    from app.schemas.app_settings import AppSettingsCreate, AppSettingsType
+
+    assert "MLRunAlerts" in get_args(AppSettingsType)
+    created = AppSettingsCreate(
+        name="Run alerts", type="MLRunAlerts", values={"emails": "a@example.com"}, is_active=1
+    )
+    assert created.type == "MLRunAlerts"
+    constraint = next(c for c in AppSettingsModel.__table_args__ if getattr(c, "name", "") == "app_settings_type_check")
+    assert "'MLRunAlerts'" in str(constraint.sqltext)
