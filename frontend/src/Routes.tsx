@@ -63,6 +63,7 @@ import NewTicketPage from "@/views/HelpCenter/pages/NewTicket";
 import TicketDetailPage from "@/views/HelpCenter/pages/TicketDetail";
 import MCPServersPage from "@/views/MCPServers/pages/MCPServers";
 import TemplatesPage from "@/views/Templates/pages/Templates";
+import TemplateDetailPage from "@/views/Templates/pages/TemplateDetail";
 import TestSuitesIndex from "@/views/TestSuites/Index";
 import DatasetsPage from "@/views/TestSuites/pages/DatasetsPage";
 import EvaluationsPage from "@/views/TestSuites/pages/EvaluationsPage";
@@ -212,6 +213,16 @@ export const RoutesProvider = () => {
                 <FeatureFlagRoute flagKey={FeatureFlagKeys.FEATURE.TEMPLATE_MARKETPLACE}>
                   <ProtectedRoute requiredPermissions={["read:template"]}>
                     <TemplatesPage />
+                  </ProtectedRoute>
+                </FeatureFlagRoute>
+              ),
+            },
+            {
+              path: "templates/:templateId",
+              element: (
+                <FeatureFlagRoute flagKey={FeatureFlagKeys.FEATURE.TEMPLATE_MARKETPLACE}>
+                  <ProtectedRoute requiredPermissions={["read:template"]}>
+                    <TemplateDetailPage />
                   </ProtectedRoute>
                 </FeatureFlagRoute>
               ),

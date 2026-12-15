@@ -99,6 +99,21 @@ describe("fetchTranscripts", () => {
     );
   });
 
+  it("sends only the reply filters that are set", async () => {
+    mockApiRequest.mockResolvedValue({ items: [] } as never);
+
+    await fetchTranscripts({
+      limit: 1,
+      replyFilters: { failed_step: null, tool: "look_up_order", tool_failed: "1" },
+    });
+
+    expect(mockApiRequest).toHaveBeenCalledWith(
+      "GET",
+      "conversations/?limit=1&tool=look_up_order&tool_failed=1",
+      undefined,
+    );
+  });
+
   it("scopes the query to a single operator when operator_id is given", async () => {
     mockApiRequest.mockResolvedValue({ items: [] } as never);
 
@@ -292,13 +307,18 @@ describe("fetchAgentResponseLogsByConversation", () => {
     expect(result).toEqual(logs);
   });
 
-  it("returns an empty array when the response is null", async () => {
-    mockApiRequest.mockResolvedValue(null as never);
+  it("resolves an empty list for a conversation with no replies", async () => {
+    mockApiRequest.mockResolvedValue([] as never);
     await expect(fetchAgentResponseLogsByConversation("c1")).resolves.toEqual([]);
   });
 
-  it("returns an empty array on error", async () => {
+  it("rejects when the request is refused", async () => {
+    mockApiRequest.mockResolvedValue(null as never);
+    await expect(fetchAgentResponseLogsByConversation("c1")).rejects.toThrow();
+  });
+
+  it("rejects when the request fails", async () => {
     mockApiRequest.mockRejectedValue(new Error("boom"));
-    await expect(fetchAgentResponseLogsByConversation("c1")).resolves.toEqual([]);
+    await expect(fetchAgentResponseLogsByConversation("c1")).rejects.toThrow("boom");
   });
 });

@@ -76,6 +76,11 @@ def test_form_keys_are_optional_only_when_the_server_allows_its_own_access():
     assert not_allowed == {"access_key": True, "secret_key": True}
 
 
+def test_form_keys_stay_on_the_general_tab_whether_required_or_optional():
+    for use_server_role in (True, False):
+        assert [field.advanced for field in s3_key_fields(use_server_role)] == [False, False]
+
+
 def test_form_by_default_requires_the_keys_as_before():
     fields = {field.name: field for field in DATA_SOURCE_SCHEMAS["S3"].fields}
 
@@ -113,7 +118,7 @@ def test_test_connection_without_keys_explains_the_refusal(server_role_not_allow
 async def test_sync_now_listing_with_empty_keys_uses_the_server_role():
     listed = {"Contents": [{"Key": "docs/a.txt", "Size": 4, "LastModified": datetime.now(timezone.utc)}]}
     with patch("app.core.utils.s3_utils.boto3.client") as boto3_client:
-        boto3_client.return_value.list_objects_v2.return_value = listed
+        boto3_client.return_value.get_paginator.return_value.paginate.return_value = [listed]
         result = await kb_batch_tasks.s3_list_source(api_key="", api_secret="", region=REGION, bucket_name=BUCKET, prefix="docs")
 
     assert [file["key"] for file in result["files"]] == ["docs/a.txt"]

@@ -40,12 +40,37 @@ class FetchResult:
     screenshot_bytes: bytes | None = None  # PNG bytes, only on the Playwright path
 
 
+# IPv6 ranges that carry an IPv4 address in their last 32 bits and can reach it through a translator
+_EMBEDDED_IPV4_NETWORKS = (
+    ipaddress.ip_network("64:ff9b::/96"),  # NAT64 well-known prefix
+    ipaddress.ip_network("::/96"),  # IPv4-compatible (deprecated)
+)
+# NAT64 local-use prefix: translated by the operator's own network, so never treated as public
+_NAT64_LOCAL_USE = ipaddress.ip_network("64:ff9b:1::/48")
+
+
+def _embedded_ipv4(ip: ipaddress.IPv4Address | ipaddress.IPv6Address) -> ipaddress.IPv4Address | None:
+    """The IPv4 address an IPv6 address reaches through mapping, 6to4 or NAT64; None when it carries none."""
+    if ip.version != 6:
+        return None
+    if ip.ipv4_mapped or ip.sixtofour:
+        return ip.ipv4_mapped or ip.sixtofour
+    if any(ip in network for network in _EMBEDDED_IPV4_NETWORKS):
+        return ipaddress.IPv4Address(int(ip) & 0xFFFFFFFF)
+    return None
+
+
 def _is_blocked_ip(addr: str) -> bool:
     try:
         ip = ipaddress.ip_address(addr)
-        return not ip.is_global or ip.is_multicast
     except ValueError:
         return True
+    if ip.version == 6 and ip in _NAT64_LOCAL_USE:
+        return True
+    embedded = _embedded_ipv4(ip)
+    if embedded is not None and _is_blocked_ip(str(embedded)):
+        return True
+    return not ip.is_global or ip.is_multicast
 
 
 def _request_hostname(url: str) -> str:

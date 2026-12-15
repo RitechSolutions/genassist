@@ -161,6 +161,7 @@ class ProjectSettings(BaseSettings):
     LOCAL_FINE_TUNING_CALL_ORIGIN: str = "dev"
     WHISPER_CHUNK_DURATION_MS: int = 5 * 60 * 1000  # 5 minutes in milliseconds
     WHISPER_MAX_PARALLEL_CHUNKS: int = 2  # Max concurrent chunk transcriptions
+    WHISPER_TIMEOUT_SECONDS: float = 200.0  # Longest wait for one transcription request
 
     # === File Storage ===
     UPLOAD_FOLDER: str = str(DATA_VOLUME / "uploads")

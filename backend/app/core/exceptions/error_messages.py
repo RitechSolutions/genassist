@@ -78,6 +78,7 @@ class ErrorKey(Enum):
     READ_ONLY_SQL_BLOCKED = "READ_ONLY_SQL_BLOCKED"
     WEBHOOK_NOT_FOUND = "WEBHOOK_NOT_FOUND"
     LLM_PROVIDER_NOT_FOUND = "LLM_PROVIDER_NOT_FOUND"
+    LLM_PROVIDER_INACTIVE = "LLM_PROVIDER_INACTIVE"
     LLM_ANALYST_NOT_FOUND = "LLM_ANALYST_NOT_FOUND"
     LLM_ANALYST_INACTIVE = "LLM_ANALYST_INACTIVE"
     FALLBACK_CHAIN_NOT_FOUND = "FALLBACK_CHAIN_NOT_FOUND"
@@ -151,6 +152,8 @@ class ErrorKey(Enum):
     ML_TRAINING_DATA_STORAGE_FAILED = "ML_TRAINING_DATA_STORAGE_FAILED"
     ML_MODEL_NOT_FOUND = "ML_MODEL_NOT_FOUND"
     ML_MODEL_NAME_EXISTS = "ML_MODEL_NAME_EXISTS"
+    ML_MODEL_VERSION_NOT_FOUND = "ML_MODEL_VERSION_NOT_FOUND"
+    ML_MODEL_VERSION_IS_ACTIVE = "ML_MODEL_VERSION_IS_ACTIVE"
     ML_INFERENCE_INPUT_INVALID = "ML_INFERENCE_INPUT_INVALID"
     ML_MODEL_ARTIFACT_INVALID = "ML_MODEL_ARTIFACT_INVALID"
     ML_PIPELINE_RUN_NOT_PROMOTABLE = "ML_PIPELINE_RUN_NOT_PROMOTABLE"
@@ -295,6 +298,7 @@ ERROR_MESSAGES = {
         ErrorKey.DATASOURCE_NOT_FOUND: "Datasource not found.",
         ErrorKey.READ_ONLY_SQL_BLOCKED: "This SQL was rejected because it is not read-only.",
         ErrorKey.LLM_PROVIDER_NOT_FOUND: "LLM Provider not found.",
+        ErrorKey.LLM_PROVIDER_INACTIVE: "This model is inactive. Pick another model.",
         ErrorKey.LLM_ANALYST_NOT_FOUND: "LLM Analyst not found.",
         ErrorKey.LLM_ANALYST_INACTIVE: "LLM Analyst is inactive.",
         ErrorKey.FALLBACK_CHAIN_NOT_FOUND: "Fallback chain not found.",
@@ -380,6 +384,8 @@ ERROR_MESSAGES = {
         ErrorKey.ML_TRAINING_DATA_STORAGE_FAILED: "Could not reach file storage for the training data.",
         ErrorKey.ML_MODEL_NOT_FOUND: "ML model not found.",
         ErrorKey.ML_MODEL_NAME_EXISTS: "A model with this name already exists.",
+        ErrorKey.ML_MODEL_VERSION_NOT_FOUND: "This version of the model was not found.",
+        ErrorKey.ML_MODEL_VERSION_IS_ACTIVE: "The Active version can't be retired. Make another version Active first.",
         ErrorKey.ML_INFERENCE_INPUT_INVALID: "ML model inference received invalid input values.",
         ErrorKey.ML_MODEL_ARTIFACT_INVALID: "The model file does not match the registered features or target.",
         ErrorKey.ML_PIPELINE_RUN_NOT_PROMOTABLE: "This pipeline run cannot safely replace the model artifact.",

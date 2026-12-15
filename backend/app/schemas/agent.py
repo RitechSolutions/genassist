@@ -11,6 +11,7 @@ from app.schemas.agent_security_settings import (
     AgentSecuritySettingsUpdate,
 )
 from app.schemas.common import PaginatedResponse
+from app.core.utils.html_utils import clean_disclaimer_html
 
 
 class AgentBase(BaseModel):
@@ -46,6 +47,11 @@ class AgentBase(BaseModel):
     workflow_id: Optional[UUID] = None
     llm_analyst_id: Optional[UUID] = None
 
+    @field_validator("input_disclaimer_html")
+    @classmethod
+    def clean_input_disclaimer_html(cls, v: Optional[str]) -> Optional[str]:
+        return clean_disclaimer_html(v)
+
 
 class AgentCreate(AgentBase):
     id: Optional[UUID] = None
@@ -69,6 +75,11 @@ class AgentUpdate(BaseModel):
     security_settings: Optional[AgentSecuritySettingsUpdate] = None
 
     model_config = ConfigDict(extra='ignore', from_attributes=True)
+
+    @field_validator("input_disclaimer_html")
+    @classmethod
+    def clean_input_disclaimer_html(cls, v: Optional[str]) -> Optional[str]:
+        return clean_disclaimer_html(v)
 
 
 class AgentRead(AgentBase):
@@ -169,6 +180,25 @@ class AgentImageUpload(BaseModel):
 class QueryRequest(BaseModel):
     query: str
     metadata: Optional[Dict[str, Any]] = None
+
+
+class QueryFailedNode(BaseModel):
+    node_id: str
+    name: str = ""
+    type: str = ""
+
+
+class QueryResponse(BaseModel):
+    status: Optional[str] = None
+    response: Any = None
+    agent_id: str
+    thread_id: Optional[str] = None
+    rag_used: bool = False
+    # Past its size budget the engine's sanitizer swaps a value for a marker string
+    token_usage: Dict[str, Any] | str = Field(default_factory=dict)
+    cost_usd: float | str | None = None
+    has_failures: bool = False
+    failed_nodes: List[QueryFailedNode] = Field(default_factory=list)
 
 
 class AgentListItem(BaseModel):

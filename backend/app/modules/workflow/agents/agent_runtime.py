@@ -6,6 +6,8 @@ from typing import TYPE_CHECKING, Any, Dict, List, Optional, Union
 
 from langchain_core.messages import SystemMessage
 
+from app.modules.workflow.agents.document_attachments import turn_documents_block, with_documents
+from app.modules.workflow.agents.image_attachments import IMAGE_ONLY_PROMPT, image_content_blocks
 from app.modules.workflow.agents.react_agent import ReActAgent
 from app.modules.workflow.agents.react_agent_lc import ReActAgentLC
 from app.modules.workflow.agents.simple_tool_agent import SimpleToolAgent
@@ -46,6 +48,21 @@ def _react_system_prompt(
 
     stable, volatile = stable_volatile_parts
     return build_cacheable_system_message(stable, volatile), (True, None)
+
+
+def _turn_images(state: "WorkflowState", node_id: str) -> List[Dict[str, Any]]:
+    """Image content blocks for the images the visitor sent with this turn.
+
+    An image that cannot be read is left out rather than failing the agent's reply.
+    """
+    get_value = getattr(state, "get_value", None)
+    if get_value is None:
+        return []
+    try:
+        return image_content_blocks(get_value("attachments", []))
+    except OSError as e:
+        logger.warning("Agent node %s: an attached image could not be read, answering without images: %s", node_id, e)
+        return []
 
 
 def _log_run_usage(agent_type: str, node_id: str, result: Any) -> None:
@@ -92,10 +109,14 @@ async def run_agent_once(
     prompt_caching_enabled: bool = False,
     on_token: Optional["TokenSink"] = None,
     min_max_tokens: Optional[int] = None,
+    first_tool: Optional[str] = None,
+    user_message: Optional[str] = None,
 ) -> AgentRunResult:
     """Pick the LLM if needed, create the agent for ``agent_type``, run it once,
     add its token usage to ``state``, and return a normalized result.
-    ``min_max_tokens`` raises the provider's output limit for this agent (see LLMProvider)"""
+    ``min_max_tokens`` raises the provider's output limit for this agent (see LLMProvider).
+    ``first_tool`` is called before each answer, with ``user_message`` when the model does
+    not write its input; only ReActAgentLC supports them"""
     if llm_model is None:
         from app.dependencies.injector import injector
 
@@ -126,6 +147,8 @@ async def run_agent_once(
             tools=tools,
             max_iterations=max_iterations,
             on_token=on_token,
+            first_tool=first_tool,
+            user_message=user_message,
         )
     elif agent_type == "SimpleToolExecutor":
         agent = SimpleToolAgent(
@@ -154,6 +177,16 @@ async def run_agent_once(
 
         reason = diagnostics.REASON_UNSUPPORTED_MODE if mode_never_splits else split_reason
         diagnostics.record(state, node_id, applied=False, reason=reason)
+
+    images = _turn_images(state, node_id)
+    agent.images = images
+    # Documents attached this turn go into the message as text (with a stand-in when the
+    # user sent only a document); a message with only images gets the image stand-in.
+    documents = await turn_documents_block(state)
+    if documents:
+        user_prompt = with_documents(user_prompt, documents)
+    elif images and not (user_prompt or "").strip():
+        user_prompt = IMAGE_ONLY_PROMPT
 
     result = await agent.invoke(user_prompt, chat_history=chat_history or [])
     logger.debug("Agent result: %s", result)

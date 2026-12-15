@@ -30,6 +30,7 @@ import { GmailConnection } from "./GmailConnection";
 import { Office365Connection } from "./Office365Connection";
 import { SalesforceConnection } from "./SalesforceConnection";
 import { SchemaFormRenderer } from "@/components/SchemaFormRenderer";
+import { isAdvancedField } from "@/components/SchemaFormRenderer/schemaFormUtils";
 import { CRUDDialog } from "@/components/ui/crud-dialog";
 import { FormField } from "@/components/ui/form-field";
 
@@ -212,18 +213,14 @@ export function DataSourceDialog({
       ? currentDataSource
       : dataSourceToEdit;
 
-  // Whether the selected source type exposes advanced (optional) schema fields —
-  // the condition under which the header shows the General/Advanced tab bar (the
-  // equivalent of the old inline "Advanced" toggle's visibility, and analogous
-  // to LLMProvider's `hasOptionalFields`). OAuth and Salesforce types never
-  // render the schema-driven advanced fields.
+  // Show the General/Advanced tabs when the schema has advanced fields (never for OAuth or Salesforce).
   const selectedSchema = dataSourceSchemas[selectedSourceType];
   const isOAuthSourceType = ["gmail", "o365"].includes(selectedSourceType);
   const isSalesforceSourceType = selectedSourceType === "salesforce";
   const hasAdvancedContent =
     !isOAuthSourceType &&
     !isSalesforceSourceType &&
-    (selectedSchema?.fields.some((f) => !f.required) ?? false);
+    (selectedSchema?.fields.some(isAdvancedField) ?? false);
 
   return (
     <CRUDDialog<DataSourceFormValues>
@@ -523,7 +520,7 @@ export function DataSourceDialog({
                     />
                   )}
 
-                  {/* Required fields */}
+                  {/* General fields */}
                   {!isOAuthType && !isSalesforce && schema?.fields && (
                     <SchemaFormRenderer
                       schema={{ fields: schema.fields }}

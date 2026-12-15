@@ -4,11 +4,13 @@ Celery tasks for ML model pipeline execution.
 
 import logging
 import os
+from contextlib import ExitStack
 from uuid import UUID
 from typing import Dict, Any
 from pathlib import Path
 
 from celery import shared_task
+from app.auth.utils import run_as_user
 from app.dependencies.injector import injector
 from app.db.multi_tenant_session import multi_tenant_manager
 from app.core.tenant_scope import get_tenant_context
@@ -155,13 +157,76 @@ def _notify_run_failed(tenant_id: str, run_id: UUID) -> None:
     )
 
 
+async def _commit_run_writes(run_id: UUID) -> bool:
+    """Commit what the run's nodes wrote (Train Model's candidate version and
+    file record) before the run is marked COMPLETED or FAILED.
+
+    The nodes write through the task's request-scoped session, which otherwise
+    commits only after this task returns: the run would show as completed before
+    its candidate exists (a Promote then would find none), and a failed run's
+    candidates would not yet be visible to be retired.
+
+    Returns False when they could not be saved (they are rolled back), so the
+    run is marked FAILED rather than COMPLETED without its model.
+    """
+    from app.core.utils.db_connection_utils import commit_scope_session, rollback_scope_session
+
+    try:
+        await commit_scope_session(context="ml_pipeline_run")
+        return True
+    except Exception as e:
+        logger.error(f"Could not save what pipeline run {run_id} wrote: {e}")
+        await rollback_scope_session(context="ml_pipeline_run")
+        return False
+
+
+async def _retire_failed_run_candidates(session, run_id: UUID) -> None:
+    """Retire the candidate versions a failed run registered, in the session's
+    transaction: a failed run can't be promoted, so its model is not offered."""
+    from app.repositories.ml_model_versions import MLModelVersionsRepository
+    from app.services.ml_model_versions import MLModelVersionsService
+
+    try:
+        # A savepoint, so a failure here can't stop the run being marked failed.
+        async with session.begin_nested():
+            retired = await MLModelVersionsService(MLModelVersionsRepository(session)).retire_run_candidates(run_id)
+    except Exception as e:
+        logger.error(f"Could not retire the candidate versions of failed pipeline run {run_id}: {e}")
+        return
+    if retired:
+        logger.info(f"Retired {retired} candidate version(s) of failed pipeline run {run_id}")
+
+
 async def _fail_abandoned_run(run_repository, session, run_id: UUID, tenant_id: str) -> None:
     """Fail a run whose worker was lost instead of running it a second time."""
     await run_repository.update_status(
         run_id, PipelineRunStatus.FAILED, error_message=ABANDONED_RUN_ERROR
     )
+    await _retire_failed_run_candidates(session, run_id)
     await session.commit()
     _notify_run_failed(tenant_id, run_id)
+
+
+async def _scheduled_run_user(session, config) -> UUID | None:
+    """The user a scheduled run is credited to: whoever last set up the
+    pipeline config: its last editor if still active, else its creator if still
+    active. None when neither is, so the run is not credited to a deactivated
+    or removed user."""
+    from sqlalchemy import select
+    from app.db.models.user import UserModel
+
+    candidates = [u for u in (config.updated_by, config.created_by) if u is not None]
+    if not candidates:
+        return None
+    result = await session.execute(
+        select(UserModel.id).where(
+            UserModel.id.in_(candidates),
+            UserModel.is_active == 1,
+            UserModel.is_deleted == 0,
+        )
+    )
+    active = set(result.scalars().all())
+    return next((u for u in candidates if u in active), None)
 
 
 async def execute_pipeline_run_async(run_id: UUID):
@@ -174,6 +239,8 @@ async def execute_pipeline_run_async(run_id: UUID):
     session_factory = multi_tenant_manager.get_tenant_session_factory(tenant_id)
 
     async with session_factory() as session:
+        # Holds the run's user while it executes; released in the finally below.
+        run_user = ExitStack()
         try:
             run_repository = MLModelPipelineRunRepository(session)
             artifact_repository = MLModelPipelineArtifactRepository(session)
@@ -193,6 +260,13 @@ async def execute_pipeline_run_async(run_id: UUID):
                         )
                         return None  # Skip this tenant - run doesn't belong to it
                     raise
+                # Rows this run writes (the trained model, its artifacts, the
+                # run's status) record the user the run belongs to: whoever
+                # pressed Run, or for a scheduled run whoever last set up the
+                # pipeline (see _scheduled_run_user). Audit rows still show the
+                # changes as made by no person.
+                run_user.enter_context(run_as_user(run.created_by))
+
                 if not should_execute_run("Pipeline run", run_id, run.status):
                     if was_abandoned_by_worker(run.status):
                         await _fail_abandoned_run(run_repository, session, run_id, tenant_id)
@@ -248,6 +322,9 @@ async def execute_pipeline_run_async(run_id: UUID):
                     ),
                 )
 
+                if not await _commit_run_writes(run_id):
+                    raise Exception("Could not save the model this run trained")
+
                 # Extract execution results
                 execution_output = state.format_state_as_response()
 
@@ -286,6 +363,7 @@ async def execute_pipeline_run_async(run_id: UUID):
                         execution_output=execution_output,
                         execution_id=UUID(state.execution_id) if state.execution_id else None,
                     )
+                    await _retire_failed_run_candidates(session, run_id)
                     await session.commit()
                     _notify_run_failed(tenant_id, run_id)
                     logger.error(f"Pipeline run {run_id} failed: {error_message}")
@@ -312,9 +390,11 @@ async def execute_pipeline_run_async(run_id: UUID):
                 try:
                     # Clear any failed-transaction state before writing FAILED.
                     await session.rollback()
+                    await _commit_run_writes(run_id)
                     await run_repository.update_status(
                         run_id, PipelineRunStatus.FAILED, error_message=str(e)
                     )
+                    await _retire_failed_run_candidates(session, run_id)
                     await session.commit()
                     _notify_run_failed(tenant_id, run_id)
                 except AppException as update_error:
@@ -327,6 +407,7 @@ async def execute_pipeline_run_async(run_id: UUID):
                 except Exception as update_error:
                     logger.error(f"Error updating run status: {str(update_error)}")
         finally:
+            run_user.close()
             # Ensure session is properly closed
             await session.close()
 
@@ -475,10 +556,15 @@ async def check_and_execute_scheduled_pipelines_async():
                                 workflow_id=config.workflow_id,
                             )
 
-                            run = await run_repository.create(run_data)
-                            # Commit the run before dispatch so the executing worker
-                            # (a separate session) can find it (repos only flush now).
-                            await session.commit()
+                            # A scheduled run is credited to whoever last set up
+                            # the pipeline, if still active, so the run (and what
+                            # it trains) records them.
+                            run_user_id = await _scheduled_run_user(session, config)
+                            with run_as_user(run_user_id):
+                                run = await run_repository.create(run_data)
+                                # Commit the run before dispatch so the executing worker
+                                # (a separate session) can find it (repos only flush now).
+                                await session.commit()
 
                             # Queue async execution (import here to avoid circular imports)
                             from app.tasks.ml_model_pipeline_tasks import (

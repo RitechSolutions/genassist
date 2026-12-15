@@ -220,8 +220,8 @@ async def test_incremental_updates_only_edited_articles():
     assert result["articles_added"] == 0
     assert result["articles_updated"] == 1
     assert result["articles_deleted"] == 0
-    # update = delete then re-add for ka-2 only
-    assert rag.deleted == [f"KB:{kb_id}#article_ka-2"]
+    # update = re-add over the stored version for ka-2 only
+    assert rag.deleted == []
     assert [doc_id for doc_id, _, _ in rag.added] == [f"KB:{kb_id}#article_ka-2"]
 
 
@@ -1008,6 +1008,17 @@ async def test_failed_update_is_retried_on_the_next_sync():
     assert saved.last_sync_status == "success_with_warnings"
     assert saved.last_sync_error.startswith("1 of 1 articles could not be copied")
     assert "ka-1" not in saved.extra_metadata["salesforce_article_updated_at"]
+
+
+@pytest.mark.asyncio
+async def test_failed_update_leaves_the_stored_article_in_place():
+    kb_id = uuid.uuid4()
+    kb = _make_kb(kb_id, extra_metadata={"salesforce_article_updated_at": {"ka-1": "2026-01-01T00:00:00Z"}})
+    rag = _FailingLoadRagManager(failing_ids={"ka-1"}, existing_ids=[f"KB:{kb_id}#article_ka-1"])
+
+    await _run_sync(kb, _make_datasource(), rag, articles=[_article("ka-1", updated_at="2026-02-01T00:00:00Z")])
+
+    assert rag.deleted == []
 
 
 @pytest.mark.asyncio

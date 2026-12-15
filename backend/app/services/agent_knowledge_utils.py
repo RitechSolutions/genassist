@@ -38,14 +38,18 @@ class IndexingOutcomeNotRecorded(Exception):
 async def populate_remote_file_metadata(
     kb_item: KBRead,
     file_manager_service: FileManagerService,
-) -> None:
+) -> frozenset[str]:
     """
     For any files attached to a KB item that are managed by a non-local storage
     provider, populate `storage_provider` and `file_url` so the client has
     direct access to the stored file.
+
+    Returns the links built here, from files this tenant stores. Only these may be
+    downloaded from the configured storage endpoint; a link the client sent may not.
     """
+    built_links: set[str] = set()
     if not getattr(kb_item, "files", None):
-        return
+        return frozenset()
 
     for file in kb_item.files:
         if not (isinstance(file, dict) and file.get("file_id")):
@@ -57,6 +61,8 @@ async def populate_remote_file_metadata(
             file["storage_provider"] = file_obj.storage_provider
             # get the file url from the storage provider
             file["file_url"] = await file_manager_service.get_file_url(file_obj)
+            built_links.add(file["file_url"])
+    return frozenset(built_links)
 
 
 def mark_indexing_started(item: KBBase) -> None:
@@ -68,10 +74,12 @@ def mark_indexing_started(item: KBBase) -> None:
         setattr(item, field, value)
 
 
-async def _indexing_result(rag_manager: AgentRAGServiceManager, kb_item: KBRead, action: str) -> tuple[str, str]:
+async def _indexing_result(
+    rag_manager: AgentRAGServiceManager, kb_item: KBRead, action: str, store_links: frozenset[str] = frozenset()
+) -> tuple[str, str]:
     """Index the saved knowledge base; returns the status and message to keep on it."""
     try:
-        results = await rag_manager.load_knowledge_items([kb_item], action=action)
+        results = await rag_manager.load_knowledge_items([kb_item], action=action, store_links=store_links)
     except Exception:
         logger.exception("RAG %s task failed", action)
         return "error", INDEXING_STOPPED_MESSAGE
@@ -144,12 +152,16 @@ async def record_indexing_outcome(started_kb: KBRead, status: str, message: str)
 
 
 async def index_saved_knowledge_base(
-    rag_manager: AgentRAGServiceManager, kb_item: KBRead, action: str, tenant_id: str | None
+    rag_manager: AgentRAGServiceManager,
+    kb_item: KBRead,
+    action: str,
+    tenant_id: str | None,
+    store_links: frozenset[str] = frozenset(),
 ) -> None:
     """Index the knowledge base after a save and keep the outcome on it."""
     from app.tasks.base import run_task_for_tenant
 
-    status, message = await _indexing_result(rag_manager, kb_item, action)
+    status, message = await _indexing_result(rag_manager, kb_item, action, store_links)
     if kb_item.type not in SAVE_INDEXED_KB_TYPES:
         return
     outcome = {"started_kb": kb_item, "status": status, "message": message}
@@ -165,6 +177,7 @@ def schedule_rag_load(
     rag_manager: AgentRAGServiceManager,
     kb_item: KBRead,
     action: str,
+    store_links: frozenset[str] = frozenset(),
 ) -> None:
     """
     Fire-and-forget background load into RAG with consistent error logging.
@@ -173,7 +186,7 @@ def schedule_rag_load(
     routers or services without pulling in FastAPI-specific concepts.
     """
     task = asyncio.create_task(
-        index_saved_knowledge_base(rag_manager, kb_item, action, get_tenant_context())
+        index_saved_knowledge_base(rag_manager, kb_item, action, get_tenant_context(), store_links)
     )
 
     def _log_task_result(t: asyncio.Task) -> None:

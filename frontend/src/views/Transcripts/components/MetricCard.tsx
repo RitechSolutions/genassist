@@ -32,6 +32,7 @@ type MetricCardsProps = {
   wordCount: number;
   sentiment: string;
   speakingRatio: TranscriptMetrics["speakingRatio"];
+  isCall?: boolean;
   className?: string;
 };
 
@@ -40,6 +41,7 @@ export function MetricCards({
   wordCount,
   sentiment,
   speakingRatio,
+  isCall = false,
   className = "",
 }: MetricCardsProps) {
   return (
@@ -65,7 +67,7 @@ export function MetricCards({
       />
       <MetricCard
         icon={TrendingUp}
-        label="Operator/Customer Ratio"
+        label={isCall ? "Operator/Customer Ratio" : "Agent/Customer Ratio"}
         value={`${speakingRatio.agent}% / ${speakingRatio.customer}%`}
       />
     </div>

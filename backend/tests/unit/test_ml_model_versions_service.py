@@ -1,0 +1,1089 @@
+"""A model keeps a new version for every change to its file or inputs.
+
+Runs MLModelsService and MLModelVersionsService against a throwaway Postgres
+database with the real schema. Skips when no Postgres is reachable. The model
+file check is switched off; synthetic models only.
+"""
+
+import asyncio
+import hashlib
+import os
+import uuid
+from unittest.mock import AsyncMock
+
+import pytest
+import pytest_asyncio
+import sqlalchemy as sa
+from sqlalchemy.engine import make_url
+from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
+
+import app.db.models  # noqa: F401  (registers every table)
+from app.core.config.settings import settings
+from app.core.exceptions.error_messages import ErrorKey
+from app.core.exceptions.exception_classes import AppException
+from app.db.base import Base
+from app.db.models.ml_model import MLModel, MLModelVersion
+from app.db.models.workflow import WorkflowModel
+from app.repositories.ml_model_versions import MLModelVersionsRepository
+from app.repositories.ml_models import MLModelsRepository
+from app.schemas.ml_model import ML_MODELS_DIR, MLModelCreate, MLModelUpdate
+from app.services import ml_model_versions as versions_module
+from app.services import ml_models as models_module
+from app.services.ml_model_versions import MLModelVersionsService, VersionOrigin, versioned_values
+from app.services.ml_models import MLModelsService
+
+SHA = "a" * 64
+
+
+@pytest.fixture(scope="module")
+def database_url():
+    server = make_url(settings.DATABASE_URL_SYNC)
+    name = f"test_versions_{uuid.uuid4().hex[:12]}"
+    admin = sa.create_engine(server.set(database="postgres"), isolation_level="AUTOCOMMIT")
+    try:
+        with admin.connect() as conn:
+            conn.execute(sa.text(f'CREATE DATABASE "{name}"'))
+    except sa.exc.OperationalError as e:
+        admin.dispose()
+        pytest.skip(f"no Postgres to run the versions tests against: {e.orig}")
+    sync = sa.create_engine(server.set(database=name))
+    try:
+        with sync.begin() as conn:
+            conn.execute(sa.text("CREATE EXTENSION IF NOT EXISTS vector"))
+            Base.metadata.create_all(conn)
+        sync.dispose()
+        yield make_url(settings.DATABASE_URL).set(database=name)
+    finally:
+        sync.dispose()
+        with admin.connect() as conn:
+            conn.execute(sa.text(f'DROP DATABASE IF EXISTS "{name}" WITH (FORCE)'))
+        admin.dispose()
+
+
+@pytest_asyncio.fixture
+async def sessions(database_url):
+    engine = create_async_engine(database_url)
+    async with engine.begin() as conn:
+        await conn.execute(sa.text("TRUNCATE ml_models, ml_model_versions, workflows, files CASCADE"))
+    yield async_sessionmaker(engine, class_=AsyncSession, expire_on_commit=False)
+    await engine.dispose()
+
+
+@pytest.fixture(autouse=True)
+def no_file_reads(monkeypatch, tmp_path):
+    """No model file is opened or downloaded: the file check passes and checksums
+    of uploaded files are a fixed value. Local files live in tmp_path."""
+    monkeypatch.setattr(models_module, "validate_model_artifact_registration", AsyncMock(return_value=None))
+    from app.services.ml_model_artifacts import sha256_of_file
+
+    async def fake_checksum(pkl_file, pkl_file_id):
+        # Uploaded files aren't downloaded; a local copy is really read.
+        return SHA if pkl_file_id else sha256_of_file(pkl_file)
+
+    checksum = AsyncMock(side_effect=fake_checksum)
+    monkeypatch.setattr("app.services.ml_model_artifacts.artifact_sha256", checksum)
+    local = tmp_path / "ml_models"
+    local.mkdir()
+    monkeypatch.setattr(
+        versions_module,
+        "resolve_model_path",
+        lambda path: str(local / os.path.basename(path)) if path and path.startswith(ML_MODELS_DIR) else None,
+    )
+    monkeypatch.setattr(versions_module, "VERSION_FILES_DIR", str(tmp_path / "versions"))
+    return {"checksum": checksum, "local": local}
+
+
+def _services(session):
+    versions = MLModelVersionsService(MLModelVersionsRepository(session))
+    return MLModelsService(MLModelsRepository(session), versions), versions
+
+
+def _create(**fields):
+    return MLModelCreate(**{
+        "name": f"synthetic {uuid.uuid4().hex[:8]}",
+        "description": "synthetic",
+        "model_type": "linear_regression",
+        "features": ["a", "b"],
+        "target_variable": "y",
+        "pkl_file_id": str(uuid.uuid4()),
+        **fields,
+    })
+
+
+async def _versions(session, model_id):
+    result = await session.execute(
+        sa.select(MLModelVersion).where(MLModelVersion.model_id == model_id).order_by(MLModelVersion.version_number)
+    )
+    return list(result.scalars().all())
+
+
+def _assert_row_mirrors(model, version):
+    assert model.active_version_id == version.id
+    assert str(model.pkl_file_id or "") == str(version.pkl_file_id or "")
+    assert model.features == version.features
+    assert model.target_variable == version.target_variable
+    assert model.inference_params == version.inference_params
+    assert (model.training_metrics or None) == version.training_metrics
+    assert getattr(model.model_type, "value", model.model_type) == getattr(version.model_type, "value", version.model_type)
+
+
+class TestCreate:
+    @pytest.mark.asyncio
+    async def test_a_new_model_gets_an_active_v1(self, sessions, no_file_reads):
+        async with sessions() as session:
+            service, _ = _services(session)
+            model = await service.create(_create())
+            await session.commit()
+            (v1,) = await _versions(session, model.id)
+
+        assert v1.version_number == 1
+        assert v1.stage == "candidate"
+        assert v1.source == "upload"
+        assert v1.score_status == "not_scored"
+        assert v1.file_sha256 == SHA
+        assert v1.pkl_file is None
+        _assert_row_mirrors(model, v1)
+
+    @pytest.mark.asyncio
+    async def test_a_trained_model_records_its_scores_workflow_and_checksum(self, sessions, no_file_reads):
+        async with sessions() as session:
+            workflow = WorkflowModel(name="synthetic training", version="2.1", nodes=[], edges=[])
+            session.add(workflow)
+            await session.flush()
+            service, _ = _services(session)
+            model = await service.create(
+                _create(),
+                training_metrics={"r2": 0.9},
+                trained_by=(workflow.id, "n2"),
+                version_origin=VersionOrigin(source="training", trained_by=(workflow.id, "n2"), file_sha256="b" * 64),
+            )
+            await session.commit()
+            (v1,) = await _versions(session, model.id)
+
+        assert (v1.source, v1.score_status, v1.file_sha256) == ("training", "scored", "b" * 64)
+        assert (v1.trained_by_workflow_id, v1.trained_by_workflow_version, v1.trained_by_node_id) == (
+            workflow.id, "2.1", "n2"
+        )
+        no_file_reads["checksum"].assert_not_awaited()
+
+
+    @pytest.mark.asyncio
+    async def test_a_model_with_no_file_gets_no_version_until_it_has_one(self, sessions):
+        """A pipeline's model before its first run has nothing to version."""
+        async with sessions() as session:
+            service, _ = _services(session)
+            model = await service.create(_create(pkl_file_id=None))
+            await service.update(model.id, MLModelUpdate(inference_params={"featureDefaults": {"a": 1}}))
+            await session.commit()
+            assert await _versions(session, model.id) == []
+            assert model.active_version_id is None
+
+            model = await service.update(model.id, MLModelUpdate(pkl_file_id=str(uuid.uuid4())))
+            await session.commit()
+            (v1,) = await _versions(session, model.id)
+
+        assert v1.version_number == 1
+        _assert_row_mirrors(model, v1)
+
+
+class TestUpdate:
+    @pytest.mark.asyncio
+    async def test_name_and_description_make_no_version(self, sessions):
+        async with sessions() as session:
+            service, _ = _services(session)
+            model = await service.create(_create())
+            await service.update(model.id, MLModelUpdate(name=f"renamed {uuid.uuid4().hex[:6]}", description="new"))
+            await session.commit()
+            assert len(await _versions(session, model.id)) == 1
+
+    @pytest.mark.asyncio
+    async def test_sending_the_same_values_back_makes_no_version(self, sessions):
+        async with sessions() as session:
+            service, _ = _services(session)
+            model = await service.create(_create(inference_params={"feature_defaults": {"a": 1}}))
+            await service.update(model.id, MLModelUpdate(
+                features=["a", "b"], target_variable="y", inference_params={"feature_defaults": {"a": 1}},
+                pkl_file_id=model.pkl_file_id,
+            ))
+            await service.update(model.id, MLModelUpdate(), training_metrics={})
+            await session.commit()
+            assert len(await _versions(session, model.id)) == 1
+
+    @pytest.mark.asyncio
+    async def test_new_inference_settings_make_a_new_version_with_the_same_file(self, sessions):
+        async with sessions() as session:
+            service, _ = _services(session)
+            model = await service.create(_create())
+            file_id = model.pkl_file_id
+            model = await service.update(model.id, MLModelUpdate(inference_params={"feature_defaults": {"a": 2}}))
+            await session.commit()
+            v1, v2 = await _versions(session, model.id)
+
+        assert (v1.stage, v2.stage) == ("retired", "candidate")
+        assert (v2.version_number, v2.source) == (2, "edit")
+        assert v2.pkl_file_id == v1.pkl_file_id == str(file_id)
+        assert v1.inference_params is None
+        assert v2.inference_params == {"feature_defaults": {"a": 2}}
+        _assert_row_mirrors(model, v2)
+
+    @pytest.mark.asyncio
+    async def test_a_new_file_is_an_upload_version_and_clears_the_scores(self, sessions):
+        new_file = str(uuid.uuid4())
+        async with sessions() as session:
+            service, _ = _services(session)
+            model = await service.create(_create(), training_metrics={"r2": 0.8})
+            model = await service.update(model.id, MLModelUpdate(pkl_file_id=new_file))
+            await session.commit()
+            v1, v2 = await _versions(session, model.id)
+
+        assert (v1.score_status, v2.score_status) == ("scored", "not_scored")
+        assert (v2.source, v2.pkl_file_id, v2.training_metrics) == ("upload", new_file, None)
+        _assert_row_mirrors(model, v2)
+
+    @pytest.mark.asyncio
+    async def test_a_model_without_a_version_gets_one_on_its_next_change(self, sessions):
+        """A model the migration skipped (its file was gone) starts at v1 once it changes."""
+        async with sessions() as session:
+            service, _ = _services(session)
+            model = MLModel(name="synthetic legacy", description="", model_type="linear_regression",
+                            features=["a"], target_variable="y")
+            session.add(model)
+            await session.flush()
+            model = await service.update(model.id, MLModelUpdate(pkl_file_id=str(uuid.uuid4())))
+            await session.commit()
+            (v1,) = await _versions(session, model.id)
+
+        assert v1.version_number == 1
+        _assert_row_mirrors(model, v1)
+
+
+class TestLocalFiles:
+    @pytest.mark.asyncio
+    async def test_a_local_only_file_gets_its_own_copy_and_checksum(self, sessions, no_file_reads):
+        trained = no_file_reads["local"] / "synthetic.pkl"
+        trained.write_bytes(b"first run")
+        path = os.path.join(ML_MODELS_DIR, "synthetic.pkl")
+        async with sessions() as session:
+            service, _ = _services(session)
+            model = await service.create(_create(pkl_file_id=None, pkl_file=path))
+            await session.commit()
+            (v1,) = await _versions(session, model.id)
+
+        assert v1.source == "edit"
+        assert v1.pkl_file != path and os.path.isfile(v1.pkl_file)
+        assert model.pkl_file == v1.pkl_file
+        assert v1.file_sha256 == hashlib.sha256(b"first run").hexdigest()
+        # The next run writes the same name; the version's copy is unchanged.
+        trained.write_bytes(b"second run")
+        with open(v1.pkl_file, "rb") as copy:
+            assert copy.read() == b"first run"
+
+
+class TestActivateAndRetire:
+    @pytest.mark.asyncio
+    async def test_activating_an_older_version_puts_its_file_and_inputs_back(self, sessions):
+        async with sessions() as session:
+            service, versions = _services(session)
+            model = await service.create(_create(), training_metrics={"r2": 0.7})
+            await service.update(model.id, MLModelUpdate(pkl_file_id=str(uuid.uuid4()), features=["a"]))
+            v1, v2 = await _versions(session, model.id)
+            await versions.activate(model.id, v1.id)
+            await session.commit()
+            model = await session.get(MLModel, model.id)
+
+        assert (v1.stage, v2.stage) == ("candidate", "retired")
+        _assert_row_mirrors(model, v1)
+
+    @pytest.mark.asyncio
+    async def test_the_active_version_cannot_be_retired(self, sessions):
+        async with sessions() as session:
+            service, versions = _services(session)
+            model = await service.create(_create())
+            (v1,) = await _versions(session, model.id)
+            with pytest.raises(AppException) as error:
+                await versions.retire(model.id, v1.id)
+        assert error.value.error_key is ErrorKey.ML_MODEL_VERSION_IS_ACTIVE
+
+    @pytest.mark.asyncio
+    async def test_a_version_of_another_model_is_not_found(self, sessions):
+        async with sessions() as session:
+            service, versions = _services(session)
+            first, second = await service.create(_create()), await service.create(_create())
+            (other,) = await _versions(session, second.id)
+            with pytest.raises(AppException) as error:
+                await versions.activate(first.id, other.id)
+        assert error.value.error_key is ErrorKey.ML_MODEL_VERSION_NOT_FOUND
+
+
+class TestVersionNumbers:
+    @pytest.mark.asyncio
+    async def test_two_changes_finishing_together_take_different_numbers(self, sessions):
+        async with sessions() as session:
+            service, _ = _services(session)
+            model = await service.create(_create())
+            await session.commit()
+
+        async def change(params):
+            async with sessions() as session:
+                service, _ = _services(session)
+                await service.update(model.id, MLModelUpdate(inference_params=params))
+                await asyncio.sleep(0.05)  # keep the lock while the other change waits
+                await session.commit()
+
+        await asyncio.gather(*(change({"feature_defaults": {"a": n}}) for n in range(3)))
+        async with sessions() as session:
+            versions = await _versions(session, model.id)
+            model = await session.get(MLModel, model.id)
+
+        assert [v.version_number for v in versions] == [1, 2, 3, 4]
+        assert [v.stage for v in versions] == ["retired"] * 3 + ["candidate"]
+        assert model.active_version_id == versions[-1].id
+
+
+class TestFileProtection:
+    @pytest.mark.asyncio
+    async def test_a_retired_versions_file_still_counts_as_used(self, sessions):
+        async with sessions() as session:
+            service, _ = _services(session)
+            model = await service.create(_create())
+            old_file = uuid.UUID(model.pkl_file_id)
+            await service.update(model.id, MLModelUpdate(pkl_file_id=str(uuid.uuid4())))
+            repository = MLModelsRepository(session)
+            assert await repository.is_file_referenced(old_file)
+            await service.repository.delete(model.id)
+            assert not await repository.is_file_referenced(old_file)
+
+
+async def _pipeline_run(session, model_id):
+    from app.db.models.ml_model_pipeline import MLModelPipelineConfig, MLModelPipelineRun, PipelineRunStatus
+
+    workflow = WorkflowModel(name=f"synthetic pipeline {uuid.uuid4().hex[:6]}", version="1", nodes=[], edges=[])
+    session.add(workflow)
+    await session.flush()
+    config = MLModelPipelineConfig(model_id=model_id, workflow_id=workflow.id)
+    session.add(config)
+    await session.flush()
+    run = MLModelPipelineRun(
+        model_id=model_id, pipeline_config_id=config.id, workflow_id=workflow.id, status=PipelineRunStatus.COMPLETED
+    )
+    session.add(run)
+    await session.flush()
+    return run
+
+
+class TestPipelineRuns:
+    @pytest.mark.asyncio
+    async def test_a_version_trained_by_a_pipeline_run_names_the_run(self, sessions):
+        async with sessions() as session:
+            service, _ = _services(session)
+            model = await service.create(_create())
+            run = await _pipeline_run(session, model.id)
+            await service.update(
+                model.id,
+                MLModelUpdate(pkl_file_id=str(uuid.uuid4())),
+                version_origin=VersionOrigin(source="training", pipeline_run_id=run.id, file_sha256=SHA),
+            )
+            await session.commit()
+            _, v2 = await _versions(session, model.id)
+        assert v2.pipeline_run_id == run.id
+
+    @pytest.mark.asyncio
+    async def test_a_run_of_another_model_is_not_recorded(self, sessions):
+        async with sessions() as session:
+            service, _ = _services(session)
+            model, other = await service.create(_create()), await service.create(_create())
+            run = await _pipeline_run(session, other.id)
+            await service.update(
+                model.id,
+                MLModelUpdate(pkl_file_id=str(uuid.uuid4())),
+                version_origin=VersionOrigin(source="training", pipeline_run_id=run.id, file_sha256=SHA),
+            )
+            await session.commit()
+            _, v2 = await _versions(session, model.id)
+        assert v2.pipeline_run_id is None
+
+
+    @pytest.mark.asyncio
+    async def test_promoting_an_earlier_run_keeps_the_workflow_version_that_trained_it(self, sessions):
+        async with sessions() as session:
+            service, _ = _services(session)
+            model = await service.create(_create())
+            run = await _pipeline_run(session, model.id)
+            workflow = await session.get(WorkflowModel, run.workflow_id)
+            run_file = str(uuid.uuid4())
+            await service.update(
+                model.id,
+                MLModelUpdate(pkl_file_id=run_file),
+                version_origin=VersionOrigin(
+                    source="training", trained_by=(workflow.id, "train"), pipeline_run_id=run.id, file_sha256=SHA
+                ),
+            )
+            await service.update(model.id, MLModelUpdate(pkl_file_id=str(uuid.uuid4())))
+            workflow.version = "2"  # saved as a newer version after the run
+            await session.flush()
+            await service.update(
+                model.id,
+                MLModelUpdate(pkl_file_id=run_file),
+                version_origin=VersionOrigin(
+                    source="training", trained_by=(workflow.id, None), pipeline_run_id=run.id, promoted_run=True
+                ),
+            )
+            await session.commit()
+            *_, trained, _, promoted = await _versions(session, model.id)
+
+        assert trained.trained_by_workflow_version == "1"
+        assert (promoted.pipeline_run_id, promoted.trained_by_workflow_version, promoted.trained_by_node_id) == (
+            run.id, "1", "train"
+        )
+        assert model.active_version_id == promoted.id
+
+    @pytest.mark.asyncio
+    async def test_a_promoted_run_with_no_recorded_version_has_no_workflow_version(self, sessions):
+        """A run from before versions recorded nothing; today's label would be a guess."""
+        async with sessions() as session:
+            service, _ = _services(session)
+            model = await service.create(_create())
+            run = await _pipeline_run(session, model.id)
+            await service.update(
+                model.id,
+                MLModelUpdate(pkl_file_id=str(uuid.uuid4())),
+                version_origin=VersionOrigin(
+                    source="training", trained_by=(run.workflow_id, None), pipeline_run_id=run.id, promoted_run=True
+                ),
+            )
+            await session.commit()
+            _, promoted = await _versions(session, model.id)
+
+        assert promoted.pipeline_run_id == run.id
+        assert promoted.trained_by_workflow_id == run.workflow_id
+        assert promoted.trained_by_workflow_version is None
+
+
+class TestSavesThatRace:
+    @pytest.mark.asyncio
+    async def test_a_save_compares_with_the_active_version_not_its_own_earlier_read(self, sessions):
+        """A save that read the row before another save changed it still leaves the
+        row mirroring its Active version."""
+        async with sessions() as session:
+            service, versions = _services(session)
+            model = await service.create(_create())
+            await session.commit()
+            stale_before = versioned_values(model)
+            # Another save made v2 with new settings; this save then put the old ones back.
+            await service.update(model.id, MLModelUpdate(inference_params={"feature_defaults": {"a": 2}}))
+            model.inference_params = None
+            await session.flush()
+            await versions.record_if_changed(model.id, stale_before, VersionOrigin(source="edit"))
+            await session.commit()
+            v1, v2, v3 = await _versions(session, model.id)
+            model = await session.get(MLModel, model.id)
+
+        assert v3.inference_params is None
+        _assert_row_mirrors(model, v3)
+
+    @pytest.mark.asyncio
+    async def test_a_save_that_matches_the_active_version_makes_none(self, sessions):
+        async with sessions() as session:
+            service, versions = _services(session)
+            model = await service.create(_create())
+            stale_before = {**versioned_values(model), "features": ["old"]}
+            assert await versions.record_if_changed(model.id, stale_before, VersionOrigin(source="edit")) is None
+            assert len(await _versions(session, model.id)) == 1
+
+
+class TestFailedVersion:
+    @pytest.mark.asyncio
+    async def test_a_version_that_cannot_be_saved_leaves_the_model_as_it_was(self, sessions, monkeypatch):
+        async with sessions() as session:
+            service, versions = _services(session)
+            model = await service.create(_create())
+            model_id, old_file = model.id, model.pkl_file_id
+            monkeypatch.setattr(versions, "record_version", AsyncMock(side_effect=OSError("disk full")))
+            with pytest.raises(OSError):
+                await service.update(model_id, MLModelUpdate(pkl_file_id=str(uuid.uuid4())))
+            await session.commit()
+            model = await session.get(MLModel, model_id, populate_existing=True)
+            (v1,) = await _versions(session, model_id)
+
+        assert model.pkl_file_id == old_file
+        _assert_row_mirrors(model, v1)
+
+    @pytest.mark.asyncio
+    async def test_a_model_whose_v1_cannot_be_saved_is_not_created(self, sessions, monkeypatch):
+        async with sessions() as session:
+            service, versions = _services(session)
+            monkeypatch.setattr(versions, "record_version", AsyncMock(side_effect=OSError("disk full")))
+            created = _create()
+            with pytest.raises(OSError):
+                await service.create(created)
+            await session.commit()
+            assert await service.repository.get_by_name(created.name) is None
+
+
+class TestFileWork:
+    @pytest.mark.asyncio
+    async def test_a_settings_edit_reuses_the_files_checksum(self, sessions, no_file_reads):
+        async with sessions() as session:
+            service, _ = _services(session)
+            model = await service.create(_create())
+            no_file_reads["checksum"].reset_mock()
+            await service.update(model.id, MLModelUpdate(inference_params={"feature_defaults": {"a": 3}}))
+            await session.commit()
+            v1, v2 = await _versions(session, model.id)
+
+        no_file_reads["checksum"].assert_not_awaited()
+        assert v2.file_sha256 == v1.file_sha256 == SHA
+
+    @pytest.mark.asyncio
+    async def test_a_new_upload_is_checksummed_before_the_save(self, sessions, no_file_reads, monkeypatch):
+        order = []
+        async with sessions() as session:
+            service, _ = _services(session)
+            model = await service.create(_create())
+            checksum = no_file_reads["checksum"].side_effect
+
+            async def tracked_checksum(*args):
+                order.append("checksum")
+                return await checksum(*args)
+
+            no_file_reads["checksum"].side_effect = tracked_checksum
+            update = service.repository.update
+
+            async def tracked_update(*args):
+                order.append("save")
+                return await update(*args)
+
+            monkeypatch.setattr(service.repository, "update", tracked_update)
+            await service.update(model.id, MLModelUpdate(pkl_file_id=str(uuid.uuid4())))
+            await session.commit()
+            _, v2 = await _versions(session, model.id)
+
+        assert order == ["checksum", "save"]
+        assert v2.file_sha256 == SHA
+
+    @pytest.mark.asyncio
+    async def test_a_local_file_is_copied_once_while_it_is_unchanged(self, sessions, no_file_reads):
+        (no_file_reads["local"] / "synthetic.pkl").write_bytes(b"run")
+        path = os.path.join(ML_MODELS_DIR, "synthetic.pkl")
+        async with sessions() as session:
+            service, _ = _services(session)
+            model = await service.create(_create(pkl_file_id=None, pkl_file=path))
+            for n in range(2):
+                await service.update(model.id, MLModelUpdate(inference_params={"feature_defaults": {"a": n}}))
+            await session.commit()
+            versions = await _versions(session, model.id)
+
+        assert len(versions) == 3
+        assert {v.pkl_file for v in versions} == {versions[0].pkl_file}
+        assert len(os.listdir(os.path.dirname(versions[0].pkl_file))) == 1
+
+
+class TestDelete:
+    @pytest.mark.asyncio
+    async def test_deleting_a_model_removes_its_earlier_versions_files(self, sessions, no_file_reads, monkeypatch):
+        from app.dependencies import injector as injector_module
+
+        file_manager = AsyncMock()
+        monkeypatch.setattr(injector_module.injector, "get", lambda cls: file_manager)
+        async with sessions() as session:
+            service, _ = _services(session)
+            model = await service.create(_create())
+            first_file = model.pkl_file_id
+            shared = await service.create(_create(pkl_file_id=first_file))  # another model uses it too
+            await service.update(model.id, MLModelUpdate(pkl_file_id=str(uuid.uuid4())))
+            second_file = model.pkl_file_id
+            await service.update(model.id, MLModelUpdate(pkl_file_id=str(uuid.uuid4())))
+            await service.delete(model.id)
+            await session.commit()
+
+        deleted = [call.args[0] for call in file_manager.delete_file.await_args_list]
+        assert str(second_file) in deleted  # only an earlier version used it
+        assert str(first_file) not in deleted  # still the other model's file
+        assert shared.pkl_file_id == first_file
+
+    @pytest.mark.asyncio
+    async def test_deleting_a_local_model_removes_its_version_copies(self, sessions, no_file_reads):
+        (no_file_reads["local"] / "synthetic.pkl").write_bytes(b"run")
+        async with sessions() as session:
+            service, _ = _services(session)
+            model = await service.create(_create(pkl_file_id=None, pkl_file=os.path.join(ML_MODELS_DIR, "synthetic.pkl")))
+            folder = os.path.dirname(model.pkl_file)
+            assert os.path.isdir(folder)
+            await service.delete(model.id)
+            await session.commit()
+        assert not os.path.exists(folder)
+
+    @pytest.mark.asyncio
+    async def test_a_delete_that_rolls_back_keeps_the_version_copies(self, sessions, no_file_reads):
+        (no_file_reads["local"] / "synthetic.pkl").write_bytes(b"run")
+        async with sessions() as session:
+            service, _ = _services(session)
+            model = await service.create(_create(pkl_file_id=None, pkl_file=os.path.join(ML_MODELS_DIR, "synthetic.pkl")))
+            await session.commit()
+            folder = os.path.dirname(model.pkl_file)
+            await service.delete(model.id)
+            await session.rollback()
+        assert os.path.isdir(folder)
+
+
+    @pytest.mark.asyncio
+    async def test_deleting_a_local_model_removes_the_file_it_was_registered_from(
+        self, sessions, no_file_reads, monkeypatch
+    ):
+        monkeypatch.setattr(models_module, "is_in_ml_models_dir", lambda path: True)
+        registered = no_file_reads["local"] / "synthetic.pkl"
+        registered.write_bytes(b"run")
+        async with sessions() as session:
+            service, _ = _services(session)
+            model = await service.create(_create(pkl_file_id=None, pkl_file=os.path.join(ML_MODELS_DIR, "synthetic.pkl")))
+            (v1,) = await _versions(session, model.id)
+            assert v1.source_pkl_file == str(registered)
+            await session.commit()
+            model_id = model.id
+            await service.delete(model_id)
+            await session.rollback()
+            assert registered.exists()  # a delete that rolls back keeps it
+            await service.delete(model_id)
+            await session.commit()
+        assert not registered.exists()
+
+    @pytest.mark.asyncio
+    async def test_a_registered_file_another_model_was_saved_from_is_kept(self, sessions, no_file_reads, monkeypatch):
+        monkeypatch.setattr(models_module, "is_in_ml_models_dir", lambda path: True)
+        registered = no_file_reads["local"] / "synthetic.pkl"
+        registered.write_bytes(b"run")
+        path = os.path.join(ML_MODELS_DIR, "synthetic.pkl")
+        async with sessions() as session:
+            service, _ = _services(session)
+            model = await service.create(_create(pkl_file_id=None, pkl_file=path))
+            await service.create(_create(pkl_file_id=None, pkl_file=path))
+            await service.delete(model.id)
+            await session.commit()
+        assert registered.exists()
+
+
+class TestCopyFailure:
+    @pytest.mark.asyncio
+    async def test_a_failed_copy_still_saves_the_model_with_its_file_in_place(self, sessions, no_file_reads, monkeypatch):
+        (no_file_reads["local"] / "synthetic.pkl").write_bytes(b"run")
+        path = os.path.join(ML_MODELS_DIR, "synthetic.pkl")
+
+        def disk_full(*_):
+            raise OSError(28, "No space left on device")
+
+        monkeypatch.setattr(versions_module.shutil, "copyfile", disk_full)
+        async with sessions() as session:
+            service, versions = _services(session)
+            model = await service.create(_create(pkl_file_id=None, pkl_file=path))
+            await session.commit()
+            [version] = await versions.list_versions(model.id)
+
+        assert model.pkl_file == path
+        assert version.pkl_file == path
+
+
+def _training(run=None, sha=SHA):
+    return VersionOrigin(source="training", pipeline_run_id=run.id if run else None, file_sha256=sha)
+
+
+class TestCandidates:
+    """A pipeline run keeps its result as a candidate; only activating it changes the model."""
+
+    @pytest.mark.asyncio
+    async def test_retrains_add_candidates_and_leave_the_active_version_and_row(self, sessions, no_file_reads):
+        async with sessions() as session:
+            service, _ = _services(session)
+            model = await service.create(_create(), training_metrics={"r2": 0.7})
+            await session.commit()
+            served = (model.pkl_file_id, model.updated_at, model.active_version_id)
+            for r2 in (0.8, 0.6):
+                await service.register_candidate(
+                    model.id,
+                    MLModelUpdate(features=["a", "b"], target_variable="y", pkl_file_id=str(uuid.uuid4()), pkl_file=None),
+                    _training(await _pipeline_run(session, model.id)),
+                    training_metrics={"r2": r2},
+                )
+                await session.commit()
+            model = await service.get_by_id(model.id)
+            await session.refresh(model)
+            v1, v2, v3 = await _versions(session, model.id)
+
+        assert (model.pkl_file_id, model.updated_at, model.active_version_id) == served
+        assert model.training_metrics == {"r2": 0.7}
+        assert [v.version_number for v in (v1, v2, v3)] == [1, 2, 3]
+        assert [v.stage for v in (v1, v2, v3)] == ["candidate"] * 3
+        assert (v2.training_metrics, v3.training_metrics) == ({"r2": 0.8}, {"r2": 0.6})
+        assert (v2.source, v2.score_status) == ("training", "scored")
+        _assert_row_mirrors(model, v1)
+
+    @pytest.mark.asyncio
+    async def test_a_candidate_takes_unchanged_inputs_from_the_model(self, sessions, no_file_reads):
+        async with sessions() as session:
+            service, _ = _services(session)
+            model = await service.create(_create(inference_params={"feature_defaults": {"a": 1}}))
+            new_file = str(uuid.uuid4())
+            run = await _pipeline_run(session, model.id)
+            candidate = await service.register_candidate(model.id, MLModelUpdate(pkl_file_id=new_file), _training(run))
+            await session.commit()
+
+        assert (str(candidate.pkl_file_id), candidate.features, candidate.target_variable) == (new_file, ["a", "b"], "y")
+        assert candidate.inference_params == {"feature_defaults": {"a": 1}}
+        # A new file without scores has none: the model's scores belong to its own file.
+        assert (candidate.training_metrics, candidate.score_status) == (None, "not_scored")
+
+    @pytest.mark.asyncio
+    async def test_a_candidate_that_fails_the_file_check_stores_nothing(self, sessions, no_file_reads, monkeypatch):
+        async with sessions() as session:
+            service, _ = _services(session)
+            model = await service.create(_create())
+            await session.commit()
+            monkeypatch.setattr(
+                models_module,
+                "validate_model_artifact_registration",
+                AsyncMock(side_effect=AppException(error_key=ErrorKey.ML_MODEL_ARTIFACT_INVALID)),
+            )
+            with pytest.raises(AppException):
+                await service.register_candidate(
+                    model.id, MLModelUpdate(features=["a", "c"], pkl_file_id=str(uuid.uuid4())), _training()
+                )
+            await session.commit()
+            versions = await _versions(session, model.id)
+        assert [v.version_number for v in versions] == [1]
+
+    @pytest.mark.asyncio
+    async def test_a_candidate_names_its_pipeline_run(self, sessions, no_file_reads):
+        async with sessions() as session:
+            service, versions = _services(session)
+            model = await service.create(_create())
+            run = await _pipeline_run(session, model.id)
+            candidate = await service.register_candidate(
+                model.id, MLModelUpdate(pkl_file_id=str(uuid.uuid4())), _training(run)
+            )
+            await session.commit()
+            found = await versions.repository.get_for_run(model.id, run.id)
+        assert candidate.pipeline_run_id == run.id
+        assert found.id == candidate.id
+
+
+    @pytest.mark.asyncio
+    async def test_a_candidate_needs_a_pipeline_run_of_its_model(self, sessions, no_file_reads):
+        # Only Promote on its run activates a candidate: one with no run, or another
+        # model's run, could never be promoted, so nothing is stored.
+        async with sessions() as session:
+            service, _ = _services(session)
+            model = await service.create(_create())
+            other = await service.create(_create(name=f"other {uuid.uuid4().hex[:6]}"))
+            others_run = await _pipeline_run(session, other.id)
+            await session.commit()
+            for origin in (_training(), _training(others_run)):
+                with pytest.raises(AppException) as excinfo:
+                    await service.register_candidate(model.id, MLModelUpdate(pkl_file_id=str(uuid.uuid4())), origin)
+                assert excinfo.value.error_key == ErrorKey.ML_PIPELINE_RUN_NOT_PROMOTABLE
+            await session.commit()
+            versions = await _versions(session, model.id)
+        assert [v.version_number for v in versions] == [1]
+
+class TestFailedRunCandidates:
+    @pytest.mark.asyncio
+    async def test_a_failed_runs_candidates_are_retired_but_never_the_active_version(self, sessions, no_file_reads):
+        async with sessions() as session:
+            service, versions = _services(session)
+            model = await service.create(_create())
+            run, other_run = await _pipeline_run(session, model.id), await _pipeline_run(session, model.id)
+            failed = await service.register_candidate(model.id, MLModelUpdate(pkl_file_id=str(uuid.uuid4())), _training(run))
+            kept = await service.register_candidate(
+                model.id, MLModelUpdate(pkl_file_id=str(uuid.uuid4())), _training(other_run)
+            )
+            # A version of the failed run that is Active (activated before it failed) stays.
+            active = await service.register_candidate(model.id, MLModelUpdate(pkl_file_id=str(uuid.uuid4())), _training(run))
+            await versions.activate(model.id, active.id)
+            await session.commit()
+
+            assert await versions.retire_run_candidates(run.id) == 1
+            await session.commit()
+            for v in (failed, kept, active):
+                await session.refresh(v)
+            model = await service.get_by_id(model.id)
+
+        assert (failed.stage, kept.stage, active.stage) == ("retired", "candidate", "candidate")
+        assert model.active_version_id == active.id
+
+    @pytest.mark.asyncio
+    async def test_the_pipeline_task_retires_them_and_a_failure_there_doesnt_block_the_failed_status(
+        self, sessions, no_file_reads, monkeypatch
+    ):
+        from app.tasks import ml_model_pipeline_tasks as tasks
+
+        async with sessions() as session:
+            service, _ = _services(session)
+            model = await service.create(_create())
+            run = await _pipeline_run(session, model.id)
+            candidate = await service.register_candidate(model.id, MLModelUpdate(pkl_file_id=str(uuid.uuid4())), _training(run))
+            await session.commit()
+
+            await tasks._retire_failed_run_candidates(session, run.id)
+            await session.commit()
+            await session.refresh(candidate)
+            assert candidate.stage == "retired"
+
+            monkeypatch.setattr(
+                MLModelVersionsRepository, "retire_run_candidates", AsyncMock(side_effect=RuntimeError("db hiccup"))
+            )
+            await tasks._retire_failed_run_candidates(session, run.id)
+            run.error_message = "still saved"
+            await session.commit()
+            await session.refresh(run)
+        assert run.error_message == "still saved"
+
+
+    @pytest.mark.asyncio
+    async def test_a_run_whose_worker_was_lost_has_its_candidates_retired(self, sessions, no_file_reads, monkeypatch):
+        # A killed worker's run is redelivered (acks_late) and failed as abandoned;
+        # the candidate it saved before dying is retired then.
+        from app.repositories.ml_model_pipeline import MLModelPipelineRunRepository
+        from app.tasks import ml_model_pipeline_tasks as tasks
+
+        monkeypatch.setattr(tasks, "_notify_run_failed", lambda *a, **k: None)
+        async with sessions() as session:
+            service, _ = _services(session)
+            model = await service.create(_create())
+            run = await _pipeline_run(session, model.id)
+            candidate = await service.register_candidate(model.id, MLModelUpdate(pkl_file_id=str(uuid.uuid4())), _training(run))
+            await session.commit()
+
+            await tasks._fail_abandoned_run(MLModelPipelineRunRepository(session), session, run.id, "tenant")
+            await session.refresh(candidate)
+            await session.refresh(run)
+        assert candidate.stage == "retired"
+        assert str(getattr(run.status, "value", run.status)).lower() == "failed"
+
+    @pytest.mark.asyncio
+    async def test_the_pipeline_task_saves_what_the_run_wrote_before_marking_it(self, monkeypatch):
+        # Train Model writes its candidate through the task's request-scoped session;
+        # it is committed before the run is marked, so a failed run can retire it and
+        # a completed run is never promotable before its candidate exists.
+        from app.core.utils import db_connection_utils
+        from app.tasks import ml_model_pipeline_tasks as tasks
+
+        commit, rollback = AsyncMock(), AsyncMock()
+        monkeypatch.setattr(db_connection_utils, "commit_scope_session", commit)
+        monkeypatch.setattr(db_connection_utils, "rollback_scope_session", rollback)
+        assert await tasks._commit_run_writes(uuid.uuid4()) is True
+        commit.assert_awaited_once()
+        rollback.assert_not_awaited()
+
+        commit.side_effect = RuntimeError("connection lost")
+        # Reported, so the run is marked FAILED instead of COMPLETED without its model.
+        assert await tasks._commit_run_writes(uuid.uuid4()) is False
+        rollback.assert_awaited_once()
+
+def _promote_service(session):
+    from unittest.mock import MagicMock
+
+    from app.repositories.ml_model_pipeline import MLModelPipelineConfigRepository, MLModelPipelineRunRepository
+    from app.repositories.workflow import WorkflowRepository
+    from app.services.ml_model_pipeline import MLModelPipelineRunService
+
+    models, _ = _services(session)
+    manager = MagicMock()
+    service = MLModelPipelineRunService(
+        run_repository=MLModelPipelineRunRepository(session),
+        config_repository=MLModelPipelineConfigRepository(session),
+        model_repository=MLModelsRepository(session),
+        model_service=models,
+        model_manager=manager,
+        workflow_repository=WorkflowRepository(session),
+    )
+    return service, models, manager
+
+
+async def _trained_run(session, models, model, r2=0.9, inference_params=None):
+    """A completed pipeline run that registered a candidate, as Train Model does."""
+    run = await _pipeline_run(session, model.id)
+    file_id = str(uuid.uuid4())
+    candidate = await models.register_candidate(
+        model.id,
+        MLModelUpdate(features=["a", "b"], target_variable="y", pkl_file_id=file_id, pkl_file=None,
+                      **({"inference_params": inference_params} if inference_params is not None else {})),
+        _training(run),
+        training_metrics={"r2": r2},
+    )
+    run.execution_output = {"output": {
+        "success": True, "pkl_file_id": file_id, "model_file_path": "ml_models/t/m.pkl",
+        "feature_columns": ["a", "b"], "target_column": "y", "metrics": {"r2": r2}, "model_type": "linear_regression",
+    }}
+    await session.flush()
+    return run, candidate
+
+
+class TestPromoteCandidate:
+    @pytest.mark.asyncio
+    async def test_promote_makes_the_runs_candidate_active_without_a_new_version(self, sessions, no_file_reads):
+        from app.schemas.ml_model_pipeline import MLModelPipelineRunPromote
+
+        async with sessions() as session:
+            service, models, manager = _promote_service(session)
+            model = await models.create(_create(), training_metrics={"r2": 0.7})
+            run, candidate = await _trained_run(session, models, model)
+            await session.commit()
+
+            result = await service.promote_run(model.id, run.id, MLModelPipelineRunPromote())
+            await session.commit()
+            model = await models.get_by_id(model.id)
+            await session.refresh(model)
+            v1, v2 = await _versions(session, model.id)
+
+        assert result["model_updated"] is True
+        assert model.active_version_id == candidate.id == v2.id
+        assert v1.stage == "retired"
+        _assert_row_mirrors(model, v2)
+        assert model.training_metrics == {"r2": 0.9}
+        manager.invalidate_model.assert_called_once_with(model.id)
+
+    @pytest.mark.asyncio
+    async def test_inference_settings_edited_after_the_run_still_apply(self, sessions, no_file_reads):
+        from app.schemas.ml_model_pipeline import MLModelPipelineRunPromote
+
+        async with sessions() as session:
+            service, models, _ = _promote_service(session)
+            model = await models.create(_create())
+            run, candidate = await _trained_run(session, models, model)
+            # The user sets a default for "a" after the run trained.
+            await models.update(model.id, MLModelUpdate(inference_params={"featureDefaults": {"a": 5}}))
+            await session.commit()
+
+            await service.promote_run(model.id, run.id, MLModelPipelineRunPromote())
+            await session.commit()
+            model = await models.get_by_id(model.id)
+            await session.refresh(model)
+            versions = await _versions(session, model.id)
+
+        assert (str(model.pkl_file_id), model.training_metrics) == (str(candidate.pkl_file_id), {"r2": 0.9})
+        assert model.inference_params["featureDefaults"] == {"a": 5}
+        # v1 upload, v2 candidate, v3 the edit, v4 the edit on top of the promoted candidate
+        assert [v.source for v in versions] == ["upload", "training", "edit", "edit"]
+        _assert_row_mirrors(model, versions[-1])
+
+    @pytest.mark.asyncio
+    async def test_promote_without_metrics_takes_the_runs_file_but_not_its_scores(self, sessions, no_file_reads):
+        from app.schemas.ml_model_pipeline import MLModelPipelineRunPromote
+
+        async with sessions() as session:
+            service, models, manager = _promote_service(session)
+            model = await models.create(_create(), training_metrics={"r2": 0.7})
+            run, candidate = await _trained_run(session, models, model)
+            await session.commit()
+
+            result = await service.promote_run(model.id, run.id, MLModelPipelineRunPromote(update_metrics=False))
+            await session.commit()
+            model = await models.get_by_id(model.id)
+            await session.refresh(model)
+            versions = await _versions(session, model.id)
+            await session.refresh(candidate)
+
+        assert result["model_updated"] is True
+        assert str(model.pkl_file_id) == str(candidate.pkl_file_id)
+        # Neither the run's scores nor the previous file's.
+        assert not model.training_metrics
+        # The candidate keeps the scores it trained with; the edit on top has none.
+        assert candidate.training_metrics == {"r2": 0.9}
+        assert [v.source for v in versions] == ["upload", "training", "edit"]
+        assert model.active_version_id == versions[-1].id
+        _assert_row_mirrors(model, versions[-1])
+        manager.invalidate_model.assert_called_once_with(model.id)
+
+    @pytest.mark.asyncio
+    async def test_a_run_with_no_feature_list_keeps_settings_edited_after_it(self, sessions, no_file_reads):
+        from app.schemas.ml_model_pipeline import MLModelPipelineRunPromote
+
+        async with sessions() as session:
+            service, models, _ = _promote_service(session)
+            model = await models.create(_create())
+            run, candidate = await _trained_run(session, models, model)
+            del run.execution_output["output"]["feature_columns"]
+            sa.orm.attributes.flag_modified(run, "execution_output")
+            await models.update(model.id, MLModelUpdate(inference_params={"featureDefaults": {"a": 5}}))
+            await session.commit()
+
+            await service.promote_run(model.id, run.id, MLModelPipelineRunPromote())
+            await session.commit()
+            model = await models.get_by_id(model.id)
+            await session.refresh(model)
+            versions = await _versions(session, model.id)
+
+        assert str(model.pkl_file_id) == str(candidate.pkl_file_id)
+        assert model.inference_params == {"featureDefaults": {"a": 5}}
+        _assert_row_mirrors(model, versions[-1])
+
+    @pytest.mark.asyncio
+    async def test_promote_retires_older_candidates_but_not_newer_ones(self, sessions, no_file_reads):
+        from app.schemas.ml_model_pipeline import MLModelPipelineRunPromote
+
+        async with sessions() as session:
+            service, models, _ = _promote_service(session)
+            model = await models.create(_create())
+            _, older = await _trained_run(session, models, model, r2=0.8)
+            run, promoted = await _trained_run(session, models, model, r2=0.9)
+            _, newer = await _trained_run(session, models, model, r2=0.7)
+            await session.commit()
+
+            await service.promote_run(model.id, run.id, MLModelPipelineRunPromote())
+            await session.commit()
+            for version in (older, promoted, newer):
+                await session.refresh(version)
+            model = await models.get_by_id(model.id)
+            await session.refresh(model)
+
+        assert model.active_version_id == promoted.id
+        assert (older.stage, newer.stage) == ("retired", "candidate")
+
+    @pytest.mark.asyncio
+    async def test_promote_finds_the_runs_version_that_holds_its_file(self, sessions, no_file_reads):
+        from app.schemas.ml_model_pipeline import MLModelPipelineRunPromote
+
+        async with sessions() as session:
+            service, models, _ = _promote_service(session)
+            model = await models.create(_create())
+            run, first = await _trained_run(session, models, model)
+            # A second Train Model node for the same model in the same run.
+            await models.register_candidate(
+                model.id,
+                MLModelUpdate(features=["a", "b"], target_variable="y", pkl_file_id=str(uuid.uuid4()), pkl_file=None),
+                _training(run),
+                training_metrics={"r2": 0.5},
+            )
+            await session.commit()
+
+            await service.promote_run(model.id, run.id, MLModelPipelineRunPromote())
+            await session.commit()
+            model = await models.get_by_id(model.id)
+            await session.refresh(model)
+            versions = await _versions(session, model.id)
+
+        # The version with the run's reported file goes Active; no extra version is recorded.
+        assert model.active_version_id == first.id
+        assert len(versions) == 3
+
+
+class TestCandidateLimit:
+    @pytest.mark.asyncio
+    async def test_only_the_newest_candidates_stay_open(self, sessions, no_file_reads, monkeypatch):
+        monkeypatch.setattr(versions_module, "OPEN_CANDIDATE_LIMIT", 2)
+        async with sessions() as session:
+            service, _ = _services(session)
+            model = await service.create(_create())
+            candidates = []
+            for _ in range(3):
+                candidates.append(await service.register_candidate(
+                    model.id,
+                    MLModelUpdate(pkl_file_id=str(uuid.uuid4())),
+                    _training(await _pipeline_run(session, model.id)),
+                ))
+            await session.commit()
+            model = await service.get_by_id(model.id)
+            await session.refresh(model)
+            v1, v2, v3, v4 = await _versions(session, model.id)
+
+        # The Active v1 is never retired; of the candidates, v3 and v4 stay open.
+        assert model.active_version_id == v1.id
+        assert [v.stage for v in (v1, v2, v3, v4)] == ["candidate", "retired", "candidate", "candidate"]

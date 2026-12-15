@@ -1,7 +1,7 @@
 import os
 from uuid import UUID
 from pydantic import BaseModel, ConfigDict, Field, field_validator
-from typing import Optional
+from typing import Literal, Optional
 from datetime import datetime
 from enum import Enum
 from math import isfinite
@@ -140,6 +140,13 @@ class MLModelRead(MLModelBase):
             "means the current file has no recorded metrics; null means none were stored."
         ),
     )
+    active_version_id: Optional[UUID] = Field(
+        None,
+        description=(
+            "The model's Active version, whose file and inputs this row shows. Null only "
+            "for a model with no usable file."
+        ),
+    )
     created_at: datetime
     updated_at: datetime
     registration_notices: list[str] = Field(
@@ -154,3 +161,39 @@ class MLModelRead(MLModelBase):
     model_config = ConfigDict(
         from_attributes=True,
     )
+
+
+class MLModelVersionRead(BaseModel):
+    """One version of a model. Versions never change once made, except their stage."""
+
+    id: UUID
+    model_id: UUID
+    version_number: int
+    stage: Literal["active", "candidate", "retired"] = Field(
+        description="active when the model's pointer names this version; otherwise candidate or retired."
+    )
+    pkl_file_id: Optional[str] = None
+    pkl_file: Optional[str] = None
+    file_sha256: Optional[str] = None
+    model_type: ModelType
+    features: list[str]
+    target_variable: str
+    inference_params: Optional[dict] = None
+    training_metrics: Optional[dict] = None
+    score_status: Literal["scored", "not_scored", "migrated"]
+    score_note: Optional[str] = None
+    source: Literal["migration", "training", "upload", "edit"]
+    trained_by_workflow_id: Optional[UUID] = None
+    trained_by_workflow_version: Optional[str] = None
+    trained_by_node_id: Optional[str] = None
+    pipeline_run_id: Optional[UUID] = None
+    created_at: datetime
+    created_by: Optional[UUID] = None
+
+    model_config = ConfigDict(from_attributes=True)
+
+    @classmethod
+    def of(cls, version, active_version_id: Optional[UUID]) -> "MLModelVersionRead":
+        data = {field: getattr(version, field) for field in cls.model_fields if field != "stage"}
+        data["stage"] = "active" if version.id == active_version_id else version.stage
+        return cls(**data)

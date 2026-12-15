@@ -100,13 +100,24 @@ def _ml_service(existing=None, by_name=None):
     ml_service.get_by_id = AsyncMock(return_value=existing)
     ml_service.get_by_name = AsyncMock(return_value=by_name)
     ml_service.update = AsyncMock(return_value=existing or by_name)
+    ml_service.register_candidate = AsyncMock(
+        return_value=SimpleNamespace(id=uuid.uuid4(), version_number=2, stage="candidate")
+    )
     created = MagicMock()
     created.id = uuid.uuid4()
     ml_service.create = AsyncMock(return_value=created)
     return ml_service
 
 
+def _as_pipeline_run(node, target_model_id):
+    """A target model means a pipeline run, which also names its run (as the pipeline task does)."""
+    values = node.state.initial_values or {}
+    if target_model_id and not values.get("pipeline_run_id"):
+        node.state.initial_values = {**values, "model_id": str(target_model_id), "pipeline_run_id": str(uuid.uuid4())}
+
+
 async def _register(node, model_type, target_model_id=None, name="Churn"):
+    _as_pipeline_run(node, target_model_id)
     return await node._register_trained_model(
         name=name,
         model_type=model_type,
@@ -154,7 +165,7 @@ def test_db_enum_is_compared_by_value():
 
 
 @pytest.mark.asyncio
-async def test_update_leaves_description_and_type_alone(monkeypatch):
+async def test_a_pipeline_candidate_leaves_description_and_type_alone(monkeypatch):
     existing = _existing_model(DbModelType.RANDOM_FOREST)
     ml_service = _ml_service(existing=existing)
     _patch_dependencies(monkeypatch, ml_service)
@@ -167,7 +178,8 @@ async def test_update_leaves_description_and_type_alone(monkeypatch):
     assert warnings == []
     assert ml_model_id == str(existing.id)
     assert pkl_file_id is not None
-    update = ml_service.update.await_args.args[1]
+    ml_service.update.assert_not_awaited()
+    update = ml_service.register_candidate.await_args.args[1]
     assert "description" not in update.model_fields_set
     assert "model_type" not in update.model_fields_set
     assert update.pkl_file_id == pkl_file_id
@@ -207,13 +219,34 @@ async def test_pipeline_target_of_another_type_fails_without_uploading(monkeypat
 
 
 @pytest.mark.asyncio
-async def test_pipeline_target_lookup_failure_falls_back_and_keeps_the_file(monkeypatch):
-    ml_service = _ml_service()
+async def test_a_pipeline_run_that_cant_read_its_model_changes_no_model_and_keeps_the_file(monkeypatch):
+    # Finding a model by name instead would make the run's file Active with no
+    # Promote; the file is kept, so Promote can still use it.
+    ml_service = _ml_service(by_name=_existing_model("xgboost"))
     ml_service.get_by_id = AsyncMock(side_effect=RuntimeError("db hiccup"))
     file_manager = _patch_dependencies(monkeypatch, ml_service)
 
     ml_model_id, pkl_file_id, error, _ = await _register(
         _make_node(), "xgboost", target_model_id=str(uuid.uuid4()), name="Brand new"
+    )
+
+    assert ml_model_id is None and error
+    assert pkl_file_id == str(file_manager.create_file_from_local_path.return_value.id)
+    ml_service.update.assert_not_awaited()
+    ml_service.create.assert_not_awaited()
+    ml_service.register_candidate.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_a_target_lookup_failure_outside_a_pipeline_run_falls_back_by_name(monkeypatch):
+    ml_service = _ml_service()
+    ml_service.get_by_id = AsyncMock(side_effect=RuntimeError("db hiccup"))
+    file_manager = _patch_dependencies(monkeypatch, ml_service)
+    node = _make_node(initial_values={"model_id": str(uuid.uuid4())})  # no pipeline_run_id
+
+    ml_model_id, pkl_file_id, error, _ = await node._register_trained_model(
+        name="Brand new", model_type="xgboost", feature_columns=["x"], target_column="y",
+        local_pkl_path="/tmp/model.pkl", target_model_id=node.state.initial_values["model_id"],
     )
 
     assert error is None
@@ -278,7 +311,7 @@ async def test_a_pipeline_run_keeps_its_file_when_registering_fails(monkeypatch)
     # Promoting the run later attaches this file to the model.
     existing = _existing_model("xgboost")
     ml_service = _ml_service(existing=existing)
-    ml_service.update = AsyncMock(side_effect=RuntimeError("db hiccup"))
+    ml_service.register_candidate = AsyncMock(side_effect=RuntimeError("db hiccup"))
     file_manager = _patch_dependencies(monkeypatch, ml_service)
     file_manager.delete_file = AsyncMock()
 
@@ -400,12 +433,13 @@ class FakeRegistry:
     def __init__(self):
         self.rows = {}
         self.clock = 0
+        self.candidates = []
 
     def add(self, description, target_variable="y"):
         row = SimpleNamespace(
             id=uuid.uuid4(), name="Churn", description=description, model_type="xgboost",
             inference_params=None, target_variable=target_variable, pkl_file_id="old", updated_at=0,
-            trained_by_workflow_id=None, trained_by_node_id=None,
+            trained_by_workflow_id=None, trained_by_node_id=None, active_version_id=uuid.uuid4(),
         )
         self.rows[row.id] = row
         return row
@@ -426,11 +460,18 @@ class FakeRegistry:
         if await self.get_by_name(data.name):
             raise AppException(error_key=ErrorKey.ML_MODEL_NAME_EXISTS)
         row = SimpleNamespace(
-            **data.model_dump(), id=uuid.uuid4(), trained_by_workflow_id=None, trained_by_node_id=None
+            **data.model_dump(), id=uuid.uuid4(), trained_by_workflow_id=None, trained_by_node_id=None,
+            active_version_id=uuid.uuid4(),  # its v1
         )
         self._stamp(row, trained_by)
         self.rows[row.id] = row
         return row
+
+    async def register_candidate(self, model_id, data, version_origin, **_):
+        """A candidate is kept apart: the model row doesn't change."""
+        self.rows[model_id]
+        self.candidates.append((model_id, data, version_origin))
+        return SimpleNamespace(id=uuid.uuid4(), version_number=len(self.candidates) + 1, stage="candidate")
 
     async def update(self, model_id, data, trained_by=None, **_):
         row = self.rows[model_id]
@@ -454,6 +495,7 @@ def _run(config, node_id=NODE, initial_values=None):
 
 
 async def _train(node, name="Churn", **kwargs):
+    _as_pipeline_run(node, kwargs.get("target_model_id"))
     return await node._register_trained_model(
         name=name, model_type="xgboost", feature_columns=["x"], target_column="y",
         local_pkl_path="/tmp/model.pkl", **kwargs,
@@ -600,7 +642,7 @@ async def test_a_model_registered_by_hand_is_refused(owners):
 
 
 @pytest.mark.asyncio
-async def test_a_pipeline_run_updates_its_model_by_id_and_leaves_the_owner(owners):
+async def test_a_pipeline_run_registers_a_candidate_and_leaves_the_model(owners):
     original = owners.workflows.add(agent_id=uuid.uuid4())
     model_id, *_ = await _train(_run({"id": str(original)}))
     row = owners.registry.rows[uuid.UUID(model_id)]
@@ -609,8 +651,27 @@ async def test_a_pipeline_run_updates_its_model_by_id_and_leaves_the_owner(owner
     got, _, error, _ = await _train(pipeline_node, name="Train Model", target_model_id=model_id)
 
     assert (got, error) == (model_id, None)
-    assert row.updated_at == 2
+    assert row.updated_at == 1  # the model row, and so what Inference serves, is unchanged
     assert (row.trained_by_workflow_id, row.trained_by_node_id) == (original, NODE)
+    ((candidate_of, data, origin),) = owners.registry.candidates
+    assert candidate_of == uuid.UUID(model_id)
+    assert data.pkl_file_id != row.pkl_file_id
+    assert origin.source == "training"
+
+
+@pytest.mark.asyncio
+async def test_a_pipelines_first_run_goes_active_when_the_model_has_no_version_yet(owners):
+    # A pipeline's model before its first run has no file, so no Active version:
+    # there is nothing to keep serving, and a candidate would leave Inference empty.
+    row = owners.registry.add(f"[train-model-node:{NODE}]")
+    row.pkl_file_id, row.active_version_id = None, None
+
+    pipeline_node = _run({"id": str(owners.workflows.add())}, node_id="pipeline-node")
+    got, pkl_file_id, error, _ = await _train(pipeline_node, name="Train Model", target_model_id=str(row.id))
+
+    assert (got, error) == (str(row.id), None)
+    assert owners.registry.candidates == []
+    assert row.pkl_file_id == pkl_file_id and row.updated_at > 0
 
 
 @pytest.mark.asyncio
@@ -687,6 +748,7 @@ def _promote_service(model_type, run_model_type):
     model_repository.get_by_id = AsyncMock(return_value=model)
 
     model_service = MagicMock()
+    model_service.versions = None  # a run from before candidate versions
     model_service.update = AsyncMock(return_value=model)
 
     service = MLModelPipelineRunService(

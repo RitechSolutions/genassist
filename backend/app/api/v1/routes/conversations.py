@@ -19,6 +19,7 @@ from app.auth.dependencies_agent_security import (
 from app.auth.dependencies_conversations import (
     auth_for_conversation_update,
     permissions_for_conversation,
+    require_visible_conversation,
     socket_auth_conversation,
 )
 from app.auth.utils import get_current_auth_mode, get_current_user_id
@@ -34,6 +35,7 @@ from app.core.tenant_scope import get_tenant_context
 from app.core.turn_stream_response import stream_turn
 from app.core.utils.background_tasks import spawn
 from app.core.utils.bi_utils import increment_feedback
+from app.core.utils.html_utils import clean_disclaimer_html
 from app.core.utils.enums.conversation_status_enum import ConversationStatus
 from app.core.utils.enums.gdpr_delete_mode_enum import GdprDeleteMode
 from app.core.utils.enums.message_feedback_enum import Feedback
@@ -51,6 +53,7 @@ from app.middlewares.rate_limit_middleware import (
 from app.modules.websockets.socket_connection_manager import SocketConnectionManager
 from app.modules.websockets.socket_room_enum import SocketRoomType
 from app.schemas.agent import AgentRead
+from app.schemas.agent_response_log import AgentResponseLogSummaryRead
 from app.schemas.conversation import (
     ConversationPaginatedResponse,
     ConversationRead,
@@ -67,7 +70,7 @@ from app.schemas.conversation_transcript import (
     TranscriptSegmentFeedback,
 )
 from app.schemas.common import PaginatedResponse
-from app.schemas.filter import ConversationFilter, MessageIssueFilter, MessageIssueSummaryFilter
+from app.schemas.filter import ConversationFilter, MessageIssueFilter, MessageIssueSummaryFilter, ToolOptionsFilter
 from app.schemas.guardrails import GuardrailEventRead
 from app.schemas.message_issue import (
     IssueHistoryEvent,
@@ -79,6 +82,7 @@ from app.schemas.message_issue import (
     ReportedIssueRead,
 )
 from app.schemas.socket_principal import SocketPrincipal
+from app.schemas.tool_options import ToolOptionsRead
 from app.schemas.topic_options import TopicOptionsRead
 from app.services.agent_config import AgentConfigService
 from app.services.agent_response_log import AgentResponseLogService
@@ -269,6 +273,11 @@ async def get_agent_info(
     return json_response
 
 
+def _resolved_disclaimer_html(resolved: dict[str, str | None], agent_prefix: str) -> str | None:
+    """Translated disclaimers are stored outside the agent schema, so clean them here."""
+    return clean_disclaimer_html(resolved.get(f"{agent_prefix}.input_disclaimer_html"))
+
+
 @router.get(
     "/in-progress/agent-chat-locales",
     dependencies=[
@@ -324,7 +333,7 @@ async def get_agent_chat_locales(
         resolved = await translations_service.resolve_many_for_lang(translation_items, code)
         welcome_message = resolved.get(f"{agent_prefix}.welcome_message")
         welcome_title = resolved.get(f"{agent_prefix}.welcome_title")
-        input_disclaimer_html = resolved.get(f"{agent_prefix}.input_disclaimer_html")
+        input_disclaimer_html = _resolved_disclaimer_html(resolved, agent_prefix)
         resolved_queries = [
             resolved.get(f"{agent_prefix}.possible_queries.{idx}") or query for idx, query in enumerate(possible_queries)
         ]
@@ -399,11 +408,24 @@ async def get_topic_options(
 
 
 @router.get(
+    "/tool-options",
+    response_model=ToolOptionsRead,
+    dependencies=[Depends(auth), Depends(permissions(P.Conversation.READ))],
+)
+async def get_tool_options(
+    tool_filter: ToolOptionsFilter = Depends(),
+    service: ConversationService = Injected(ConversationService),
+):
+    return await service.get_tool_options(tool_filter)
+
+
+@router.get(
     "/{conversation_id}",
     response_model=ConversationRead,
     dependencies=[
         Depends(auth),
         Depends(permissions_for_conversation(P.Conversation.READ)),
+        Depends(require_visible_conversation),
     ],
 )
 async def get(
@@ -498,7 +520,7 @@ async def start(
 
     welcome_message = resolved.get(f"{agent_prefix}.welcome_message")
     welcome_title = resolved.get(f"{agent_prefix}.welcome_title")
-    input_disclaimer_html = resolved.get(f"{agent_prefix}.input_disclaimer_html")
+    input_disclaimer_html = _resolved_disclaimer_html(resolved, agent_prefix)
     resolved_queries = [
         resolved.get(f"{agent_prefix}.possible_queries.{idx}") or query for idx, query in enumerate(possible_queries)
     ]
@@ -1274,9 +1296,11 @@ async def add_conversation_feedback(
 
 @router.get(
     "/{conversation_id}/agent-response-logs",
+    response_model=list[AgentResponseLogSummaryRead],
     dependencies=[
         Depends(auth),
         Depends(permissions(P.Conversation.READ)),
+        Depends(require_visible_conversation),
     ],
 )
 async def get_agent_response_logs_by_conversation(
@@ -1287,21 +1311,7 @@ async def get_agent_response_logs_by_conversation(
     Return token usage and cost for each agent message in the conversation.
     Used by the Transcript dialog to display per-message costs when the switch is enabled.
     """
-    from app.schemas.filter import AgentResponseLogFilter
-
-    logs = await agent_response_log_service.get_logs_by_filter(
-        AgentResponseLogFilter(conversation_id=conversation_id, node_type=None)
-    )
-    return [
-        {
-            "transcript_message_id": str(log.transcript_message_id),
-            "input_tokens": log.input_tokens,
-            "output_tokens": log.output_tokens,
-            "total_tokens": log.total_tokens,
-            "cost_usd": float(log.cost_usd) if log.cost_usd is not None else None,
-        }
-        for log in logs
-    ]
+    return await agent_response_log_service.get_reply_summaries(conversation_id)
 
 
 @router.get(
@@ -1310,6 +1320,7 @@ async def get_agent_response_logs_by_conversation(
     dependencies=[
         Depends(auth),
         Depends(permissions(P.Conversation.READ)),
+        Depends(require_visible_conversation),
     ],
 )
 async def get_guardrail_events_by_conversation(
@@ -1329,12 +1340,13 @@ async def get_guardrail_events_by_conversation(
 async def get_agent_response_log_by_message(
     message_id: UUID,
     agent_response_log_service: AgentResponseLogService = Injected(AgentResponseLogService),
+    conversations_service: ConversationService = Injected(ConversationService),
 ):
     """
     Return the stored agent response log associated with a given transcript (message) id.
     """
     log_entry = await agent_response_log_service.get_log_for_message(message_id)
-    if not log_entry:
+    if not log_entry or not await conversations_service.is_conversation_visible(log_entry.conversation_id):
         raise AppException(ErrorKey.MESSAGE_NOT_FOUND, status_code=404)
 
     # Return a JSON-serializable view (raw_response is stored as text/json string)
@@ -1348,6 +1360,7 @@ async def get_agent_response_log_by_message(
         "output_tokens": log_entry.output_tokens,
         "total_tokens": log_entry.total_tokens,
         "cost_usd": float(log_entry.cost_usd) if log_entry.cost_usd is not None else None,
+        **agent_response_log_service.get_reply_status(log_entry),
     }
 
 

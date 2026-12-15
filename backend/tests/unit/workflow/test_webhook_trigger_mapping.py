@@ -72,6 +72,15 @@ class TestBuildTriggerInput:
         assert input_data["webhook"]["body"] == {"x": 1}
         assert "thread_id" not in input_data
 
+    def test_a_mapped_attachments_field_cannot_carry_server_file_fields(self):
+        forged = {"type": "image/png", "file_id": "f-1", "file_local_path": "/etc/passwd", "file_storage_provider": "local"}
+        env = _envelope(body={"files": [forged]})
+        input_data, errors = build_trigger_input(env, {"fieldMappings": [{"key": "attachments", "path": "body.files"}]})
+        assert errors == []
+        assert input_data["attachments"] == [{"type": "image/png", "file_id": "f-1"}]
+        # The raw payload the workflow sees under `webhook` is left as it was sent.
+        assert input_data["webhook"]["body"]["files"] == [forged]
+
     def test_message_path_sets_message_and_serialises_objects(self):
         env = _envelope(body={"text": "hello", "obj": {"a": 1}})
         input_data, _ = build_trigger_input(env, {"messagePath": "body.text"})

@@ -5,6 +5,8 @@ from fastapi import APIRouter, Depends, File, UploadFile, status
 from fastapi_injector import Injected
 
 from app.auth.dependencies import auth, permissions
+from app.core.exceptions.error_messages import ErrorKey
+from app.core.exceptions.exception_classes import AppException
 from app.core.permissions.constants import Permissions as P
 from app.core.tenant_scope import get_tenant_context
 from app.dependencies.dependency_injection import RedisString
@@ -178,7 +180,9 @@ async def write_cases_from_knowledge_base(
     """
     await service.get_suite(suite_id)
     await knowledge_service.get_by_id(data.knowledge_base_id)
-    await llm_provider_service.get_by_id(data.llm_provider_id)
+    provider = await llm_provider_service.get_by_id(data.llm_provider_id)
+    if not provider.is_active:
+        raise AppException(error_key=ErrorKey.LLM_PROVIDER_INACTIVE, status_code=status.HTTP_409_CONFLICT)
     store, tenant = _question_run_store(), get_tenant_context()
     run_id = await store.claim(tenant, str(suite_id), str(data.knowledge_base_id))
     if run_id:
@@ -189,7 +193,8 @@ async def write_cases_from_knowledge_base(
         except Exception:
             await store.finish(tenant, str(suite_id), run_id, STATUS_FAILED, NOT_STARTED_ERROR)
             raise
-    return await store.status(tenant, str(suite_id))
+    run = await store.status(tenant, str(suite_id))
+    return {**run, "started": run_id is not None}
 
 
 @router.get(

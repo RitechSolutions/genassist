@@ -1,4 +1,4 @@
-import React, { useState } from "react";
+import React, { ReactNode, useState } from "react";
 import { Check, ChevronsUpDown, Plus, X } from "lucide-react";
 import { Button } from "@/components/button";
 import { Command, CommandEmpty, CommandGroup, CommandInput, CommandItem, CommandList } from "@/components/command";
@@ -12,10 +12,22 @@ interface CategoryPickerProps {
   value: string;
   onChange: (value: string) => void;
   categories: string[];
+  maxLength?: number;
+  // How a category shows in the list and on the button.
+  renderCategory?: (name: string) => ReactNode;
 }
 
+const plainName = (name: string) => <span className="truncate">{name}</span>;
+
 /** Picks a category already in use or adds one by typing it. */
-export const CategoryPicker: React.FC<CategoryPickerProps> = ({ id, value, onChange, categories }) => {
+export const CategoryPicker: React.FC<CategoryPickerProps> = ({
+  id,
+  value,
+  onChange,
+  categories,
+  maxLength = CATEGORY_MAX_LENGTH,
+  renderCategory = plainName,
+}) => {
   const [open, setOpen] = useState(false);
   const [text, setText] = useState("");
   const { typed, isNew, shown } = pickerChoices(text, value, categories);
@@ -45,7 +57,7 @@ export const CategoryPicker: React.FC<CategoryPickerProps> = ({ id, value, onCha
           aria-expanded={open}
           className="w-full justify-between bg-background font-normal"
         >
-          <span className={cn("truncate", !value && "text-muted-foreground")}>{value || "No category"}</span>
+          {value ? renderCategory(value) : <span className="truncate text-muted-foreground">No category</span>}
           <ChevronsUpDown className="ml-2 h-4 w-4 shrink-0 opacity-50" aria-hidden="true" />
         </Button>
       </PopoverTrigger>
@@ -56,7 +68,7 @@ export const CategoryPicker: React.FC<CategoryPickerProps> = ({ id, value, onCha
           <CommandInput
             placeholder="Find or add a category"
             value={text}
-            onValueChange={(next) => setText(next.slice(0, CATEGORY_MAX_LENGTH))}
+            onValueChange={(next) => setText(next.slice(0, maxLength))}
           />
           <CommandList>
             <CommandEmpty>Type a name to add a category.</CommandEmpty>
@@ -68,7 +80,7 @@ export const CategoryPicker: React.FC<CategoryPickerProps> = ({ id, value, onCha
                     className={cn("mr-2 h-4 w-4", value === name ? "opacity-100" : "opacity-0")}
                     aria-hidden="true"
                   />
-                  <span className="truncate">{name}</span>
+                  {renderCategory(name)}
                 </CommandItem>
               ))}
               {/* After the matches, so Enter reuses a category rather than adding a near copy. */}

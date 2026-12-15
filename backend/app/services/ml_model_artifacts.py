@@ -1,4 +1,5 @@
 import asyncio
+import hashlib
 import logging
 import os
 import stat
@@ -409,6 +410,35 @@ def validate_registry_contract(
             f"The model file does not record its target, so the target {target}could not be checked against it."
         )
     return RegistryContractCheck(features=tuple(file_order), notices=tuple(notices))
+
+
+def sha256_of_file(path: str) -> str:
+    """SHA-256 of a file, read in chunks."""
+    digest = hashlib.sha256()
+    with open(path, "rb") as file:
+        for chunk in iter(lambda: file.read(1024 * 1024), b""):
+            digest.update(chunk)
+    return digest.hexdigest()
+
+
+async def artifact_sha256(pkl_file: Optional[str], pkl_file_id: Optional[str]) -> Optional[str]:
+    """SHA-256 of the file a model version points to.
+
+    An uploaded file (pkl_file_id) is read from storage, never from a local path
+    a caller could have set. A local path is read only inside the ML models folder.
+    None when there is no file to read.
+    """
+    from app.core.utils.model_validator import resolve_model_path
+
+    if pkl_file_id:
+        with tempfile.TemporaryDirectory(prefix="ml-model-checksum-") as temporary_directory:
+            temporary_path = os.path.join(temporary_directory, "model.pkl")
+            await _download_artifact(pkl_file_id, temporary_path)
+            return await asyncio.to_thread(sha256_of_file, temporary_path)
+    local_path = resolve_model_path(pkl_file)
+    if local_path and os.path.isfile(local_path):
+        return await asyncio.to_thread(sha256_of_file, local_path)
+    return None
 
 
 async def validate_model_artifact_registration(
