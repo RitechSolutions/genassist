@@ -162,7 +162,7 @@ def upgrade() -> None:
     op.create_index("ix_ml_model_versions_pipeline_run_id", "ml_model_versions", ["pipeline_run_id"])
     op.add_column("ml_models", sa.Column("active_version_id", sa.UUID(), nullable=True))
     # NOT VALID, so ml_models isn't scanned while writes to it are blocked. New rows
-    # and the backfill below are still checked; 00138 validates the rest.
+    # and the backfill below are still checked; 00139 validates the rest.
     op.execute(
         "ALTER TABLE ml_models ADD CONSTRAINT ml_models_active_version_id_fkey"
         " FOREIGN KEY (active_version_id) REFERENCES ml_model_versions (id)"

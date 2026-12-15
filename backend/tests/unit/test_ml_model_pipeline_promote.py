@@ -64,6 +64,8 @@ def _make_service(
 
     model_service = MagicMock()
     model_service.update = AsyncMock(return_value=model)
+    # Runs from before candidate versions; tests of the candidate path set versions.
+    model_service.versions = None
     model_manager = MagicMock()
 
     workflow_repository = MagicMock()

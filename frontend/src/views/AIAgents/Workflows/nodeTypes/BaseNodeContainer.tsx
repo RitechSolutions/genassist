@@ -47,6 +47,7 @@ import {
 import NodeActionsMenu from "../components/NodeActionsMenu";
 import RenameNodeDialog from "../components/RenameNodeDialog";
 import { useNodeActions } from "../context/NodeActionsContext";
+import { useReadOnlyCanvas } from "../context/ReadOnlyCanvasContext";
 
 interface BaseNodeContainerProps<T extends NodeData> {
   id: string;
@@ -82,6 +83,7 @@ const BaseNodeContainer = <T extends NodeData>({
   renderHandles,
 }: BaseNodeContainerProps<T>) => {
   const nodeDefinition = nodeRegistry.getNodeType(nodeType);
+  const readOnly = useReadOnlyCanvas();
 
   const [isTestDialogOpen, setIsTestDialogOpen] = useState(false);
   const [isDeleteDialogOpen, setIsDeleteDialogOpen] = useState(false);
@@ -251,11 +253,11 @@ const BaseNodeContainer = <T extends NodeData>({
   };
 
   useEffect(() => {
-    if (!selected) return;
+    if (!selected || readOnly) return;
     const handler = (e: KeyboardEvent) => nodeShortcutRef.current?.(e);
     window.addEventListener("keydown", handler);
     return () => window.removeEventListener("keydown", handler);
-  }, [selected]);
+  }, [selected, readOnly]);
 
   const nodeCategory = nodeDefinition?.category ?? "utils";
   // Header/frame background. Light mode keeps the soft pastel; dark mode uses a
@@ -320,6 +322,9 @@ const BaseNodeContainer = <T extends NodeData>({
     </div>
   );
 
+  // A read-only canvas still names what's missing, without the links to fix or test it.
+  const alertActions = readOnly ? {} : { onFix: onSettings, onTest: handleTest, onAiFix: aiFix };
+
   const card = (
     <div
       className={`rounded-lg ${NODE_WIDTH} self-stretch ${
@@ -345,6 +350,7 @@ const BaseNodeContainer = <T extends NodeData>({
         hasError={hasError}
         isSpecialNode={isSpecialNode}
         deactivated={isDeactivated}
+        showActions={!readOnly}
         onSettings={onSettings}
         onTest={handleTest}
         onHelpClick={() => setIsHelpDialogOpen(true)}
@@ -365,14 +371,7 @@ const BaseNodeContainer = <T extends NodeData>({
       {/* Handlers */}
       {renderHandles?.("detailed") ?? <HandlersRenderer id={id} data={data} />}
 
-      {hasError && (
-        <NodeAlert
-          missingFields={missingFields}
-          onFix={onSettings}
-          onTest={handleTest}
-          onAiFix={aiFix}
-        />
-      )}
+      {hasError && <NodeAlert missingFields={missingFields} {...alertActions} />}
     </div>
   );
 
@@ -394,7 +393,7 @@ const BaseNodeContainer = <T extends NodeData>({
     <div className="group relative" style={{ width: 144 }}>
       {/* Hover / selected action toolbar (parity with the detailed header) */}
       <div
-        className={`absolute -top-9 left-1/2 z-30 flex -translate-x-1/2 items-center gap-0.5 rounded-full border border-border bg-card/95 px-1 py-0.5 shadow-md backdrop-blur-sm nodrag nopan pointer-events-auto transition-opacity ${
+        className={`absolute -top-9 left-1/2 z-30 ${readOnly ? "hidden" : "flex"} -translate-x-1/2 items-center gap-0.5 rounded-full border border-border bg-card/95 px-1 py-0.5 shadow-md backdrop-blur-sm nodrag nopan pointer-events-auto transition-opacity ${
           selected ? "opacity-100" : "opacity-0 group-hover:opacity-100"
         }`}
       >
@@ -503,13 +502,7 @@ const BaseNodeContainer = <T extends NodeData>({
 
         {/* Not-tested / validation indicator — a small alert badge in the
             bottom-right corner; the node keeps its own centered icon. */}
-        {hasError && (
-          <CompactNodeAlert
-            missingFields={missingFields}
-            onFix={onSettings}
-            onTest={handleTest}
-          />
-        )}
+        {hasError && <CompactNodeAlert missingFields={missingFields} {...alertActions} />}
 
         {/* Handlers anchor to this tile */}
         {renderHandles?.("compact") ?? <HandlersRenderer id={id} data={data} />}

@@ -7,25 +7,38 @@ and connection overhead.
 """
 
 import asyncio
+import contextvars
+import functools
 import logging
 import os
+import socket
 import tempfile
 import urllib.parse
-import urllib.request
+from concurrent.futures import ThreadPoolExecutor
 from typing import Any, Dict, List, Optional
 
+import httpcore
+import httpx
+
 from app.core.config.settings import file_storage_settings
+from app.core.utils.web_scraping_utils import _is_blocked_ip
 from app.db.models import StorageProvider
 from app.modules.data.utils import FileTextExtractor
+from app.modules.data.utils.file_extractor import reads_extension
 from app.schemas.agent_knowledge import KBBase, KBRead
 
-from .load_result import has_text
+from .load_result import FileLinkNotAllowedError, FileTooLargeToReadError, has_text
 from .providers import KnowledgeSearchError, SearchResult
 from .providers.models import StoredDocument
 from .service import AgentRAGService, search_failure_reason
 from .utils.doc import bulk_delete_documents, format_search_results
 
 logger = logging.getLogger(__name__)
+
+# Knowledge base files are read off the request loop, two at a time, so saves cannot stack up large reads
+_FILE_READERS = ThreadPoolExecutor(max_workers=2, thread_name_prefix="kb-file-reader")
+_FILE_LINK_TIMEOUT = 30.0  # seconds
+_FILE_LINK_MAX_REDIRECTS = 5
 
 ARTICLE_SYNC_KB_TYPES = ("zendesk", "salesforce")
 FILE_SYNC_KB_TYPES = ("s3", "sharepoint", "smb_share_folder", "azure_blob", "google_bucket")
@@ -36,6 +49,7 @@ LOAD_FAILED_ERROR = "the documents could not be loaded"
 FILE_NOT_STORED_ERROR = "the file has no stored path or link"
 FILE_UNREADABLE_ERROR = "the file could not be read"
 NO_TEXT_ERROR = "no readable text"
+UNSUPPORTED_FILE_TYPE_ERROR = "file type not supported"
 
 
 EMBEDDING_STORAGE_FIELDS = ("type", "model_name", "model_id", "max_length", "normalize_embeddings")
@@ -139,6 +153,24 @@ def _stored_location(file_item: Any) -> tuple[Optional[str], bool]:
     if provider == "local" and file_item.get("file_path"):
         return file_item["file_path"], False
     return None, False
+
+
+def _storage_endpoints() -> frozenset[tuple[str, int]]:
+    """Host and port of the S3-compatible store the backend is set up with, when it is not AWS's own."""
+    configured = (
+        file_storage_settings.AWS_S3_ENDPOINT_URL,
+        os.environ.get("AWS_ENDPOINT_URL_S3"),
+    )
+    endpoints = set()
+    for url in filter(None, configured):
+        parsed = urllib.parse.urlparse(url.strip())
+        try:
+            port = parsed.port or (443 if parsed.scheme == "https" else 80)
+        except ValueError:
+            continue
+        if parsed.scheme in ("http", "https") and parsed.hostname:
+            endpoints.add((parsed.hostname.lower(), port))
+    return frozenset(endpoints)
 
 
 def _file_name(file_item: Any, location: Optional[str]) -> Optional[str]:
@@ -413,13 +445,14 @@ class AgentRAGServiceManager:
             return False
 
     async def load_knowledge_items(
-        self, knowledge_items: List[KBRead], action: str
+        self, knowledge_items: List[KBRead], action: str, store_links: frozenset[str] = frozenset()
     ) -> List[Dict[str, Any]]:
         """
         Load multiple knowledge items efficiently
 
         Args:
             knowledge_items: List of knowledge base items
+            store_links: file links the server built from stored files; only these may use the storage endpoint
 
         Returns:
             List of processing results
@@ -470,7 +503,7 @@ class AgentRAGServiceManager:
 
             for item in items:
                 try:
-                    for document in await self._item_documents(kb_id, item, extractor):
+                    for document in await self._item_documents(kb_id, item, extractor, store_links):
                         results.append(await self._store_document(service, kb_id, item, document))
                 except Exception as e:
                     logger.error(f"Error loading item {item.id}: {e}")
@@ -478,12 +511,14 @@ class AgentRAGServiceManager:
 
         return results
 
-    async def _item_documents(self, kb_id: str, item: Any, extractor: FileTextExtractor) -> List[Dict[str, Any]]:
+    async def _item_documents(
+        self, kb_id: str, item: Any, extractor: FileTextExtractor, store_links: frozenset[str] = frozenset()
+    ) -> List[Dict[str, Any]]:
         """The documents of a knowledge base item: one per file, otherwise its content."""
         has_files = getattr(item, "type", "") == "file" and bool(getattr(item, "files", None))
         if has_files:
             return [
-                await self._file_document(kb_id, position, file_item, extractor)
+                await self._file_document(kb_id, position, file_item, extractor, store_links)
                 for position, file_item in enumerate(item.files)
             ]
         if getattr(item, "type", "") == "url":
@@ -493,7 +528,12 @@ class AgentRAGServiceManager:
         return [{"id": f"KB:{kb_id}#content", "content": getattr(item, "content", "")}]
 
     async def _file_document(
-        self, kb_id: str, position: int, file_item: Any, extractor: FileTextExtractor
+        self,
+        kb_id: str,
+        position: int,
+        file_item: Any,
+        extractor: FileTextExtractor,
+        store_links: frozenset[str] = frozenset(),
     ) -> Dict[str, Any]:
         """A file as a document to store, or as a not-indexed entry when it cannot be read."""
         location, is_web_link = _stored_location(file_item)
@@ -503,17 +543,45 @@ class AgentRAGServiceManager:
             logger.warning(f"File item {position} missing file_path or url: {file_item}")
             return _not_indexed(document_id, FILE_NOT_STORED_ERROR, name)
         try:
-            content = await self._file_text(location, is_web_link, extractor)
+            suffix = self._reading_suffix(location, is_web_link, name)
+            # Only a link the server built for a stored file may use the configured store, which can be internal
+            store = _storage_endpoints() if is_web_link and location in store_links else frozenset()
+            content = await self._file_text(location, is_web_link, extractor, suffix, store)
+        except (FileTooLargeToReadError, FileLinkNotAllowedError) as e:
+            logger.warning(f"File {_without_query(location)} not read: {e}")
+            return _not_indexed(document_id, str(e), name)
         except Exception as e:
-            logger.error(f"Error extracting file {location}: {e}")
+            logger.error(f"Error extracting file {_without_query(location)}: {e}")
             return _not_indexed(document_id, FILE_UNREADABLE_ERROR, name)
+        is_unsupported_type = not has_text(content) and not reads_extension(suffix)
+        if is_unsupported_type:
+            return _not_indexed(document_id, UNSUPPORTED_FILE_TYPE_ERROR, name)
         return {"id": document_id, "name": name, "content": content}
 
-    async def _file_text(self, location: str, is_web_link: bool, extractor: FileTextExtractor) -> str:
-        """The text of a stored file; a linked file is downloaded first."""
+    def _reading_suffix(self, location: str, is_web_link: bool, name: Optional[str]) -> str:
+        """The extension the reader goes by: the stored path's; for a link, the uploaded name's when it has a reader."""
+        if not is_web_link:
+            return os.path.splitext(location)[1]
+        name_suffix = os.path.splitext(name or "")[1]
+        if reads_extension(name_suffix):
+            return name_suffix
+        # A stored file's link has no extension, so the uploaded name's is the last resort
+        return self._url_to_suffix(location) or name_suffix
+
+    async def _file_text(
+        self,
+        location: str,
+        is_web_link: bool,
+        extractor: FileTextExtractor,
+        suffix: str,
+        store: frozenset[tuple[str, int]] = frozenset(),
+    ) -> str:
+        """The text of a stored file, read in a reader thread; a linked file is downloaded first."""
         if is_web_link:
-            return await self._download_url_to_temp_file(location, extractor, delete_file=True)
-        return extractor.extract(path=location)
+            return await self._download_url_to_temp_file(
+                location, extractor, delete_file=True, suffix=suffix, store=store
+            )
+        return await _read_off_loop(extractor, location)
 
     async def _store_document(
         self, service: AgentRAGService, kb_id: str, item: Any, document: Dict[str, Any]
@@ -574,34 +642,130 @@ class AgentRAGServiceManager:
 
     def _url_to_suffix(self, url: str) -> str:
         """Return a file suffix from URL path (e.g. .html, .pdf) for temp file extraction."""
-        path = urllib.parse.urlparse(url).path
-        if "." in path:
-            return path[path.rindex(".") :]
-        return ""
+        last_segment = urllib.parse.urlparse(url).path.rsplit("/", 1)[-1]
+        return os.path.splitext(last_segment)[1]
 
     async def _download_url_to_temp_file(
         self,
         url: str,
         extractor: FileTextExtractor,
-        delete_file: bool = False
+        delete_file: bool = False,
+        suffix: Optional[str] = None,
+        store: frozenset[tuple[str, int]] = frozenset(),
     ) -> str:
         """Download a URL to a temporary file, extract its content, and optionally delete it."""
 
         tmp_path: str | None = None
+        if suffix is None:
+            suffix = self._url_to_suffix(url)
         try:
             # Always create a non-deleting temp file so downstream extractors
             # can safely reopen it on all platforms.
             with tempfile.NamedTemporaryFile(
                 delete=False,
-                suffix=self._url_to_suffix(url),
+                suffix=suffix,
             ) as tmp:
-                urllib.request.urlretrieve(url, tmp.name)
                 tmp_path = tmp.name
+            await _download_checked_link(url, tmp_path, store=store)
 
-            return extractor.extract(path=tmp_path)
+            return await _read_off_loop(extractor, tmp_path)
         finally:
             if delete_file and tmp_path and os.path.exists(tmp_path):
                 try:
                     os.unlink(tmp_path)
                 except OSError:
                     pass
+
+
+class _CheckedAddressBackend(httpcore.AsyncNetworkBackend):
+    """Connects only to an address that passed the check: the name is resolved once, here, and that address is used.
+
+    Checking a name and then letting the client resolve it again would let a host answer a public
+    address to the check and an internal one to the connect. TLS still checks the certificate
+    against the host name, since httpcore passes the name, not the address, to the TLS handshake.
+    The configured storage endpoint (exact host and port) is the one place allowed on an internal address.
+    """
+
+    def __init__(self, store: frozenset[tuple[str, int]] = frozenset()) -> None:
+        self._backend = httpcore.AnyIOBackend()
+        self._store = store
+
+    async def connect_tcp(self, host, port, timeout=None, local_address=None, socket_options=None):
+        last_error: Optional[Exception] = None
+        is_store = (host.lower(), port) in self._store
+        for address in await _checked_addresses(host, port, check=not is_store):
+            try:
+                return await self._backend.connect_tcp(
+                    address, port, timeout=timeout, local_address=local_address, socket_options=socket_options
+                )
+            except httpcore.ConnectError as e:
+                last_error = e
+        raise last_error or httpcore.ConnectError(f"Could not connect to {host!r}")
+
+    async def connect_unix_socket(self, path, timeout=None, socket_options=None):
+        raise FileLinkNotAllowedError()
+
+    async def sleep(self, seconds: float) -> None:
+        await self._backend.sleep(seconds)
+
+
+async def _checked_addresses(host: str, port: int, check: bool = True) -> List[str]:
+    """The addresses a host resolves to; refused when any of them is internal or otherwise blocked."""
+    loop = asyncio.get_running_loop()
+    try:
+        results = await loop.run_in_executor(None, socket.getaddrinfo, host, port, 0, socket.SOCK_STREAM)
+    except socket.gaierror as e:
+        raise httpcore.ConnectError(f"DNS resolution failed for {host!r}: {e}") from e
+    addresses = list(dict.fromkeys(sockaddr[0] for *_, sockaddr in results))
+    blocked = [address for address in addresses if check and _is_blocked_ip(address)]
+    if blocked or not addresses:
+        logger.warning(f"Refused to download a file link from {host!r}: resolves to blocked address {blocked}")
+        raise FileLinkNotAllowedError()
+    return addresses
+
+
+def _checked_address_transport(store: frozenset[tuple[str, int]] = frozenset()) -> httpx.AsyncHTTPTransport:
+    """An httpx transport that connects only to checked addresses and ignores proxy settings from the environment."""
+    transport = httpx.AsyncHTTPTransport(trust_env=False)
+    # httpx (pinned in requirements-main.txt) takes no network backend, so its connection pool is built with ours
+    transport._pool = httpcore.AsyncConnectionPool(
+        ssl_context=httpx.create_ssl_context(), network_backend=_CheckedAddressBackend(store)
+    )
+    return transport
+
+
+async def _download_checked_link(url: str, path: str, store: frozenset[tuple[str, int]] = frozenset()) -> None:
+    """Download a file link to a path; every address it or its redirects connect to is checked first."""
+    current_url = url
+    async with httpx.AsyncClient(
+        transport=_checked_address_transport(store), timeout=_FILE_LINK_TIMEOUT, follow_redirects=False, trust_env=False
+    ) as client:
+        for _ in range(_FILE_LINK_MAX_REDIRECTS + 1):
+            if urllib.parse.urlparse(current_url).scheme not in ("http", "https"):
+                logger.warning(f"Refused to download file link {_without_query(current_url)}: not http or https")
+                raise FileLinkNotAllowedError()
+            async with client.stream("GET", current_url) as response:
+                if response.is_redirect and store:
+                    # A store link does not redirect; a hop could reuse the store's open connection unchecked
+                    logger.warning(f"Refused a redirect from storage link {_without_query(current_url)}")
+                    raise FileLinkNotAllowedError()
+                if response.is_redirect:
+                    current_url = urllib.parse.urljoin(current_url, response.headers["location"])
+                    continue
+                response.raise_for_status()
+                with open(path, "wb") as f:
+                    async for chunk in response.aiter_bytes():
+                        await asyncio.to_thread(f.write, chunk)
+                return
+    raise httpx.TooManyRedirects(f"More than {_FILE_LINK_MAX_REDIRECTS} redirects", request=None)
+
+
+async def _read_off_loop(extractor: FileTextExtractor, path: str) -> str:
+    """The file's text, read in the knowledge base's own reader threads."""
+    read = functools.partial(contextvars.copy_context().run, extractor.extract, path=path)
+    return await asyncio.get_running_loop().run_in_executor(_FILE_READERS, read)
+
+
+def _without_query(location: str) -> str:
+    """The file location without its query, which for a signed storage link holds the signature."""
+    return location.split("?", 1)[0]

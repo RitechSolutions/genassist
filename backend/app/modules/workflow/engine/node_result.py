@@ -29,6 +29,9 @@ NODE_FAILURE_MARKER = "__node_failed__"
 # Failure code of a node that refused its input before acting.
 INPUT_REJECTED = "input_rejected"
 
+# Failure code of a script step whose code raised, after the steps feeding it had run.
+SCRIPT_FAILED = "script_failed"
+
 
 def node_failure(
     message: str,

@@ -65,6 +65,7 @@ export const fetchTranscripts = async (
     from_date?: string;
     to_date?: string;
     exclude_empty?: boolean;
+    replyFilters?: Record<string, string | null>;
   } = {},
 ): Promise<FetchTranscriptsResult> => {
   try {
@@ -72,7 +73,7 @@ export const fetchTranscripts = async (
       limit, skip, sentiment, hostility_neutral_max, hostility_positive_max,
       include_feedback, conversation_status, conversation_topics, conversation_subtopics, order_by, sort_direction,
       agent_id, operator_id, workflow_id, scoreFilters, from_date, to_date, exclude_empty, id_suffix,
-      custom_attributes, search,
+      custom_attributes, search, replyFilters,
     } = params;
 
     let url = "conversations/";
@@ -115,6 +116,11 @@ export const fetchTranscripts = async (
     if (scoreFilters) {
       Object.entries(scoreFilters).forEach(([key, val]) => {
         if (val !== undefined) queryParams.append(key, String(val));
+      });
+    }
+    if (replyFilters) {
+      Object.entries(replyFilters).forEach(([key, val]) => {
+        if (val !== null) queryParams.append(key, val);
       });
     }
     if (custom_attributes && Object.keys(custom_attributes).length > 0) {
@@ -300,10 +306,16 @@ export const submitConversationFeedback = async (
   }
 };
 
-export interface AgentResponseLog {
-  // Shape is backend-defined; keep flexible on the frontend.
-  // eslint-disable-next-line @typescript-eslint/no-explicit-any
-  [key: string]: any;
+export interface AgentResponseLog
+  extends Pick<
+    AgentResponseLogSummary,
+    "input_tokens" | "output_tokens" | "total_tokens" | "cost_usd" | "status" | "failed_steps" | "tool_calls"
+  > {
+  id: string;
+  conversation_id: string;
+  transcript_message_id: string;
+  raw_response: string;
+  logged_at: string | null;
 }
 
 export const fetchAgentResponseLog = async (

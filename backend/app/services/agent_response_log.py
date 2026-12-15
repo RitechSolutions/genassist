@@ -6,6 +6,7 @@ from uuid import UUID
 from injector import inject
 
 from app.core.utils.sensitive_data_utils import mask_step_credentials
+from app.db.models.agent_response_log import AgentResponseLogModel
 from app.repositories.agent_response_log import AgentResponseLogRepository
 from app.schemas.agent_response_log import AgentResponseLogSummaryRead
 from app.schemas.filter import AgentResponseLogFilter
@@ -36,6 +37,9 @@ def _with_fallback(fields: Dict[str, Any]) -> Dict[str, Any]:
         return fields
     stored = {key: value for key, value in fields.items() if value is not None}
     return {**_summary_from_raw(raw_response), **stored}
+
+
+_REPLY_STATUS_FIELDS = ("status", "failed_steps", "tool_calls")
 
 
 @inject
@@ -86,6 +90,13 @@ class AgentResponseLogService:
         Get the stored agent response log for a given transcript message id.
         """
         return await self.repo.get_by_transcript_message_id(transcript_message_id)
+
+    def get_reply_status(self, log_entry: AgentResponseLogModel) -> Dict[str, Any]:
+        fields = {key: getattr(log_entry, key) for key in _REPLY_STATUS_FIELDS}
+        if log_entry.status is None:
+            fields["unsummarised_raw_response"] = log_entry.raw_response
+        summary = _with_fallback(fields)
+        return {key: summary.get(key) for key in _REPLY_STATUS_FIELDS}
 
     async def get_reply_summaries(self, conversation_id: UUID) -> List[AgentResponseLogSummaryRead]:
         rows = await self.repo.get_reply_summary_rows(conversation_id)

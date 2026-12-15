@@ -35,6 +35,7 @@ from app.core.tenant_scope import get_tenant_context
 from app.core.turn_stream_response import stream_turn
 from app.core.utils.background_tasks import spawn
 from app.core.utils.bi_utils import increment_feedback
+from app.core.utils.html_utils import clean_disclaimer_html
 from app.core.utils.enums.conversation_status_enum import ConversationStatus
 from app.core.utils.enums.gdpr_delete_mode_enum import GdprDeleteMode
 from app.core.utils.enums.message_feedback_enum import Feedback
@@ -69,7 +70,7 @@ from app.schemas.conversation_transcript import (
     TranscriptSegmentFeedback,
 )
 from app.schemas.common import PaginatedResponse
-from app.schemas.filter import ConversationFilter, MessageIssueFilter, MessageIssueSummaryFilter
+from app.schemas.filter import ConversationFilter, MessageIssueFilter, MessageIssueSummaryFilter, ToolOptionsFilter
 from app.schemas.guardrails import GuardrailEventRead
 from app.schemas.message_issue import (
     IssueHistoryEvent,
@@ -81,6 +82,7 @@ from app.schemas.message_issue import (
     ReportedIssueRead,
 )
 from app.schemas.socket_principal import SocketPrincipal
+from app.schemas.tool_options import ToolOptionsRead
 from app.schemas.topic_options import TopicOptionsRead
 from app.services.agent_config import AgentConfigService
 from app.services.agent_response_log import AgentResponseLogService
@@ -271,6 +273,11 @@ async def get_agent_info(
     return json_response
 
 
+def _resolved_disclaimer_html(resolved: dict[str, str | None], agent_prefix: str) -> str | None:
+    """Translated disclaimers are stored outside the agent schema, so clean them here."""
+    return clean_disclaimer_html(resolved.get(f"{agent_prefix}.input_disclaimer_html"))
+
+
 @router.get(
     "/in-progress/agent-chat-locales",
     dependencies=[
@@ -326,7 +333,7 @@ async def get_agent_chat_locales(
         resolved = await translations_service.resolve_many_for_lang(translation_items, code)
         welcome_message = resolved.get(f"{agent_prefix}.welcome_message")
         welcome_title = resolved.get(f"{agent_prefix}.welcome_title")
-        input_disclaimer_html = resolved.get(f"{agent_prefix}.input_disclaimer_html")
+        input_disclaimer_html = _resolved_disclaimer_html(resolved, agent_prefix)
         resolved_queries = [
             resolved.get(f"{agent_prefix}.possible_queries.{idx}") or query for idx, query in enumerate(possible_queries)
         ]
@@ -398,6 +405,18 @@ async def get_topic_options(
     llm_analyst_service: LlmAnalystService = Injected(LlmAnalystService),
 ):
     return await llm_analyst_service.get_topic_options()
+
+
+@router.get(
+    "/tool-options",
+    response_model=ToolOptionsRead,
+    dependencies=[Depends(auth), Depends(permissions(P.Conversation.READ))],
+)
+async def get_tool_options(
+    tool_filter: ToolOptionsFilter = Depends(),
+    service: ConversationService = Injected(ConversationService),
+):
+    return await service.get_tool_options(tool_filter)
 
 
 @router.get(
@@ -501,7 +520,7 @@ async def start(
 
     welcome_message = resolved.get(f"{agent_prefix}.welcome_message")
     welcome_title = resolved.get(f"{agent_prefix}.welcome_title")
-    input_disclaimer_html = resolved.get(f"{agent_prefix}.input_disclaimer_html")
+    input_disclaimer_html = _resolved_disclaimer_html(resolved, agent_prefix)
     resolved_queries = [
         resolved.get(f"{agent_prefix}.possible_queries.{idx}") or query for idx, query in enumerate(possible_queries)
     ]
@@ -1341,6 +1360,7 @@ async def get_agent_response_log_by_message(
         "output_tokens": log_entry.output_tokens,
         "total_tokens": log_entry.total_tokens,
         "cost_usd": float(log_entry.cost_usd) if log_entry.cost_usd is not None else None,
+        **agent_response_log_service.get_reply_status(log_entry),
     }
 
 
