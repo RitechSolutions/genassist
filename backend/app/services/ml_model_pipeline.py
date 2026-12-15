@@ -441,7 +441,9 @@ class MLModelPipelineRunService:
             # roll back.
             # Inference settings edited on the model since the run trained still
             # apply: promote() adds them as an edit on top of the run's version.
-            if active_before != candidate.id:
+            # A run whose file the model already serves (its version, or such an
+            # edit on top of it, is Active: Promote pressed again) records nothing.
+            if active_before != candidate.id and not run_file_is_current:
                 await versions.promote(
                     model_id, candidate.id, pipeline_run_id=run_id, confirm=promote_data.confirm
                 )
