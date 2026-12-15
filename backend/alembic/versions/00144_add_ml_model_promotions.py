@@ -9,11 +9,18 @@ Entries are an audit record: a trigger refuses UPDATE and DELETE, and the keys
 to models and versions don't cascade (models are soft-deleted). A new table
 only; existing tables are not touched.
 
+Runs while the old pods still serve traffic. Its foreign keys lock the three
+tables they reference (ml_models, ml_model_versions, ml_model_pipeline_runs),
+which the app writes in both orders, so taking them one by one could deadlock
+with a request. All locks are taken first, with waits shorter than Postgres's
+deadlock check (see _lock_up_front, as in 00128).
+
 Revision ID: 6d2a9e4b1c73
 Revises: 6c2e9f4a8b13
 Create Date: 2026-12-14 11:00:00.000000
 """
 
+import time
 from typing import Sequence, Union
 
 import sqlalchemy as sa
@@ -36,7 +43,47 @@ APPEND_ONLY_SQL = (
 )
 
 
+_REFERENCED = ("ml_models", "ml_model_versions", "ml_model_pipeline_runs")
+
+_LOCK_NOT_AVAILABLE = "55P03"
+_LOCK_WAIT_MS = 500  # below Postgres's default deadlock_timeout (1s)
+_LOCK_WAIT_HOLDING_MS = 150  # per lock, while the first table is already held
+_LOCK_PAUSE_SECONDS = 0.2
+_LOCK_PATIENCE_SECONDS = 45
+
+
+def _lock_up_front(mode: str, tables: tuple) -> None:
+    """Take every lock this migration needs before changing anything.
+
+    Each wait is capped below Postgres's deadlock check (deadlock_timeout, 1s by
+    default): if a request holds a lock needed here, the attempt gives up and its
+    savepoint releases whatever it took, so Postgres never has to kill a request.
+    The first table is waited for longest, while nothing is held yet; the others
+    get a short wait, so a failed attempt holds the first table only briefly.
+    Attempts repeat for _LOCK_PATIENCE_SECONDS; after that the 55P03 goes to the
+    runner, which retries the whole migration. Once the locks are held, no
+    statement below waits for another.
+    """
+    bind = op.get_bind()
+    first, rest = tables[0], tables[1:]
+    deadline = time.monotonic() + _LOCK_PATIENCE_SECONDS
+    while True:
+        try:
+            with bind.begin_nested():
+                op.execute(f"SET LOCAL lock_timeout = '{_LOCK_WAIT_MS}ms'")
+                op.execute(f"LOCK TABLE {first} IN {mode} MODE")
+                op.execute(f"SET LOCAL lock_timeout = '{_LOCK_WAIT_HOLDING_MS}ms'")
+                op.execute(f"LOCK TABLE {', '.join(rest)} IN {mode} MODE")
+            return
+        except sa.exc.DBAPIError as error:
+            if getattr(error.orig, "pgcode", None) != _LOCK_NOT_AVAILABLE or time.monotonic() >= deadline:
+                raise
+            time.sleep(_LOCK_PAUSE_SECONDS)
+
+
 def upgrade() -> None:
+    # Adding a foreign key takes SHARE ROW EXCLUSIVE on the table it references.
+    _lock_up_front("SHARE ROW EXCLUSIVE", _REFERENCED)
     op.create_table(
         "ml_model_promotions",
         sa.Column("id", sa.UUID(), nullable=False),
@@ -79,6 +126,9 @@ def upgrade() -> None:
 
 
 def downgrade() -> None:
+    # Dropping the table drops its foreign keys, which needs ACCESS EXCLUSIVE on
+    # the tables they reference.
+    _lock_up_front("ACCESS EXCLUSIVE", ("ml_model_promotions",) + _REFERENCED)
     op.drop_index("ix_ml_model_promotions_model_created", table_name="ml_model_promotions")
     op.drop_table("ml_model_promotions")  # drops its trigger too
     op.execute("DROP FUNCTION IF EXISTS ml_model_promotions_append_only()")
