@@ -3249,14 +3249,16 @@ class TrainModelNode(BaseNode):
             if (
                 existing is not None
                 and getattr(existing, "active_version_id", None)
-                and (pipeline_target is not None or await _ml_redesign_on())
+                and (self._pipeline_run_id() is not None or await _ml_redesign_on())
             ):
                 # A retrain keeps its result as a candidate: the model's Active
                 # version, and so what Inference serves, changes only when
                 # someone promotes the version (or its run). Pipeline runs always
                 # work this way (their runs have Promote). A workflow run does
                 # only with the ML redesign switch on, which shows Promote on the
-                # model's versions; with it off, it goes Active below, as before.
+                # model's versions; with it off, it goes Active below, as before,
+                # also when the run was given the model (model_id) without being
+                # a pipeline run.
                 # A model with no Active version yet has nothing to keep serving,
                 # so it goes Active below too.
                 if trained_by is not None and _owner(existing) != _owner_key(trained_by):
