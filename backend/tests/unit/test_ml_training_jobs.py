@@ -30,8 +30,8 @@ from app.modules.workflow.engine.workflow_engine import WorkflowEngine
 from app.modules.workflow.engine.workflow_state import WorkflowState
 from app.tasks import ml_training_job_tasks
 
-# The test routes take the request first; no X-Keepalive header runs them inline.
-NO_KEEPALIVE = SimpleNamespace(headers={})
+# The test routes take the request first; no keepalive query param runs them inline.
+NO_KEEPALIVE = SimpleNamespace(query_params={})
 
 
 class FakeRedis:
