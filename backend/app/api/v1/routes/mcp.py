@@ -11,7 +11,7 @@ from mcp.server import Server
 from mcp.server.sse import SseServerTransport
 from mcp.shared.exceptions import McpError
 from mcp.types import TextContent
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, SerializerFunctionWrapHandler, model_serializer
 from starlette.responses import Response as StarletteResponse
 from starlette.types import Receive, Scope, Send
 
@@ -247,6 +247,15 @@ class JSONRPCResponse(BaseModel):
     error: Optional[Dict[str, Any]] = Field(default=None, description="Error information")
 
     model_config = ConfigDict(extra="forbid")
+
+    # MCP clients such as Claude Code reject a reply that carries result or error as null.
+    @model_serializer(mode="wrap")
+    def _omit_null_outcome(self, handler: SerializerFunctionWrapHandler):
+        data = handler(self)
+        for key in ("result", "error"):
+            if data.get(key) is None:
+                data.pop(key, None)
+        return data
 
 
 class MCPToolCallRequest(BaseModel):

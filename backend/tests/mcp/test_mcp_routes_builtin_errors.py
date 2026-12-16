@@ -55,7 +55,7 @@ def test_a_refused_built_in_call_is_a_tool_error_on_json_rpc_and_a_400_on_rest(c
     client = client_raising(BuiltinToolError("from_date must be a date like 2026-11-01"))
 
     rpc = _jsonrpc_call(client).json()
-    assert rpc["error"] is None
+    assert "error" not in rpc
     assert rpc["result"] == {
         "content": [{"type": "text", "text": "from_date must be a date like 2026-11-01"}],
         "isError": True,
@@ -70,7 +70,7 @@ def test_a_plain_value_error_still_answers_not_found(client_raising):
     client = client_raising(ValueError("Tool 'x' not found or not exposed by this server"))
 
     rpc = _jsonrpc_call(client).json()
-    assert rpc["result"] is None
+    assert "result" not in rpc
     assert rpc["error"] == {"code": -32601, "message": "Tool 'x' not found or not exposed by this server"}
 
     rest = _rest_call(client)
