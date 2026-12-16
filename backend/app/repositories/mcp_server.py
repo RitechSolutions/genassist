@@ -29,6 +29,7 @@ class MCPServerRepository(DbRepository[MCPServerModel]):
         description: Optional[str] = None,
         is_active: int = 1,
         workflows: Optional[List[dict]] = None,
+        builtin_tools: Optional[List[str]] = None,
     ) -> MCPServerModel:
         """Create a new MCP server."""
         mcp_server = MCPServerModel(
@@ -38,6 +39,7 @@ class MCPServerRepository(DbRepository[MCPServerModel]):
             user_id=user_id,
             description=description,
             is_active=is_active,
+            builtin_tools=builtin_tools or [],
         )
 
         self.db.add(mcp_server)
@@ -153,6 +155,7 @@ class MCPServerRepository(DbRepository[MCPServerModel]):
         description: Optional[str] = None,
         is_active: Optional[int] = None,
         workflows: Optional[List[dict]] = None,
+        builtin_tools: Optional[List[str]] = None,
     ) -> Optional[MCPServerModel]:
         """Update an MCP server."""
         mcp_server = await self.get_by_id(mcp_server_id, user_id)
@@ -169,6 +172,8 @@ class MCPServerRepository(DbRepository[MCPServerModel]):
             mcp_server.description = description
         if is_active is not None:
             mcp_server.is_active = is_active
+        if builtin_tools is not None:
+            mcp_server.builtin_tools = builtin_tools
 
         if workflows is not None:
             existing_workflows_query = select(MCPServerWorkflowModel).where(

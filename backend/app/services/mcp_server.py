@@ -5,12 +5,14 @@ from uuid import UUID
 from fastapi import Request
 from injector import inject
 from sqlalchemy.exc import IntegrityError
+from starlette_context import context
 
-from app.auth.utils import get_current_user_id, hash_api_key
+from app.auth.utils import get_current_user_id, has_permission, hash_api_key
 from app.core.exceptions.error_messages import ErrorKey
 from app.core.exceptions.exception_classes import AppException
 from app.core.utils.encryption_utils import decrypt_key, encrypt_key
 from app.db.mcp_auth_values import api_key_auth_values, merge_oauth2_auth_values, oauth2_auth_values
+from app.modules.workflow.mcp.builtin_tools import builtin_tools_in
 from app.repositories.mcp_server import MCPServerRepository
 from app.repositories.workflow import WorkflowRepository
 from app.schemas.mcp_server import (
@@ -199,6 +201,27 @@ class MCPServerService:
         self.repo = repo
         self.workflow_repo = workflow_repo
 
+    @staticmethod
+    def _check_exposed_tools(tool_names: List[str], groups: List[str], sent_groups: Optional[List[str]]) -> None:
+        def invalid(detail: str) -> AppException:
+            return AppException(status_code=400, error_key=ErrorKey.MCP_SERVER_CONFIG_INVALID, error_detail=detail)
+
+        builtins = builtin_tools_in(groups)
+        unknown = sorted(set(sent_groups or []) - {tool.group for tool in builtins})
+        if unknown:
+            raise invalid(f"Unknown built-in tools: {', '.join(unknown)}")
+        if not has_permission(context.get("user_permissions", []), *{tool.permission for tool in builtins}):
+            raise AppException(
+                status_code=403,
+                error_key=ErrorKey.NOT_AUTHORIZED_ACCESS_RESOURCE,
+                error_detail="You need dashboard access to save a server with these built-in tools",
+            )
+        if not tool_names and not groups:
+            raise invalid("At least one workflow or built-in tool is required")
+        clash = sorted(set(tool_names) & {tool.name for tool in builtins})
+        if clash:
+            raise invalid(f"Tool name '{clash[0]}' is taken by a built-in tool. Rename the workflow tool")
+
     async def create(
         self, data: MCPServerCreate, request: Optional[Request] = None
     ) -> MCPServerResponse:
@@ -215,6 +238,9 @@ class MCPServerService:
                 error_key=ErrorKey.API_KEY_NAME_EXISTS,  # Reuse this error key
                 error_detail=f"MCP server with name '{data.name}' already exists",
             )
+
+        groups = list(dict.fromkeys(data.builtin_tools))
+        self._check_exposed_tools([wf.tool_name for wf in data.workflows], groups, groups)
 
         # Validate workflows exist and user has access
         workflow_ids = [wf.workflow_id for wf in data.workflows]
@@ -261,6 +287,7 @@ class MCPServerService:
                     description=data.description,
                     is_active=data.is_active,
                     workflows=workflows_data,
+                    builtin_tools=groups,
                 )
             else:
                 assert data.oauth2_client_id and data.oauth2_client_secret
@@ -284,6 +311,7 @@ class MCPServerService:
                     description=data.description,
                     is_active=data.is_active,
                     workflows=workflows_data,
+                    builtin_tools=groups,
                 )
         except IntegrityError as e:
             err = str(e.orig) if getattr(e, "orig", None) else str(e)
@@ -368,6 +396,13 @@ class MCPServerService:
                     error_key=ErrorKey.API_KEY_NAME_EXISTS,
                     error_detail=f"MCP server with name '{data.name}' already exists",
                 )
+
+        groups = list(dict.fromkeys(data.builtin_tools)) if data.builtin_tools is not None else None
+        self._check_exposed_tools(
+            [wf.tool_name for wf in (data.workflows if data.workflows is not None else existing.workflows)],
+            groups if groups is not None else list(existing.builtin_tools or []),
+            groups,
+        )
 
         # Validate workflows if provided
         workflows_data = None
@@ -498,6 +533,7 @@ class MCPServerService:
                 description=data.description,
                 is_active=data.is_active,
                 workflows=workflows_data,
+                builtin_tools=groups,
             )
         except IntegrityError as e:
             err = str(e.orig) if getattr(e, "orig", None) else str(e)

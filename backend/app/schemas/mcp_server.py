@@ -75,7 +75,10 @@ class MCPServerCreate(BaseModel):
         None,
         description="Optional expected JWT audience (aud) — comma-separated allowlist; omit to skip aud check",
     )
-    workflows: List[MCPServerWorkflowCreate] = Field(..., min_length=1, description="List of workflows to expose as tools")
+    workflows: List[MCPServerWorkflowCreate] = Field(default_factory=list, description="List of workflows to expose as tools")
+    builtin_tools: List[str] = Field(
+        default_factory=list, description="Built-in tool groups to expose, for example analytics"
+    )
     description: Optional[str] = None
     is_active: int = Field(default=1, ge=0, le=1)
 
@@ -122,7 +125,8 @@ class MCPServerUpdate(BaseModel):
     oauth2_issuer_url: Optional[str] = None
     oauth2_scope: Optional[str] = None
     oauth2_audience: Optional[str] = None
-    workflows: Optional[List[MCPServerWorkflowCreate]] = Field(None, min_length=1)
+    workflows: Optional[List[MCPServerWorkflowCreate]] = None
+    builtin_tools: Optional[List[str]] = None
     description: Optional[str] = None
     is_active: Optional[int] = Field(None, ge=0, le=1)
 
