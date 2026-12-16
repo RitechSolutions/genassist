@@ -147,10 +147,18 @@ async def fetch_training_data(
     if any(ml_utils._csv_path_inside(candidate, directories) for candidate in candidates):
         return  # resolve_csv_file_path can read it here
     # Only node outputs: CSVs under DATA_VOLUME/train (their column types come with them)
+    # A run's data restored from storage is that run's own stored copy (only
+    # the run writes there), so it may land back in the run's folder (GEN-88):
+    # for a request such as Analyze (no thread), or the run itself. Another
+    # workflow never writes into a run's folder.
+    from app.services.ml_pipeline_run_files import is_other_runs_folder
+
     missing = [
         candidate
         for candidate in candidates
-        if str(candidate).lower().endswith(".csv") and _train_relative_path(candidate) is not None
+        if str(candidate).lower().endswith(".csv")
+        and _train_relative_path(candidate) is not None
+        and not (thread_id is not None and is_other_runs_folder(_train_relative_path(candidate), thread_id))
     ]
     if not missing:
         return

@@ -68,7 +68,8 @@ class FakeWorkflows:
         )
 
 
-def _patch_dependencies(monkeypatch, ml_service, workflows=None):
+def _patch_dependencies(monkeypatch, ml_service, workflows=None, ml_redesign=True):
+    """ml_redesign: the ML redesign switch, on unless a test says otherwise."""
     file_manager = MagicMock()
     provider = MagicMock()
     provider.get_base_path.return_value = "/data"
@@ -83,13 +84,16 @@ def _patch_dependencies(monkeypatch, ml_service, workflows=None):
 
     from app.services.app_settings import AppSettingsService
     from app.services.file_manager import FileManagerService
+    from app.services.feature_flag import FeatureFlagService
     from app.services.ml_models import MLModelsService
+    from tests.unit.test_register_trained_model_ratio_params import _flags
 
     services = {
         FileManagerService: file_manager,
         AppSettingsService: app_settings_service,
         MLModelsService: ml_service,
         WorkflowService: WorkflowService(repository=workflows or FakeWorkflows()),
+        FeatureFlagService: _flags(ml_redesign),
     }
     monkeypatch.setattr(injector, "get", lambda cls: services[cls])
     return file_manager
@@ -175,7 +179,8 @@ async def test_a_pipeline_candidate_leaves_description_and_type_alone(monkeypatc
     )
 
     assert error is None
-    assert warnings == []
+    # The node's output says the new file isn't what Inference serves yet.
+    assert warnings == ["v2 is a candidate: Inference keeps using the model's Active version until it is promoted."]
     assert ml_model_id == str(existing.id)
     assert pkl_file_id is not None
     ml_service.update.assert_not_awaited()
@@ -367,10 +372,31 @@ async def test_node_own_ad_hoc_model_follows_the_node_type_but_keeps_description
 
     assert error is None
     assert ml_model_id == str(own.id)
-    update = ml_service.update.await_args.args[1]
-    assert update.model_type.value == "ridge_regression"
-    assert "description" not in update.model_fields_set
+    candidate = ml_service.register_candidate.await_args.args[1]
+    assert candidate.model_type.value == "ridge_regression"
+    assert "description" not in candidate.model_fields_set
+    # The model found by name becomes this node's; its file waits for Promote.
+    assert ml_service.update.await_args.args[1].model_fields_set == set()
     assert ml_service.update.await_args.kwargs["trained_by"] == (workflow_id, node.node_id)
+
+
+@pytest.mark.asyncio
+async def test_a_failed_takeover_leaves_no_candidate_pointing_at_the_deleted_file(monkeypatch):
+    # The node records itself as the owner first: if that fails, the run reports
+    # the error and removes its file, and no candidate was saved that names it.
+    workflow_id = uuid.uuid4()
+    node = _make_node(config={"id": str(workflow_id)})
+    own = _existing_model("ridge_regression", description=f"[train-model-node:{node.node_id}]")
+    ml_service = _ml_service(by_name=own)
+    ml_service.update = AsyncMock(side_effect=RuntimeError("lock timeout"))
+    file_manager = _patch_dependencies(monkeypatch, ml_service)
+    file_manager.delete_file = AsyncMock()
+
+    ml_model_id, pkl_file_id, error, _ = await _register(node, "ridge_regression", name="Train Model")
+
+    assert (ml_model_id, pkl_file_id, error) == (None, None, "lock timeout")
+    ml_service.register_candidate.assert_not_awaited()
+    file_manager.delete_file.assert_awaited_once()
 
 
 # -- process(): fail before training ------------------------------------------
@@ -546,7 +572,10 @@ async def test_a_renamed_copy_trains_its_own_model_and_the_original_retrains_its
     assert (copy_row.trained_by_workflow_id, copy_row.trained_by_node_id) == (copy, NODE)
     original_row = owners.registry.rows[uuid.UUID(original_id)]
     assert again_id == original_id
-    assert (original_row.pkl_file_id, original_row.updated_at) == (again_file, 3)
+    # The retrain is a candidate of the original's model; the row waits for Promote.
+    assert original_row.updated_at == 1
+    (candidate_model, candidate, _), = owners.registry.candidates
+    assert (candidate_model, candidate.pkl_file_id) == (original_row.id, again_file)
     assert copy_row.updated_at == 2
 
 

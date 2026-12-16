@@ -10,6 +10,18 @@ from app.core.utils.enums.workflow_schedule_enum import (
 )
 
 
+def _checked_thread_id(value):
+    """A pipeline run's reserved thread id is refused when the schedule is
+    saved (GEN-88), not on every cron run."""
+    from app.services.ml_pipeline_run_files import ReservedThreadIdError, check_thread_id
+
+    try:
+        check_thread_id(value)
+    except ReservedThreadIdError as e:
+        raise ValueError(str(e)) from e
+    return value
+
+
 class WorkflowScheduleBase(BaseModel):
     name: str = Field(..., max_length=255, description="Display name for the schedule")
     agent_id: UUID = Field(..., description="Agent whose latest workflow will run")
@@ -30,7 +42,12 @@ class WorkflowScheduleBase(BaseModel):
 
 
 class WorkflowScheduleCreate(WorkflowScheduleBase):
-    pass
+    # Checked when a schedule is saved, not when one is read: a schedule saved
+    # before the check (e.g. fixed thread id "/nightly") must still list.
+    @field_validator("fixed_thread_id")
+    @classmethod
+    def validate_fixed_thread_id(cls, v):
+        return _checked_thread_id(v)
 
 
 class WorkflowScheduleUpdate(BaseModel):
@@ -41,6 +58,11 @@ class WorkflowScheduleUpdate(BaseModel):
     input_data: Optional[Dict[str, Any]] = None
     thread_id_mode: Optional[ThreadIdMode] = None
     fixed_thread_id: Optional[str] = Field(None, max_length=255)
+
+    @field_validator("fixed_thread_id")
+    @classmethod
+    def validate_fixed_thread_id(cls, v):
+        return _checked_thread_id(v)
 
     @field_validator("cron_schedule")
     @classmethod

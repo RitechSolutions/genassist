@@ -77,7 +77,7 @@ def _patch_run_dependencies(module, run, engine):
         patch.object(module, "MLModelPipelineArtifactRepository", return_value=MagicMock()),
         patch.object(module, "WorkflowRepository", return_value=workflow_repository),
         patch.object(module, "MLModelsRepository", return_value=model_repository),
-        patch.object(module, "scan_for_artifacts", return_value=[]),
+        patch.object(module, "record_run_files", AsyncMock(return_value=[])),
         patch.object(module, "_training_succeeded", return_value=True),
         patch.object(module, "_notify_run_failed"),
         patch("app.modules.workflow.engine.workflow_engine.WorkflowEngine", return_value=engine),
@@ -205,6 +205,8 @@ async def _run_scheduler(config, active_users=()):
         await module.check_and_execute_scheduled_pipelines_async()
 
     delay.assert_called_once()
+    # GEN-95: the run is marked scheduled, so its end can be alerted.
+    assert delay.call_args.kwargs == {"scheduled": True}
     assert get_current_user_id() is None
     return created_as
 

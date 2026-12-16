@@ -2,6 +2,36 @@ import { PipelineRun } from "@/interfaces/ml-model-pipeline.interface";
 
 export type PipelineRunStatus = PipelineRun["status"];
 
+export const PROMOTE_REFUSED_MESSAGE =
+  "Putting a model live needs the Promote permission for ML models. Ask an admin to add it to your role.";
+
+/** True for a 403: the server refused the user, e.g. without the promote permission. */
+export function isForbidden(error: unknown): boolean {
+  return (error as { response?: { status?: unknown } } | null)?.response?.status === 403;
+}
+
+export interface PromoteAccess {
+  allowed: boolean;
+  /** Why Promote is off, for its tooltip. */
+  reason?: string;
+}
+
+/**
+ * Whether Promote is offered (GEN-91), from the server's answer: only admins
+ * can read the feature switch, so the server decides. Until it answers, or if
+ * it can't, Promote stays on and the server still checks the request.
+ */
+export function promoteAccess(access: { allowed: boolean; requires: string } | null | undefined): PromoteAccess {
+  if (!access || access.allowed) return { allowed: true };
+  return {
+    allowed: false,
+    reason:
+      access.requires === "promote:ml_model"
+        ? PROMOTE_REFUSED_MESSAGE
+        : "Putting a model live needs permission to edit ML models.",
+  };
+}
+
 /** Statuses that are still moving, so the detail page keeps polling for them. */
 const ACTIVE_STATUSES = new Set<string>(["pending", "running"]);
 

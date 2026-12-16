@@ -1,3 +1,4 @@
+import os
 import logging
 from pathlib import Path
 from typing import List, Optional
@@ -8,12 +9,11 @@ from fastapi.responses import FileResponse
 from fastapi_injector import Injected
 
 from app.auth.dependencies import auth, permissions
+from app.auth.ml_promote import require_promote_permission
 from app.core.exceptions.error_messages import ErrorKey
 from app.core.exceptions.exception_classes import AppException
 from app.core.permissions.constants import Permissions as P
-from app.core.project_path import DATA_VOLUME
 from app.core.utils.cache_headers import no_store_headers
-from app.core.utils.file_system_utils import get_safe_file_path
 from app.schemas.ml_model_pipeline import (
     MLModelPipelineArtifactRead,
     MLModelPipelineConfigCreate,
@@ -232,7 +232,7 @@ async def create_pipeline_run(
 @router.post(
     "/{model_id}/pipeline-runs/{run_id}/promote",
     response_model=PipelineRunPromoteResponse,
-    dependencies=[Depends(auth), Depends(permissions(P.MlModel.UPDATE))]
+    dependencies=[Depends(auth), Depends(require_promote_permission)]
 )
 async def promote_pipeline_run(
     model_id: UUID,
@@ -262,11 +262,18 @@ async def promote_pipeline_run(
 async def get_pipeline_artifacts(
     model_id: UUID,
     run_id: UUID,
+    scan_missing: bool = Query(
+        False,
+        description=(
+            "Scan a finished run's folders and record its files when it has none recorded "
+            "(runs from before the run files fix, GEN-88)."
+        ),
+    ),
     service: MLModelPipelineArtifactService = Injected(MLModelPipelineArtifactService)
 ):
     """Get all artifacts for a pipeline run."""
     try:
-        return await service.get_by_run_id(model_id, run_id)
+        return await service.get_by_run_id(model_id, run_id, scan_missing=scan_missing)
     except AppException as e:
         if e.error_key == ErrorKey.NOT_FOUND:
             raise HTTPException(status_code=404, detail=str(e))
@@ -287,16 +294,24 @@ async def download_artifact(
     try:
         artifact = await service.get_by_id(model_id, run_id, artifact_id)
 
-        safe_serving_path = get_safe_file_path(
-            artifact.artifact_path,
-            DATA_VOLUME,
-            must_exist=False,
-        )
-        if not Path(safe_serving_path).exists():
+        # Only a file inside the run's own folders (GEN-88). That check follows
+        # the run's folders wherever they are, so a run's file downloads when
+        # train/ or ml_models/ is a mounted (linked) volume, which the general
+        # data-volume path check refuses; a path later turned into a link
+        # elsewhere isn't served.
+        from app.services.ml_pipeline_run_files import is_run_file
+
+        if ".." in str(artifact.artifact_path).replace("\\", "/").split("/"):
+            raise HTTPException(status_code=400, detail="Invalid file path")
+        if not Path(artifact.artifact_path).exists():
             raise HTTPException(
                 status_code=404,
                 detail="Artifact file not found on disk"
             )
+        if not is_run_file(str(artifact.artifact_path), run_id):
+            raise HTTPException(status_code=404, detail="Artifact file not found in the run's folders")
+        # Serve the file that was checked, not a path that could be relinked since.
+        safe_serving_path = os.path.realpath(str(artifact.artifact_path))
 
         # Determine media type based on artifact type
         media_type = "application/octet-stream"

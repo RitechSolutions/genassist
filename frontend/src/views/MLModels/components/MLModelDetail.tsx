@@ -58,6 +58,7 @@ import {
   getModelPipelineConfigs,
   getModelPipelineRuns,
   getPipelineRunArtifacts,
+  getPromoteAccess,
   promotePipelineRun,
   updatePipelineConfig,
 } from "@/services/mlModelPipelines";
@@ -73,7 +74,10 @@ import { extractErrorMessage } from "@/helpers/apiError";
 import { formatDateTime } from "@/helpers/utils";
 import { downloadFileManagerFile } from "@/services/fileManager";
 import { modelTypeLabel } from "../helpers/modelTypes";
+import { useFeatureFlagVisible } from "@/components/featureFlag";
+import { FeatureFlags } from "@/config/featureFlags";
 import { useStoredFileName } from "../helpers/useStoredFileName";
+import { ModelVersions } from "./ModelVersions";
 import {
   CRON_PRESETS,
   CUSTOM_CRON,
@@ -85,7 +89,10 @@ import {
   isRunDefaultPipeline,
   isRunFullyPromoted,
   isRunPromoted,
+  isForbidden,
   isValidCron,
+  PROMOTE_REFUSED_MESSAGE,
+  promoteAccess,
   runModelFilePath,
   runStatusMeta,
 } from "../helpers/pipelineRuns";
@@ -212,6 +219,7 @@ const MLModelDetail: React.FC = () => {
   const [selectedRun, setSelectedRun] = useState<PipelineRun | null>(null);
   const [configToDelete, setConfigToDelete] = useState<TrainingPipelineConfig | null>(null);
   const [isDeleteDialogOpen, setIsDeleteDialogOpen] = useState(false);
+  const [runToConfirm, setRunToConfirm] = useState<{ run: PipelineRun; detail: string } | null>(null);
   const [isDeleting, setIsDeleting] = useState(false);
 
   const modelQuery = useQuery({
@@ -219,6 +227,16 @@ const MLModelDetail: React.FC = () => {
     queryFn: () => getMLModel(id as string),
     enabled: !!id,
   });
+
+  // Asked again each time the page opens: the user, role or switch may have changed.
+  const promoteAccessQuery = useQuery({
+    queryKey: ["ml-model-promote-access"],
+    queryFn: getPromoteAccess,
+    retry: false,
+    staleTime: 0,
+    gcTime: 0,
+  });
+  const canPromote = promoteAccess(promoteAccessQuery.data);
 
   const configsQuery = useQuery({
     queryKey: ["ml-model-pipeline-configs", id],
@@ -228,6 +246,8 @@ const MLModelDetail: React.FC = () => {
 
   // Runs poll only while something is in flight; react-query pauses the interval
   // in a hidden tab, so a finished run appears without a manual refresh.
+  // GEN-87: the versions list with each version's recipe.
+  const showVersions = useFeatureFlagVisible(FeatureFlags.WORKFLOW.ML_REDESIGN);
   const runsQuery = useQuery({
     queryKey: ["ml-model-pipeline-runs", id],
     queryFn: () => getModelPipelineRuns(id as string),
@@ -243,9 +263,16 @@ const MLModelDetail: React.FC = () => {
     queryFn: getAllWorkflows,
   });
 
+  // GEN-88: runs from before the run files fix get their files found too.
+  const scanOlderRunFiles = useFeatureFlagVisible(FeatureFlags.WORKFLOW.ML_REDESIGN);
+  // The open run's status from the refreshing runs list (the dialog keeps a
+  // copy from when it was opened), so its files load once it finishes.
+  const selectedRunStatus =
+    (runsQuery.data ?? []).find((run) => run.id === selectedRun?.id)?.status ?? selectedRun?.status;
   const artifactsQuery = useQuery({
-    queryKey: ["ml-model-pipeline-artifacts", id, selectedRun?.id],
-    queryFn: () => getPipelineRunArtifacts(id as string, selectedRun?.id as string),
+    queryKey: ["ml-model-pipeline-artifacts", id, selectedRun?.id, selectedRunStatus, scanOlderRunFiles],
+    queryFn: () =>
+      getPipelineRunArtifacts(id as string, selectedRun?.id as string, scanOlderRunFiles),
     enabled: !!id && !!selectedRun?.id,
   });
 
@@ -305,8 +332,13 @@ const MLModelDetail: React.FC = () => {
       : "Enter five cron fields, e.g. 0 3 * * 1-5.";
   }, [effectiveCron]);
 
+  // A run that trains or is promoted makes a new version, so the versions
+  // list (GEN-87) is refreshed with the runs.
   const invalidateRuns = () =>
-    queryClient.invalidateQueries({ queryKey: ["ml-model-pipeline-runs", id] });
+    Promise.all([
+      queryClient.invalidateQueries({ queryKey: ["ml-model-pipeline-runs", id] }),
+      queryClient.invalidateQueries({ queryKey: ["ml-model-versions", id] }),
+    ]);
   const invalidateConfigs = () =>
     queryClient.invalidateQueries({ queryKey: ["ml-model-pipeline-configs", id] });
 
@@ -426,11 +458,11 @@ const MLModelDetail: React.FC = () => {
     }
   };
 
-  const handlePromoteRun = async (run: PipelineRun) => {
+  const handlePromoteRun = async (run: PipelineRun, confirm = false) => {
     if (!id) return;
     try {
       setPromotingRunId(run.id);
-      const result = await promotePipelineRun(id, run.id);
+      const result = await promotePipelineRun(id, run.id, confirm);
       toast.success(
         result?.model_updated
           ? "Run promoted. The model now uses this run's file, target and features."
@@ -446,8 +478,20 @@ const MLModelDetail: React.FC = () => {
         queryClient.invalidateQueries({ queryKey: ["ml-models"] }),
       ]);
     } catch (error) {
+      const data = (error as { response?: { data?: { error_key?: unknown } } } | null)?.response?.data;
+      if (!confirm && data?.error_key === "ML_MODEL_VERSION_INPUTS_DIFFER") {
+        // The run's inputs, target or model type differ from the live version's:
+        // ask before making it live.
+        setRunToConfirm({
+          run,
+          detail: extractErrorMessage(error, "This run's inputs differ from the live version's."),
+        });
+        return;
+      }
       toast.error(
-        extractErrorMessage(error, "Failed to promote the pipeline run."),
+        isForbidden(error)
+          ? PROMOTE_REFUSED_MESSAGE
+          : extractErrorMessage(error, "Failed to promote the pipeline run."),
       );
     } finally {
       setPromotingRunId(null);
@@ -607,6 +651,27 @@ const MLModelDetail: React.FC = () => {
       </SectionCard>
 
       {/* Training pipeline configurations */}
+      {/* Versions and their recipes (GEN-87), behind the ML redesign switch */}
+      {showVersions && (
+        <SectionCard title="Versions">
+          <ModelVersions
+            modelId={model.id}
+            // Refetched whenever a run's status changes (a run that finishes
+            // has registered a new version).
+            refreshKey={runs.map((run) => `${run.id}:${run.status}`).join(",")}
+            promoteAccess={canPromote}
+            // Promote or Roll back changes the model's file, inputs and scores.
+            onActiveChanged={() =>
+              Promise.all([
+                queryClient.invalidateQueries({ queryKey: ["ml-model", id] }),
+                queryClient.invalidateQueries({ queryKey: ["ml-models"] }),
+                queryClient.invalidateQueries({ queryKey: ["ml-model-pipeline-runs", id] }),
+              ])
+            }
+          />
+        </SectionCard>
+      )}
+
       <SectionCard
         title="Training pipelines"
         meta={
@@ -842,6 +907,8 @@ const MLModelDetail: React.FC = () => {
                             size="sm"
                             loading={promotingRunId === run.id}
                             icon={<Star className="h-4 w-4" />}
+                            disabled={promoteAccessQuery.isPending || !canPromote.allowed}
+                            title={canPromote.reason}
                             onClick={() => handlePromoteRun(run)}
                           >
                             Promote
@@ -1252,7 +1319,11 @@ const MLModelDetail: React.FC = () => {
                       <div className="flex flex-col items-center justify-center py-8 text-center">
                         <FileCode className="mb-2 h-8 w-8 text-muted-foreground/40" />
                         <p className="text-sm text-muted-foreground">
-                          This run produced no artifacts.
+                          {!scanOlderRunFiles
+                            ? "This run produced no artifacts."
+                            : selectedRunStatus && isRunActive(selectedRunStatus)
+                            ? "The run's files are listed when it finishes."
+                            : "No files found in this run's folders. They may have been removed."}
                         </p>
                       </div>
                     ) : (
@@ -1329,6 +1400,22 @@ const MLModelDetail: React.FC = () => {
           configToDelete ? workflowName(configToDelete.workflow_id) : "configuration"
         }
         description="This action cannot be undone. This will permanently delete the pipeline configuration. Existing run history is kept."
+      />
+      <ConfirmDialog
+        isOpen={runToConfirm !== null}
+        onOpenChange={(open) => {
+          if (!open) setRunToConfirm(null);
+        }}
+        onConfirm={async () => {
+          if (!runToConfirm) return;
+          const { run } = runToConfirm;
+          setRunToConfirm(null);
+          await handlePromoteRun(run, true);
+        }}
+        isInProgress={promotingRunId !== null}
+        primaryButtonText="Promote anyway"
+        title="This run's inputs differ from the live version"
+        description={`${runToConfirm?.detail ?? ""} Workflows that call this model will need to send the new inputs.`}
       />
     </PageLayout>
   );

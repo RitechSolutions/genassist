@@ -16,6 +16,76 @@ export const getAllMLModels = async (): Promise<MLModel[]> => {
   return await apiRequest<MLModel[]>("GET", `${BASE}`) ?? [];
 };
 
+/** One version of a model (ml_model_versions), as the API returns it. */
+export interface MLModelVersion {
+  id: string;
+  model_id: string;
+  version_number: number;
+  stage: "active" | "candidate" | "retired";
+  model_type: string;
+  features: string[];
+  target_variable: string;
+  training_metrics?: Record<string, unknown> | null;
+  source: "migration" | "training" | "upload" | "edit";
+  trained_by_workflow_id?: string | null;
+  trained_by_workflow_version?: string | null;
+  trained_by_node_id?: string | null;
+  pipeline_run_id?: string | null;
+  // How the version was trained (GEN-87); null when it wasn't trained or
+  // was made before recipes were recorded.
+  recipe?: Record<string, unknown> | null;
+  created_at: string;
+  // Who last made this version Active, and when (GEN-85).
+  promoted_by?: string | null;
+  promoted_at?: string | null;
+  // Whether it was ever Active: a retired version that was is rolled back to (GEN-85).
+  has_been_active?: boolean;
+  // For an edit: the version whose file and scores it keeps (GEN-85).
+  based_on_version_number?: number | null;
+}
+
+/** One change of a model's Active version (GEN-85). */
+export interface MLModelPromotion {
+  id: string;
+  model_id: string;
+  action: "promote" | "roll_back" | "automatic" | "training" | "upload" | "edit";
+  from_version_id?: string | null;
+  from_version_number?: number | null;
+  to_version_id: string;
+  to_version_number: number;
+  reason?: string | null;
+  pipeline_run_id?: string | null;
+  created_by?: string | null;
+  created_at: string;
+}
+
+/**
+ * Promote a candidate version or roll back to a retired one (GEN-85). Without
+ * ``confirm``, a version whose inputs, target or model type differ from the
+ * Active version's is refused with 409 ML_MODEL_VERSION_INPUTS_DIFFER. Errors,
+ * a 403 included, are thrown so the caller can show them.
+ */
+export const changeActiveMLModelVersion = async (
+  modelId: string,
+  versionId: string,
+  action: "promote" | "roll_back",
+  options: { reason?: string; confirm?: boolean } = {}
+): Promise<MLModelPromotion | null> => {
+  const path = action === "promote" ? "promote" : "roll-back";
+  const reason = options.reason?.trim();
+  return apiRequest<MLModelPromotion>(
+    "POST",
+    `${BASE}/${modelId}/versions/${versionId}/${path}`,
+    { ...(reason ? { reason } : {}), ...(options.confirm ? { confirm: true } : {}) },
+    {},
+    { rethrowForbidden: true }
+  );
+};
+
+/** A model's versions, newest first. */
+export const getMLModelVersions = async (modelId: string): Promise<MLModelVersion[]> =>
+  (await apiRequest<MLModelVersion[]>("GET", `${BASE}/${modelId}/versions`)) ?? [];
+
 export const getMLModel = async (id: string): Promise<MLModel | null> => {
    return await apiRequest<MLModel>("GET", `${BASE}/${id}`) ?? null;
 };
@@ -43,10 +113,14 @@ export const updateMLModel = async (
   modelData: Partial<MLModelFormData>,
 ): Promise<MLModel> => {
   try {
+    // A 403 can be the promote permission refusing a new file (GEN-91): the
+    // save has to fail, not come back empty as if it worked.
     return await apiRequest<MLModel>(
       "PUT",
       `${BASE}/${id}`,
       modelData as unknown as Record<string, unknown>,
+      {},
+      { rethrowForbidden: true },
     ).catch((error) => {
       console.error("Error updating ML model:", error);
       throw error;
@@ -135,7 +209,25 @@ export const uploadModelFile = async (
   }
 };
 
+/** How much data a Data Preprocessing step removed (collect_step_reports in the backend). */
+export interface PreprocessingStepReport {
+  stepId: string;
+  step: string;
+  mode: string;
+  axis: "rows" | "columns";
+  removed: number;
+  total: number;
+  columns: string[];
+  message: string; // e.g. "Remove Column/Row removed 120 of 300 rows (40%) ..."
+  warning: boolean; // all, or a large share of data-dependent removal, or changed
+  changed?: boolean; // High-Null: removed different columns than at its last Run
+  expected?: string[]; // High-Null: the columns removed at its last Run
+  thresholdPercent?: number; // High-Null: its missing-value threshold
+}
+
 export interface CSVAnalysisResult {
+  // Set when preprocessing code ran first: what each removing step dropped.
+  step_reports?: PreprocessingStepReport[];
   row_count: number;
   column_count: number;
   column_names: string[];
@@ -151,6 +243,8 @@ export interface CSVAnalysisResult {
     // ordinal encoding; categories_truncated is set when there are more.
     categories?: string[];
     categories_truncated?: boolean;
+    // Holds dates or times: offered as a time-based split's date column.
+    is_date?: boolean;
     min?: number | null;
     max?: number | null;
   }>;
@@ -210,6 +304,33 @@ export const analyzeTrainingFile = async (
       "The file preview could not be generated. Please try again.",
     );
   }
+};
+
+/** One tunable parameter of a model (hyperparameter_spaces.py in the backend). */
+export type ModelParameterSpec =
+  | { type: "int"; low: number; high: number; nullable?: boolean }
+  | { type: "float"; low: number; high: number; log?: boolean; nullable?: boolean }
+  | { type: "categorical"; choices: (string | number | boolean | null)[] };
+
+export interface SearchPlan {
+  parameters: Record<string, ModelParameterSpec>;
+  // How many models the search would train; null when no search runs.
+  plan: { candidates: number; cv_folds: number; fits: number } | null;
+  maxFits: number;
+  // Why the search settings can't be planned (e.g. a value out of range).
+  error?: string;
+}
+
+/** The model's parameter form and the size of the configured search. */
+export const getSearchPlan = async (request: {
+  modelType: string;
+  modelParameters: Record<string, unknown>;
+  hyperparameterOptimization: string;
+  optimizationConfig: Record<string, unknown>;
+}): Promise<SearchPlan> => {
+  const response = await apiRequest<SearchPlan>("POST", `${BASE}/search-plan`, request);
+  if (!response) throw new Error("Failed to load the model's parameters");
+  return response;
 };
 
 export const analyzeCSV = async (

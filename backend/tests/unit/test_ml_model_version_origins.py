@@ -162,7 +162,43 @@ async def test_a_pipeline_run_reports_the_candidate_it_registered(monkeypatch, t
 
 
 @pytest.mark.asyncio
-async def test_a_workflow_retrain_goes_active_and_reports_it(monkeypatch, tmp_path):
+async def test_a_workflow_retrain_is_a_candidate_and_reports_it(monkeypatch, tmp_path):
+    workflow_id = uuid.uuid4()
+    node = _make_node(workflow_id)
+    model = MagicMock(id=uuid.uuid4(), model_type="linear_regression", inference_params=None,
+                      active_version_id=uuid.uuid4(), description=f"[train-model-node:{node.node_id}]",
+                      trained_by_workflow_id=workflow_id, trained_by_node_id=node.node_id)
+    model.name = "my-model"
+    ml_service = MagicMock()
+    ml_service.get_by_name = AsyncMock(return_value=model)
+    ml_service.update = AsyncMock(return_value=model)
+    ml_service.register_candidate = AsyncMock(
+        return_value=MagicMock(id=uuid.uuid4(), version_number=4, stage="candidate")
+    )
+    _patch_dependencies(monkeypatch, ml_service)
+    path, _ = _trained_file(tmp_path)
+
+    _, _, error, _ = await _register(node, path)
+
+    # The model's Active version, and so what Inference serves, waits for Promote.
+    assert error is None
+    ml_service.register_candidate.assert_awaited_once()
+    assert ml_service.register_candidate.await_args.args[0] == model.id
+    assert ml_service.register_candidate.await_args.args[2].pipeline_run_id is None
+    ml_service.update.assert_not_awaited()  # the node already owns the model
+    assert node._registered_version_output()["model_version"] == "v4"
+    assert node._registered_version_output()["version_stage"] == "candidate"
+
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("switch_readable", [True, False])
+async def test_with_the_ml_redesign_switch_off_a_workflow_retrain_goes_active_as_before(
+    monkeypatch, tmp_path, switch_readable
+):
+    # Promote on a model's versions comes with the switch, so with it off (the
+    # default, or unreadable) a workflow retrain must not wait for a Promote
+    # nobody can press.
     workflow_id = uuid.uuid4()
     node = _make_node(workflow_id)
     model = MagicMock(id=uuid.uuid4(), model_type="linear_regression", inference_params=None,
@@ -174,29 +210,37 @@ async def test_a_workflow_retrain_goes_active_and_reports_it(monkeypatch, tmp_pa
     ml_service.update = AsyncMock(return_value=model)
     ml_service.register_candidate = AsyncMock()
     ml_service.versions.get_version = AsyncMock(
-        return_value=MagicMock(id=model.active_version_id, version_number=3, stage="candidate")
+        return_value=MagicMock(id=model.active_version_id, version_number=5, stage="candidate")
     )
-    _patch_dependencies(monkeypatch, ml_service)
+    _patch_dependencies(monkeypatch, ml_service, ml_redesign=False)
+    if not switch_readable:
+        from app.dependencies.injector import injector
+        from app.services.feature_flag import FeatureFlagService
+
+        get = injector.get
+        broken = MagicMock(is_enabled=AsyncMock(side_effect=RuntimeError("no database")))
+        monkeypatch.setattr(injector, "get", lambda cls: broken if cls is FeatureFlagService else get(cls))
     path, _ = _trained_file(tmp_path)
 
-    _, _, error, _ = await _register(node, path)
+    _, _, error, warnings = await _register(node, path)
 
     assert error is None
     ml_service.register_candidate.assert_not_awaited()
     ml_service.update.assert_awaited_once()
-    assert node._registered_version_output()["model_version"] == "v3"
+    assert ml_service.update.await_args.kwargs["version_origin"].source == "training"
+    assert not any("is a candidate" in w for w in warnings)
     assert node._registered_version_output()["version_stage"] == "active"
-
 
 def test_no_registration_means_no_version_in_the_output():
     assert _make_node(uuid.uuid4())._registered_version_output() == {"model_version": None}
 
 
 @pytest.mark.asyncio
-async def test_a_model_id_without_a_pipeline_run_updates_the_model(monkeypatch, tmp_path):
-    # Only a pipeline run can be promoted, so a run that only names a model_id
-    # (an API or test run) must not leave a candidate nobody can promote.
-    model = MagicMock(id=uuid.uuid4(), model_type="linear_regression", inference_params=None)
+async def test_a_model_id_without_a_pipeline_run_adds_a_candidate_without_a_run(monkeypatch, tmp_path):
+    # A run that only names a model_id (an API or test run) keeps its result as
+    # a candidate too; Promote on the version makes it Active.
+    model = MagicMock(id=uuid.uuid4(), model_type="linear_regression", inference_params=None,
+                      active_version_id=uuid.uuid4())
     model.name = "my-model"
     ml_service = MagicMock()
     ml_service.get_by_id = AsyncMock(return_value=model)
@@ -213,5 +257,61 @@ async def test_a_model_id_without_a_pipeline_run_updates_the_model(monkeypatch, 
     )
 
     assert error is None
+    ml_service.register_candidate.assert_awaited_once()
+    assert ml_service.register_candidate.await_args.args[2].pipeline_run_id is None
+    ml_service.update.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_with_the_switch_off_a_model_id_without_a_pipeline_run_goes_active(monkeypatch, tmp_path):
+    # Being given a model (model_id) doesn't make a run a pipeline run: with the
+    # switch off there is no Promote on the model's versions, so it goes Active.
+    model = MagicMock(id=uuid.uuid4(), model_type="linear_regression", inference_params=None,
+                      active_version_id=uuid.uuid4())
+    model.name = "my-model"
+    ml_service = MagicMock()
+    ml_service.get_by_id = AsyncMock(return_value=model)
+    ml_service.update = AsyncMock(return_value=model)
+    ml_service.register_candidate = AsyncMock()
+    ml_service.versions.get_version = AsyncMock(
+        return_value=MagicMock(id=model.active_version_id, version_number=2, stage="active")
+    )
+    _patch_dependencies(monkeypatch, ml_service, ml_redesign=False)
+    node = _make_node(uuid.uuid4())
+    node.state.initial_values = {"model_id": str(model.id)}
+    path, _ = _trained_file(tmp_path)
+
+    _, _, error, warnings = await node._register_trained_model(
+        name="my-model", model_type="linear_regression", feature_columns=["x"],
+        target_column="y", local_pkl_path=path, target_model_id=str(model.id),
+    )
+
+    assert error is None
     ml_service.register_candidate.assert_not_awaited()
     ml_service.update.assert_awaited_once()
+    assert not any("is a candidate" in w for w in warnings)
+
+
+@pytest.mark.asyncio
+async def test_with_the_switch_off_a_pipeline_run_still_adds_a_candidate(monkeypatch, tmp_path):
+    # Pipeline runs have Promote on the run, so they wait for it whatever the switch.
+    model = MagicMock(id=uuid.uuid4(), model_type="linear_regression", inference_params=None,
+                      active_version_id=uuid.uuid4())
+    model.name = "my-model"
+    ml_service = MagicMock()
+    ml_service.get_by_id = AsyncMock(return_value=model)
+    ml_service.update = AsyncMock(return_value=model)
+    ml_service.register_candidate = AsyncMock()
+    _patch_dependencies(monkeypatch, ml_service, ml_redesign=False)
+    node = _make_node(uuid.uuid4())
+    node.state.initial_values = {"model_id": str(model.id), "pipeline_run_id": str(uuid.uuid4())}
+    path, _ = _trained_file(tmp_path)
+
+    _, _, error, _ = await node._register_trained_model(
+        name="my-model", model_type="linear_regression", feature_columns=["x"],
+        target_column="y", local_pkl_path=path, target_model_id=str(model.id),
+    )
+
+    assert error is None
+    ml_service.register_candidate.assert_awaited_once()
+    ml_service.update.assert_not_awaited()

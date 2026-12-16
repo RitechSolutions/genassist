@@ -3,11 +3,9 @@ Celery tasks for ML model pipeline execution.
 """
 
 import logging
-import os
 from contextlib import ExitStack
 from uuid import UUID
 from typing import Dict, Any
-from pathlib import Path
 
 from celery import shared_task
 from app.auth.utils import run_as_user
@@ -19,13 +17,19 @@ from app.repositories.ml_model_pipeline import (
     MLModelPipelineArtifactRepository,
 )
 from app.core.utils.uuid_utils import coerce_uuid
-from app.db.models.ml_model_pipeline import PipelineRunStatus, ArtifactType
+from app.db.models.ml_model_pipeline import PipelineRunStatus
 from app.modules.workflow import training_jobs
 from app.modules.workflow.usage_context import WorkflowUsageContext
 from app.repositories.workflow import WorkflowRepository
 from app.repositories.ml_models import MLModelsRepository
-from app.core.project_path import DATA_VOLUME
-from app.schemas.ml_model_pipeline import MLModelPipelineArtifactCreate
+from app.services.ml_pipeline_run_files import (  # noqa: F401  (re-exported for callers)
+    allow_run_thread,
+    detect_artifact_type,
+    record_run_files,
+    reset_run_thread,
+    run_thread_id,
+    scan_for_artifacts,
+)
 from app.tasks.base import (
     ABANDONED_RUN_ERROR,
     run_async_in_celery,
@@ -86,58 +90,6 @@ def _summarize_run_failure(execution_output: Dict[str, Any]) -> str:
         f"{node.get('name', node.get('node_id', 'unknown node'))}: {node.get('error', 'unknown error')}"
         for node in failed_nodes
     )
-
-
-def detect_artifact_type(file_path: str) -> ArtifactType:
-    """Detect artifact type based on file extension."""
-    ext = Path(file_path).suffix.lower()
-
-    if ext in [".pkl", ".joblib", ".h5", ".onnx"]:
-        return ArtifactType.MODEL_FILE
-    elif ext in [".json", ".csv"]:
-        return ArtifactType.METRICS
-    elif ext in [".log", ".txt"]:
-        return ArtifactType.LOGS
-    elif ext in [".csv", ".parquet", ".json"]:
-        return ArtifactType.DATA
-    else:
-        return ArtifactType.OTHER
-
-
-def scan_for_artifacts(output_dir: str, run_id: UUID) -> list[Dict[str, Any]]:
-    """
-    Scan a directory for artifacts and return artifact metadata.
-
-    Returns list of dicts with keys: artifact_path, artifact_name, artifact_type, file_size
-    """
-    artifacts = []
-
-    if not os.path.exists(output_dir):
-        logger.warning(f"Output directory does not exist: {output_dir}")
-        return artifacts
-
-    for root, dirs, files in os.walk(output_dir):
-        for file in files:
-            file_path = os.path.join(root, file)
-            try:
-                file_size = os.path.getsize(file_path)
-                artifact_type = detect_artifact_type(file_path)
-
-                # Create a relative name for display
-                artifact_name = os.path.relpath(file_path, output_dir)
-
-                artifacts.append(
-                    {
-                        "artifact_path": file_path,
-                        "artifact_name": artifact_name,
-                        "artifact_type": artifact_type,
-                        "file_size": file_size,
-                    }
-                )
-            except Exception as e:
-                logger.error(f"Error processing artifact {file_path}: {str(e)}")
-
-    return artifacts
 
 
 def _notify_run_failed(tenant_id: str, run_id: UUID) -> None:
@@ -229,10 +181,27 @@ async def _scheduled_run_user(session, config) -> UUID | None:
     return next((u for u in candidates if u in active), None)
 
 
-async def execute_pipeline_run_async(run_id: UUID):
+async def _alert_if_scheduled(scheduled: bool, session, run_id: UUID) -> None:
+    """Tell the team when a scheduled run ends as kept, stopped or failed (GEN-95).
+
+    Never raises: the run's status is already saved, and an alert problem must
+    not turn a finished run into a failed one.
+    """
+    if not scheduled:
+        return
+    try:
+        from app.services.ml_run_alerts import alert_scheduled_run
+
+        await alert_scheduled_run(session, run_id)
+    except Exception:
+        logger.warning("Scheduled run alert for run %s failed", run_id, exc_info=True)
+
+
+async def execute_pipeline_run_async(run_id: UUID, scheduled: bool = False):
     """
     Async function to execute a pipeline run.
-    This is called from the Celery task.
+    This is called from the Celery task. ``scheduled`` is True for a run the
+    scheduler started, so its end can be alerted.
     """
     # Get tenant session factory based on current tenant context
     tenant_id = get_tenant_context()
@@ -270,6 +239,9 @@ async def execute_pipeline_run_async(run_id: UUID):
                 if not should_execute_run("Pipeline run", run_id, run.status):
                     if was_abandoned_by_worker(run.status):
                         await _fail_abandoned_run(run_repository, session, run_id, tenant_id)
+                        # A redelivered task keeps its kwargs, so a scheduled
+                        # run whose worker died is alerted too.
+                        await _alert_if_scheduled(scheduled, session, run_id)
                     return None
 
                 # Update status to running
@@ -313,14 +285,21 @@ async def execute_pipeline_run_async(run_id: UUID):
                 }
 
                 # Execute workflow
-                thread_id = f"pipeline_run_{run_id}"
-                state = await workflow_engine.execute_from_node(
-                    input_data=input_data,
-                    thread_id=thread_id,
-                    usage_context=WorkflowUsageContext(
-                        source="ml", workflow_id=coerce_uuid(workflow_engine.workflow_id)
-                    ),
-                )
+                thread_id = run_thread_id(run_id)
+                # The run's nested executions (Tool Builder, Workflow
+                # Executor) may use its thread id too.
+                run_thread_token = allow_run_thread(run_id)
+                try:
+                    state = await workflow_engine.execute_from_node(
+                        input_data=input_data,
+                        thread_id=thread_id,
+                        pipeline_run_id=run_id,
+                        usage_context=WorkflowUsageContext(
+                            source="ml", workflow_id=coerce_uuid(workflow_engine.workflow_id)
+                        ),
+                    )
+                finally:
+                    reset_run_thread(run_thread_token)
 
                 if not await _commit_run_writes(run_id):
                     raise Exception("Could not save the model this run trained")
@@ -328,22 +307,15 @@ async def execute_pipeline_run_async(run_id: UUID):
                 # Extract execution results
                 execution_output = state.format_state_as_response()
 
-                # Determine output directory (typically in datavolume/train/{run_id}/)
-                output_dir = str(DATA_VOLUME / "train" / str(run_id))
-
-                # Scan for artifacts
-                artifacts = scan_for_artifacts(output_dir, run_id)
-
-                # Create artifact records
-                for artifact_data in artifacts:
-                    artifact_create = MLModelPipelineArtifactCreate(
-                        pipeline_run_id=run_id,
-                        artifact_type=artifact_data["artifact_type"],
-                        artifact_path=artifact_data["artifact_path"],
-                        artifact_name=artifact_data["artifact_name"],
-                        file_size=artifact_data["file_size"],
-                    )
-                    await artifact_repository.create(artifact_create)
+                # The files the run saved, from the folders its nodes write to
+                # under its thread id (GEN-88): the model and the data files.
+                try:
+                    # In a savepoint, so a database error here (a lock wait, a
+                    # timeout) is undone alone and the run's status still saves.
+                    async with session.begin_nested():
+                        await record_run_files(run_id, artifact_repository)
+                except Exception as files_error:  # the run's result doesn't depend on its file list
+                    logger.warning(f"Could not record the files of run {run_id}: {files_error}", exc_info=True)
 
                 # A workflow can fail node-by-node without raising - the engine
                 # catches per-node errors and reports them in the returned state
@@ -367,6 +339,7 @@ async def execute_pipeline_run_async(run_id: UUID):
                     await session.commit()
                     _notify_run_failed(tenant_id, run_id)
                     logger.error(f"Pipeline run {run_id} failed: {error_message}")
+                    await _alert_if_scheduled(scheduled, session, run_id)
                 else:
                     # Update run status to completed
                     await run_repository.update_status(
@@ -379,6 +352,8 @@ async def execute_pipeline_run_async(run_id: UUID):
                     await session.commit()
 
                     logger.info(f"Pipeline run {run_id} completed successfully")
+                    # Kept when the quality gate left the live version live.
+                    await _alert_if_scheduled(scheduled, session, run_id)
 
             except Exception as e:
                 logger.error(
@@ -397,6 +372,7 @@ async def execute_pipeline_run_async(run_id: UUID):
                     await _retire_failed_run_candidates(session, run_id)
                     await session.commit()
                     _notify_run_failed(tenant_id, run_id)
+                    await _alert_if_scheduled(scheduled, session, run_id)
                 except AppException as update_error:
                     if update_error.error_key == ErrorKey.NOT_FOUND:
                         logger.debug(
@@ -412,7 +388,7 @@ async def execute_pipeline_run_async(run_id: UUID):
             await session.close()
 
 
-async def execute_pipeline_run_async_with_scope(run_id: UUID):
+async def execute_pipeline_run_async_with_scope(run_id: UUID, scheduled: bool = False):
     """Wrapper to run pipeline execution for all tenants"""
     from app.tasks.base import create_task_wrapper, run_task_for_all_tenants
     
@@ -421,7 +397,7 @@ async def execute_pipeline_run_async_with_scope(run_id: UUID):
         task_run_id = kwargs.get("run_id", run_id)
         if isinstance(task_run_id, str):
             task_run_id = UUID(task_run_id)
-        return await execute_pipeline_run_async(task_run_id)
+        return await execute_pipeline_run_async(task_run_id, scheduled=scheduled)
     
     try:
         logger.info(f"Starting pipeline run execution task for all tenants: {run_id}")
@@ -444,18 +420,19 @@ async def execute_pipeline_run_async_with_scope(run_id: UUID):
 
 
 @shared_task(name="execute_pipeline_run")
-def execute_pipeline_run_task(run_id: str):
+def execute_pipeline_run_task(run_id: str, scheduled: bool = False):
     """
     Celery task to execute a pipeline run asynchronously.
 
     Args:
         run_id: UUID string of the pipeline run to execute
+        scheduled: True when the scheduler started it (GEN-95 alerts)
     """
     logger.info(f"Starting pipeline run execution: {run_id}")
 
     try:
         run_async_in_celery(
-            execute_pipeline_run_async_with_scope(UUID(run_id)),
+            execute_pipeline_run_async_with_scope(UUID(run_id), scheduled=scheduled),
             timeout=2 * 60 * 60,
             task_name=f"execute_pipeline_run_task[{run_id}]",
         )
@@ -571,7 +548,7 @@ async def check_and_execute_scheduled_pipelines_async():
                                 execute_pipeline_run_task,
                             )
 
-                            execute_pipeline_run_task.delay(str(run.id))
+                            execute_pipeline_run_task.delay(str(run.id), scheduled=True)
                             executed_count += 1
                             logger.info(
                                 f"Scheduled pipeline run created: {run.id} for config {config.id}"

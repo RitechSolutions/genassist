@@ -169,7 +169,14 @@ describe("promotePipelineRun", () => {
   it("posts to the promote endpoint", async () => {
     mockApiRequest.mockResolvedValue(undefined as never);
     await promotePipelineRun("m1", "r1");
-    expect(mockApiRequest).toHaveBeenCalledWith("POST", "ml-models/m1/pipeline-runs/r1/promote");
+    // A 403 must reach the caller so the page can say why (GEN-91).
+    expect(mockApiRequest).toHaveBeenCalledWith(
+      "POST",
+      "ml-models/m1/pipeline-runs/r1/promote",
+      undefined,
+      {},
+      { rethrowForbidden: true },
+    );
   });
 
   it("rethrows on error", async () => {

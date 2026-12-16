@@ -118,14 +118,31 @@ export const createPipelineRun = async (
   }
 };
 
+/** Whether the signed-in user may put a model live by hand (GEN-91). */
+export interface PromoteAccessResult {
+  allowed: boolean;
+  /** The permission it takes: promote:ml_model, or update:ml_model with the switch off. */
+  requires: string;
+}
+
+export const getPromoteAccess = async (): Promise<PromoteAccessResult | null> =>
+  apiRequest<PromoteAccessResult>("GET", `${BASE}/permissions/promote`);
+
 export const promotePipelineRun = async (
   modelId: string,
-  runId: string
+  runId: string,
+  // Make the run's version Active even though its inputs differ from the
+  // Active version's; without it the server answers 409 with the differences.
+  confirm = false
 ): Promise<PipelineRunPromoteResult | null> => {
   try {
+    // A refused promote (GEN-91) must show as an error, not as success.
     return await apiRequest<PipelineRunPromoteResult>(
       "POST",
-      `${BASE}/${modelId}/pipeline-runs/${runId}/promote`
+      `${BASE}/${modelId}/pipeline-runs/${runId}/promote`,
+      confirm ? { confirm: true } : undefined,
+      {},
+      { rethrowForbidden: true }
     );
   } catch (error) {
     console.error("Error promoting pipeline run:", error);
@@ -134,9 +151,22 @@ export const promotePipelineRun = async (
 };
 
 // Pipeline Artifacts
-export const getPipelineRunArtifacts = async (modelId: string, runId: string): Promise<PipelineArtifact[]> => {
+/**
+ * A run's files. scanMissing (GEN-88): a finished run with none recorded - one
+ * from before the run files fix - has its folders scanned and its files
+ * recorded first.
+ */
+export const getPipelineRunArtifacts = async (
+  modelId: string,
+  runId: string,
+  scanMissing = false
+): Promise<PipelineArtifact[]> => {
   try {
-    const data = await apiRequest<PipelineArtifact[]>("GET", `${BASE}/${modelId}/pipeline-runs/${runId}/artifacts`);
+    const query = scanMissing ? "?scan_missing=true" : "";
+    const data = await apiRequest<PipelineArtifact[]>(
+      "GET",
+      `${BASE}/${modelId}/pipeline-runs/${runId}/artifacts${query}`
+    );
     return data || [];
   } catch (error) {
     console.error("Error fetching pipeline artifacts:", error);

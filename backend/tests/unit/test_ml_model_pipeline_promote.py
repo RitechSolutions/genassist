@@ -136,7 +136,7 @@ async def test_promote_surfaces_ratio_baseline_column_as_inference_params():
     await service.promote_run(
         model_id=model_id,
         run_id=run_id,
-        promote_data=MLModelPipelineRunPromote(update_model_file=True, update_metrics=False),
+        promote_data=MLModelPipelineRunPromote(update_model_file=True),
     )
 
     assert model_service.update.await_count == 1
@@ -164,7 +164,7 @@ async def test_promote_without_ratio_target_preserves_feature_defaults():
     await service.promote_run(
         model_id=model_id,
         run_id=run_id,
-        promote_data=MLModelPipelineRunPromote(update_model_file=True, update_metrics=False),
+        promote_data=MLModelPipelineRunPromote(update_model_file=True),
     )
 
     assert model_service.update.await_count == 1
@@ -183,7 +183,7 @@ async def test_promote_without_existing_inference_params_keeps_none():
     await service.promote_run(
         model_id=model_id,
         run_id=run_id,
-        promote_data=MLModelPipelineRunPromote(update_model_file=True, update_metrics=False),
+        promote_data=MLModelPipelineRunPromote(update_model_file=True),
     )
 
     update_dict = _model_update(model_service)
@@ -202,7 +202,7 @@ async def test_promote_keeps_training_fills_in_the_artifact():
     await service.promote_run(
         model_id=model_id,
         run_id=run_id,
-        promote_data=MLModelPipelineRunPromote(update_model_file=True, update_metrics=False),
+        promote_data=MLModelPipelineRunPromote(update_model_file=True),
     )
 
     update_dict = _model_update(model_service)
@@ -229,7 +229,7 @@ async def test_promote_without_usable_feature_columns_preserves_model_contract(
     await service.promote_run(
         model_id=model_id,
         run_id=run_id,
-        promote_data=MLModelPipelineRunPromote(update_model_file=True, update_metrics=False),
+        promote_data=MLModelPipelineRunPromote(update_model_file=True),
     )
 
     update_dict = _model_update(model_service)
@@ -253,7 +253,7 @@ async def test_promote_rejects_legacy_run_without_file_id_before_any_updates():
             model_id=model_id,
             run_id=run_id,
             promote_data=MLModelPipelineRunPromote(
-                update_model_file=True, update_metrics=False
+                update_model_file=True
             ),
         )
 
@@ -282,7 +282,7 @@ async def test_promote_distinguishes_failed_upload_from_historical_run():
             model_id=model_id,
             run_id=run_id,
             promote_data=MLModelPipelineRunPromote(
-                update_model_file=True, update_metrics=False
+                update_model_file=True
             ),
         )
 
@@ -314,7 +314,7 @@ async def test_promote_warns_when_retained_default_is_not_a_fitted_category():
     result = await service.promote_run(
         model_id=model_id,
         run_id=run_id,
-        promote_data=MLModelPipelineRunPromote(update_model_file=True, update_metrics=False),
+        promote_data=MLModelPipelineRunPromote(update_model_file=True),
     )
 
     update_dict = _model_update(model_service)
@@ -345,7 +345,7 @@ async def test_promote_switches_uploaded_file_id_and_invalidates_cache():
     result = await service.promote_run(
         model_id=model_id,
         run_id=run_id,
-        promote_data=MLModelPipelineRunPromote(update_model_file=True, update_metrics=False),
+        promote_data=MLModelPipelineRunPromote(update_model_file=True),
     )
 
     update_dict = _model_update(model_service)
@@ -399,7 +399,7 @@ async def test_promote_applies_run_metrics_with_its_file():
     result = await service.promote_run(
         model_id=model_id,
         run_id=run_id,
-        promote_data=MLModelPipelineRunPromote(update_model_file=True, update_metrics=True),
+        promote_data=MLModelPipelineRunPromote(update_model_file=True),
     )
 
     model_service.update.assert_awaited_once()
@@ -412,13 +412,13 @@ async def test_promote_applies_run_metrics_with_its_file():
 @pytest.mark.asyncio
 async def test_promote_without_metrics_lets_the_new_file_clear_them():
     service, model_service, _, model_id, run_id = _make_service(
-        {"model_file_path": "/worker/models/run-a.pkl", "metrics": {"r2_score": 0.8}}
+        {"model_file_path": "/worker/models/run-a.pkl"}
     )
 
     await service.promote_run(
         model_id=model_id,
         run_id=run_id,
-        promote_data=MLModelPipelineRunPromote(update_model_file=True, update_metrics=False),
+        promote_data=MLModelPipelineRunPromote(update_model_file=True),
     )
 
     # None tells MLModelsService.update the file changed without metrics.
@@ -434,7 +434,7 @@ async def test_promote_skips_metrics_of_a_file_the_model_does_not_serve():
     result = await service.promote_run(
         model_id=model_id,
         run_id=run_id,
-        promote_data=MLModelPipelineRunPromote(update_model_file=False, update_metrics=True),
+        promote_data=MLModelPipelineRunPromote(update_model_file=False),
     )
 
     model_service.update.assert_not_awaited()
@@ -454,7 +454,7 @@ async def test_promote_updates_metrics_only_when_run_file_is_already_served():
     result = await service.promote_run(
         model_id=model_id,
         run_id=run_id,
-        promote_data=MLModelPipelineRunPromote(update_model_file=False, update_metrics=True),
+        promote_data=MLModelPipelineRunPromote(update_model_file=False),
     )
 
     assert _model_update(model_service) == {}
@@ -581,7 +581,7 @@ async def test_promote_ignores_malformed_warnings_of_a_trained_run(warnings):
     result = await service.promote_run(
         model_id=model_id,
         run_id=run_id,
-        promote_data=MLModelPipelineRunPromote(update_model_file=True, update_metrics=False),
+        promote_data=MLModelPipelineRunPromote(update_model_file=True),
     )
 
     assert PipelineRunPromoteResponse(**result).warnings == []
@@ -621,7 +621,7 @@ async def test_promote_ignores_target_transform_when_run_keeps_the_feature_contr
     result = await service.promote_run(
         model_id=model_id,
         run_id=run_id,
-        promote_data=MLModelPipelineRunPromote(update_model_file=True, update_metrics=False),
+        promote_data=MLModelPipelineRunPromote(update_model_file=True),
     )
 
     assert result["model_updated"] is True

@@ -162,6 +162,20 @@ class TestReviewFollowUps:
         training_checks.check_search_limits("bayesian_optimization", {"cvFolds": 10, "nTrials": 200})
         training_checks.check_search_limits("random_search", {"cvFolds": 2, "nIter": 200, "nTrials": None})
 
+    @pytest.mark.parametrize("method, key, value", [("random_search", "randomPoints", 30), ("grid_search", "gridPoints", 8)])
+    def test_a_test_run_keeps_saved_values_per_parameter_above_the_newer_maximum(self, method, key, value):
+        # GEN-81: these maxima are newer than the setting; saved nodes tested with them before.
+        training_checks.check_search_limits(method, {key: value})
+        with pytest.raises(AppException) as exc:
+            training_checks.check_search_limits(method, {key: 1})
+        assert "from 2" in exc.value.error_detail or "of 2 or more" in exc.value.error_detail
+
+    @pytest.mark.parametrize("method, key, value, maximum", [("random_search", "randomPoints", 30, 20), ("grid_search", "gridPoints", 8, 6)])
+    def test_the_search_plan_holds_new_values_per_parameter_to_the_maximum(self, method, key, value, maximum):
+        with pytest.raises(AppException) as exc:
+            training_checks.check_search_limits(method, {key: value}, new_value_maxima=True)
+        assert f"Values per parameter must be a whole number from 2 to {maximum}" in exc.value.error_detail
+
     def test_a_count_another_method_uses_is_not_limited(self):
         # A value left over from switching methods isn't used, so it doesn't block.
         training_checks.check_search_limits("random_search", {"nTrials": 500})
@@ -235,7 +249,7 @@ class TestThirdReviewFollowUps:
     def test_random_points_is_validated(self):
         with pytest.raises(AppException) as exc:
             training_checks.check_optimization_config("random_search", {"randomPoints": "abc"})
-        assert "Random Points" in exc.value.error_detail
+        assert "Values per parameter" in exc.value.error_detail
 
     @pytest.mark.parametrize(
         "text", ["datavolume/ml_models/abc-123/model.pkl", "./app/x/y.py:12", "/app/datavolume/u/x.csv"]

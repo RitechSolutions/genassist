@@ -54,7 +54,7 @@ export const GlobalChat = () => {
       brandLogoUrl={colorMode === "dark" ? BRAND_LOGO_DARK_URL : BRAND_LOGO_URL}
       theme={theme}
       useWs={isWsEnabled}
-      mode="floating"
+      mode="spotlight"
       floatingConfig={{
         position: "bottom-right",
       }}

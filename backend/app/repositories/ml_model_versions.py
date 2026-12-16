@@ -2,13 +2,13 @@ from typing import List, Optional
 from uuid import UUID
 
 from injector import inject
-from sqlalchemy import func, update
+from sqlalchemy import func, or_, update
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.future import select
 
 from app.core.exceptions.error_messages import ErrorKey
 from app.core.exceptions.exception_classes import AppException
-from app.db.models.ml_model import MLModel, MLModelVersion
+from app.db.models.ml_model import MLModel, MLModelPromotion, MLModelVersion
 from app.db.models.ml_model_pipeline import MLModelPipelineRun
 from app.db.models.workflow import WorkflowModel
 from app.repositories.db_repository import DbRepository
@@ -177,3 +177,41 @@ class MLModelVersionsRepository(DbRepository[MLModelVersion]):
             .execution_options(synchronize_session="fetch")
         )
         return result.rowcount or 0
+
+    async def add_promotion(self, promotion: MLModelPromotion) -> MLModelPromotion:
+        async with self.db.begin_nested():
+            self.db.add(promotion)
+            await self.db.flush()
+        return promotion
+
+    async def has_been_active(self, model_id: UUID, version_id: UUID) -> bool:
+        """True when the history shows the version Active at some point: an entry
+        made it Active, or one replaced it."""
+        result = await self.db.execute(
+            select(MLModelPromotion.id)
+            .where(
+                MLModelPromotion.model_id == model_id,
+                or_(MLModelPromotion.to_version_id == version_id, MLModelPromotion.from_version_id == version_id),
+            )
+            .limit(1)
+        )
+        return result.first() is not None
+
+    async def list_promotions(self, model_id: UUID) -> List[MLModelPromotion]:
+        """The model's promotions and roll backs, newest first."""
+        result = await self.db.execute(
+            select(MLModelPromotion)
+            .where(MLModelPromotion.model_id == model_id)
+            .order_by(MLModelPromotion.created_at.desc(), MLModelPromotion.id.desc())
+        )
+        return list(result.scalars().all())
+
+    async def is_failed_run_version(self, version: MLModelVersion) -> bool:
+        """True when the version was trained by a pipeline run that didn't complete."""
+        if version.pipeline_run_id is None:
+            return False
+        result = await self.db.execute(
+            select(MLModelPipelineRun.status).where(MLModelPipelineRun.id == version.pipeline_run_id)
+        )
+        status = result.scalar_one_or_none()
+        return status is not None and getattr(status, "value", status) != "completed"

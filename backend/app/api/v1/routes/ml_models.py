@@ -21,6 +21,12 @@ from pydantic import BaseModel
 from sqlglot import exp
 
 from app.auth.dependencies import auth, permissions
+from app.auth.ml_promote import (
+    may_promote,
+    promote_permission,
+    replaces_model_file,
+    require_promote_permission,
+)
 from app.core.config.settings import settings
 from app.core.exceptions.error_messages import ErrorKey
 from app.core.exceptions.exception_classes import AppException
@@ -53,10 +59,13 @@ from app.schemas.ml_model import (
     MLModelCreate,
     MLModelRead,
     MLModelUpdate,
+    MLModelPromotionRead,
+    MLModelVersionPromote,
     MLModelVersionRead,
     is_in_ml_models_dir,
 )
 from app.services.app_settings import AppSettingsService
+from app.services.feature_flag import FeatureFlagService
 from app.services.file_manager import FileManagerService
 from app.services.ml_model_manager import get_ml_model_manager
 from app.services.ml_model_versions import MLModelVersionsService
@@ -164,7 +173,31 @@ async def list_ml_model_versions(
 ):
     """A model's versions, newest first. The Active one has stage "active"."""
     model = await _model_for_versions(service, ml_model_id)
-    return [MLModelVersionRead.of(v, model.active_version_id) for v in await versions.list_versions(model.id)]
+    entries = await versions.list_promotions(model.id)
+    history, were_active = _history_by_version(entries), _versions_seen_active(entries)
+    return [
+        MLModelVersionRead.of(
+            v, model.active_version_id, *history.get(v.id, (None, None)), has_been_active=v.id in were_active
+        )
+        for v in await versions.list_versions(model.id)
+    ]
+
+
+def _history_by_version(entries) -> dict:
+    """Version id to (the newest entry that made it Active, the first one).
+    Entries come newest first."""
+    history = {}
+    for entry in entries:
+        latest, _ = history.get(entry.to_version_id, (entry, None))
+        history[entry.to_version_id] = (latest, entry)
+    return history
+
+
+def _versions_seen_active(entries) -> set:
+    """Ids of the versions the history shows Active: made Active, or replaced."""
+    return {entry.to_version_id for entry in entries} | {
+        entry.from_version_id for entry in entries if entry.from_version_id is not None
+    }
 
 
 @router.get("/{ml_model_id}/versions/{version_id}", response_model=MLModelVersionRead, dependencies=[
@@ -179,7 +212,87 @@ async def get_ml_model_version(
 ):
     """One version of a model."""
     model = await _model_for_versions(service, ml_model_id)
-    return MLModelVersionRead.of(await versions.get_version(model.id, version_id), model.active_version_id)
+    version = await versions.get_version(model.id, version_id)
+    entries = await versions.list_promotions(model.id)
+    history = _history_by_version(entries)
+    return MLModelVersionRead.of(
+        version,
+        model.active_version_id,
+        *history.get(version.id, (None, None)),
+        has_been_active=version.id in _versions_seen_active(entries),
+    )
+
+
+async def _change_active_version(
+    service: MLModelsService,
+    versions: MLModelVersionsService,
+    ml_model_id: UUID,
+    version_id: UUID,
+    body: MLModelVersionPromote,
+    expect: str,
+) -> MLModelPromotionRead:
+    model = await _model_for_versions(service, ml_model_id)
+    entry = await versions.promote(
+        model.id, version_id, reason=body.reason, confirm=body.confirm, expect=expect
+    )
+    get_ml_model_manager().invalidate_model(model.id)
+    return MLModelPromotionRead.model_validate(entry)
+
+
+@router.post(
+    "/{ml_model_id}/versions/{version_id}/promote",
+    response_model=MLModelPromotionRead,
+    dependencies=[Depends(auth), Depends(require_promote_permission)],
+)
+async def promote_ml_model_version(
+    ml_model_id: UUID,
+    version_id: UUID,
+    body: MLModelVersionPromote = Body(default_factory=MLModelVersionPromote),
+    service: MLModelsService = Injected(MLModelsService),
+    versions: MLModelVersionsService = Injected(MLModelVersionsService),
+):
+    """Make a candidate version Active, and record who did it, when and why.
+
+    409 when the version is Active, retired (use roll-back) or from a run that
+    didn't complete, and, without ``confirm``, when its inputs differ.
+    """
+    return await _change_active_version(service, versions, ml_model_id, version_id, body, "promote")
+
+
+@router.post(
+    "/{ml_model_id}/versions/{version_id}/roll-back",
+    response_model=MLModelPromotionRead,
+    dependencies=[Depends(auth), Depends(require_promote_permission)],
+)
+async def roll_back_ml_model_version(
+    ml_model_id: UUID,
+    version_id: UUID,
+    body: MLModelVersionPromote = Body(default_factory=MLModelVersionPromote),
+    service: MLModelsService = Injected(MLModelsService),
+    versions: MLModelVersionsService = Injected(MLModelVersionsService),
+):
+    """Make a retired version Active again, and record who did it, when and why.
+
+    409 when the version isn't retired (use promote), and, without ``confirm``,
+    when its inputs differ from the Active version's.
+    """
+    return await _change_active_version(service, versions, ml_model_id, version_id, body, "roll_back")
+
+
+@router.get("/{ml_model_id}/promotions", response_model=list[MLModelPromotionRead], dependencies=[
+    Depends(auth),
+    Depends(permissions(P.MlModel.READ))
+])
+async def list_ml_model_promotions(
+    ml_model_id: UUID,
+    service: MLModelsService = Injected(MLModelsService),
+    versions: MLModelVersionsService = Injected(MLModelVersionsService),
+):
+    """Every change of the model's Active version, newest first: Promote, Roll
+    back, automatic promotions and saves that made their version Active at once.
+    Entries can't be changed or deleted."""
+    model = await _model_for_versions(service, ml_model_id)
+    return [MLModelPromotionRead.model_validate(e) for e in await versions.list_promotions(model.id)]
 
 
 @router.get("", response_model=list[MLModelRead], dependencies=[
@@ -193,6 +306,22 @@ async def get_all_ml_models(
     return await service.get_all()
 
 
+@router.get("/permissions/promote", dependencies=[
+    Depends(auth),
+    Depends(permissions(P.MlModel.READ))
+])
+async def get_promote_access(
+    request: Request,
+    flags: FeatureFlagService = Injected(FeatureFlagService),
+):
+    """Whether the caller may put a model live by hand (GEN-91).
+
+    The model page asks here rather than reading the feature switch itself,
+    as only admins can read feature flags.
+    """
+    return {"allowed": await may_promote(request, flags), "requires": await promote_permission(flags)}
+
+
 @router.put("/{ml_model_id}", response_model=MLModelRead, dependencies=[
     Depends(auth),
     Depends(permissions(P.MlModel.UPDATE))
@@ -200,9 +329,17 @@ async def get_all_ml_models(
 async def update_ml_model(
     ml_model_id: UUID,
     ml_model_update: MLModelUpdate,
-    service: MLModelsService = Injected(MLModelsService)
+    request: Request,
+    service: MLModelsService = Injected(MLModelsService),
+    flags: FeatureFlagService = Injected(FeatureFlagService),
 ):
     """Update an existing ML model."""
+    sent = ml_model_update.model_dump(exclude_unset=True)
+    if {"pkl_file_id", "pkl_file"} & sent.keys():
+        # Replacing the file puts a different model live, like a promote (GEN-91).
+        required = await promote_permission(flags)
+        if required != P.MlModel.UPDATE and replaces_model_file(sent, await service.get_by_id(ml_model_id)):
+            await permissions(required)(request)
     notices: list[str] = []
     updated = await service.update(ml_model_id, ml_model_update, notices=notices)
     return _with_notices(updated, notices)
@@ -592,9 +729,11 @@ async def analyze_csv(
                 )
                 # Execute preprocessing code using shared utility
                 # Use raise_on_error=True to raise exceptions for API endpoint
-                processed_df, _, _ = await ml_utils.execute_and_process_preprocessing_code(
+                processed_df, _, response = await ml_utils.execute_and_process_preprocessing_code(
                     python_code, df, code_file_url, raise_on_error=True
                 )
+                # How much data each removing step dropped, shown under the step
+                step_reports, _ = ml_utils.collect_step_reports((response or {}).get("output"))
 
                 # Save processed data to a temporary CSV file. Keep the column
                 # types the preprocessing code produced, so the analysis reports
@@ -614,7 +753,10 @@ async def analyze_csv(
                             except OSError as e:
                                 logger.warning(f"Failed to delete temporary file {leftover}: {str(e)}")
 
-                return await asyncio.to_thread(_analyze_processed)
+                analysis = await asyncio.to_thread(_analyze_processed)
+                if isinstance(analysis, dict) and step_reports:
+                    analysis["step_reports"] = step_reports
+                return analysis
 
             except AppException as e:
                 # Convert AppException to HTTPException for API endpoint
@@ -831,6 +973,64 @@ async def get_training_data_limits() -> TrainingDataLimits:
         max_rows=settings.ML_EXTRACT_MAX_ROWS,
         supported_extensions=sorted(SUPPORTED_TRAINING_FILE_SUFFIXES),
     )
+
+
+class SearchPlanRequest(BaseModel):
+    modelType: str
+    modelParameters: dict[str, Any] = {}
+    hyperparameterOptimization: str = "none"
+    optimizationConfig: dict[str, Any] = {}
+
+
+@router.post("/search-plan", dependencies=[
+    Depends(auth),
+    Depends(permissions(P.MlModel.READ))
+])
+async def get_search_plan(plan_request: SearchPlanRequest = Body(...)) -> dict:
+    """The Train Model dialog's parameter form and search size estimate.
+
+    "parameters" is the model's curated parameter space (the same one the
+    search uses); "plan" is how many models the configured search would train
+    ({"candidates", "cv_folds", "fits"}), or None when no search runs or a
+    setting is not a number yet (e.g. a {{template}}); "maxFits" is the limit a
+    search may not exceed.
+    """
+    from app.modules.workflow.engine.nodes.ml import hyperparameter_optimization as hpo_module
+    from app.modules.workflow.engine.nodes.ml import training_checks
+    from app.modules.workflow.engine.nodes.ml.hyperparameter_spaces import get_space
+
+    method = plan_request.hyperparameterOptimization
+
+    def plan_it() -> tuple[Optional[dict], Optional[str]]:
+        # The same checks and limits as a test run of the node (TM-17), so a
+        # request can't ask for an enormous grid. A {{template}} is only known
+        # when the node runs: its key is skipped, the rest still checked.
+        config = plan_request.optimizationConfig
+        resolved = {k: v for k, v in config.items() if not (isinstance(v, str) and "{{" in v)}
+        try:
+            settings_checked = training_checks.check_optimization_config(method, dict(resolved))
+            training_checks.check_search_limits(method, settings_checked, new_value_maxima=True)
+            if len(resolved) < len(config):
+                return None, None  # the plan needs the templated value
+            return (
+                hpo_module.plan_search(
+                    plan_request.modelType, plan_request.modelParameters, method, settings_checked
+                ),
+                None,
+            )
+        except AppException as e:
+            return None, e.error_detail
+        except (TypeError, ValueError, OverflowError):
+            # e.g. a {{template}} only known when the node runs
+            return None, None
+
+    plan, problem = await asyncio.to_thread(plan_it)
+    return {
+        "parameters": get_space(plan_request.modelType),
+        "plan": plan,
+        "maxFits": settings.ML_HPO_MAX_FITS,
+        **({"error": problem} if problem else {}),
+    }
 
 
 @router.post("/analyze-file", dependencies=[

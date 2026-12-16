@@ -44,6 +44,8 @@ VALID_METHODS = ("none", "random_search", "grid_search", "bayesian_optimization"
 # Safety caps so a curated 5-6 param space can't blow up into an
 # impractically long exhaustive/randomized search.
 _MAX_GRID_COMBINATIONS = 250
+# The seed of the search's folds and sampling, recorded in each version's recipe.
+SEARCH_RANDOM_SEED = 42
 _MAX_RANDOM_ITER = 200
 _DEFAULT_GRID_POINTS = 3
 _DEFAULT_RANDOM_POINTS = 8
@@ -58,8 +60,15 @@ _SEARCH_LABELS = {
 }
 
 
+# Most values one parameter is ever split into. Grid/random points far above
+# it would only make the grid (and memory) huge before the fit limit refuses
+# the search anyway.
+_MAX_POINTS_PER_PARAM = 50
+
+
 def _discretize(spec: Dict[str, Any], n_points: int) -> list:
     """Turn a continuous/int spec into a finite list of candidate values."""
+    n_points = min(int(n_points), _MAX_POINTS_PER_PARAM)
     param_type = spec["type"]
     if param_type == "categorical":
         return list(spec["choices"])
@@ -125,16 +134,16 @@ def _build_cv(is_classification: bool, is_time_based: bool, y_train: pd.Series, 
             logger.warning(
                 "A target class has fewer than 2 samples; falling back to plain KFold (no stratification)."
             )
-            return KFold(n_splits=cv_folds, shuffle=True, random_state=42)
+            return KFold(n_splits=cv_folds, shuffle=True, random_state=SEARCH_RANDOM_SEED)
         effective_folds = min(cv_folds, min_class_count)
         if effective_folds < cv_folds:
             logger.warning(
                 f"Smallest target class has only {min_class_count} samples; "
                 f"reducing cv folds from {cv_folds} to {effective_folds}."
             )
-        return StratifiedKFold(n_splits=effective_folds, shuffle=True, random_state=42)
+        return StratifiedKFold(n_splits=effective_folds, shuffle=True, random_state=SEARCH_RANDOM_SEED)
 
-    return KFold(n_splits=cv_folds, shuffle=True, random_state=42)
+    return KFold(n_splits=cv_folds, shuffle=True, random_state=SEARCH_RANDOM_SEED)
 
 
 def _tunable_space(model_type: str, user_params: Dict[str, Any]) -> Dict[str, Dict[str, Any]]:
@@ -369,7 +378,7 @@ def optimize_hyperparameters(
             scoring=scoring,
             refit=False,
             n_jobs=n_jobs,
-            random_state=42,
+            random_state=SEARCH_RANDOM_SEED,
             error_score="raise",
         )
         with _single_threaded_cv_workers():
@@ -411,7 +420,7 @@ def optimize_hyperparameters(
         callbacks = []
         if on_trial is not None:
             callbacks.append(lambda study, _trial: on_trial(len(study.trials), n_trials))
-        study = optuna.create_study(direction="maximize", sampler=optuna.samplers.TPESampler(seed=42))
+        study = optuna.create_study(direction="maximize", sampler=optuna.samplers.TPESampler(seed=SEARCH_RANDOM_SEED))
         with _single_threaded_cv_workers():
             study.optimize(
                 objective, n_trials=n_trials, timeout=timeout, show_progress_bar=False, callbacks=callbacks

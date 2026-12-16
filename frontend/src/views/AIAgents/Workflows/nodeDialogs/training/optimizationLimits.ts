@@ -4,7 +4,7 @@ import type { HyperparameterOptimizationMethod, OptimizationConfig } from "../..
  * The search settings the dialog limits (TM-17). Keep in sync with SEARCH_LIMITS
  * in the backend's training_checks.py, which refuses the same values with 400.
  */
-type LimitedField = "cvFolds" | "nIter" | "nTrials";
+type LimitedField = "cvFolds" | "nIter" | "nTrials" | "gridPoints" | "randomPoints";
 
 interface FieldLimit {
   label: string;
@@ -12,22 +12,40 @@ interface FieldLimit {
   max: number;
   /** The method that uses the setting; undefined means every search method. */
   method?: HyperparameterOptimizationMethod;
+  /**
+   * The maximum is newer than the setting (GEN-81): a value already saved above
+   * it still saves and runs, and only a new or changed value has to be in range.
+   */
+  maxForNewValuesOnly?: boolean;
 }
 
 export const OPTIMIZATION_LIMITS: Record<LimitedField, FieldLimit> = {
   cvFolds: { label: "CV Folds", min: 2, max: 10 },
   nIter: { label: "Iterations", min: 1, max: 200, method: "random_search" },
   nTrials: { label: "Trials", min: 1, max: 200, method: "bayesian_optimization" },
+  gridPoints: { label: "Values per parameter", min: 2, max: 6, method: "grid_search", maxForNewValuesOnly: true },
+  randomPoints: {
+    label: "Values per parameter",
+    min: 2,
+    max: 20,
+    method: "random_search",
+    maxForNewValuesOnly: true,
+  },
 };
 
 export type OptimizationErrors = Partial<Record<LimitedField, string>>;
 
 const isTemplated = (value: unknown) => typeof value === "string" && value.includes("{{");
 
-/** Errors to show under the search settings; empty when they can be saved. */
+/**
+ * Errors to show under the search settings; empty when they can be saved.
+ * `saved` is the node's saved settings: a value kept from them is held only to
+ * the limits it was saved under.
+ */
 export const optimizationConfigErrors = (
   method: HyperparameterOptimizationMethod,
-  config: OptimizationConfig | undefined
+  config: OptimizationConfig | undefined,
+  saved?: OptimizationConfig
 ): OptimizationErrors => {
   const errors: OptimizationErrors = {};
   if (method === "none" || !config) return errors;
@@ -39,7 +57,10 @@ export const optimizationConfigErrors = (
     // Unset uses the default; a {{template}} is only known when the node runs.
     if (value === undefined || value === null || value === "" || isTemplated(value)) continue;
     const number = Number(value);
-    if (!Number.isInteger(number) || number < limit.min || number > limit.max) {
+    const keptFromSave =
+      limit.maxForNewValuesOnly && saved?.[field] !== undefined && Number(saved[field]) === number;
+    const max = keptFromSave ? Infinity : limit.max;
+    if (!Number.isInteger(number) || number < limit.min || number > max) {
       errors[field] = `${limit.label} must be a whole number from ${limit.min} to ${limit.max}.`;
     }
   }
@@ -48,7 +69,7 @@ export const optimizationConfigErrors = (
 
 // The settings only one search method uses.
 const METHOD_SETTINGS: Partial<Record<HyperparameterOptimizationMethod, (keyof OptimizationConfig)[]>> = {
-  random_search: ["nIter"],
+  random_search: ["nIter", "randomPoints"],
   grid_search: ["gridPoints"],
   bayesian_optimization: ["nTrials", "timeoutSeconds"],
 };

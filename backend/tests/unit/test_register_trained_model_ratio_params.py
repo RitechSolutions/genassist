@@ -24,6 +24,8 @@ TAKEN = (
     "workflow, so it was left unchanged. Rename this node to train its own model."
 )
 
+CANDIDATE_WARNING = "v2 is a candidate: Inference keeps using the model's Active version until it is promoted."
+
 
 def _make_node(workflow_id=None) -> TrainModelNode:
     workflow = {"config": {"id": str(workflow_id)}} if workflow_id else {}
@@ -39,7 +41,15 @@ def _pipeline_node() -> TrainModelNode:
     return node
 
 
-def _patch_dependencies(monkeypatch, ml_service: MagicMock):
+def _flags(ml_redesign: bool) -> MagicMock:
+    """The feature switches: only the ML redesign one is read here."""
+    flags = MagicMock()
+    flags.is_enabled = AsyncMock(side_effect=lambda key: ml_redesign and key == "workflow.mlRedesign")
+    return flags
+
+
+def _patch_dependencies(monkeypatch, ml_service: MagicMock, ml_redesign: bool = True):
+    """ml_redesign: the ML redesign switch, on unless a test says otherwise."""
     file_manager = MagicMock()
     provider = MagicMock()
     provider.get_base_path.return_value = "/data"
@@ -54,6 +64,7 @@ def _patch_dependencies(monkeypatch, ml_service: MagicMock):
 
     from app.services.app_settings import AppSettingsService
     from app.services.file_manager import FileManagerService
+    from app.services.feature_flag import FeatureFlagService
     from app.services.ml_models import MLModelsService
 
     workflows = MagicMock()
@@ -66,6 +77,7 @@ def _patch_dependencies(monkeypatch, ml_service: MagicMock):
             AppSettingsService: app_settings_service,
             MLModelsService: ml_service,
             WorkflowService: WorkflowService(repository=workflows),
+            FeatureFlagService: _flags(ml_redesign),
         }[cls]
 
     monkeypatch.setattr(injector, "get", _get)
@@ -178,7 +190,7 @@ async def test_retrain_preserves_valid_feature_defaults(monkeypatch):
     )
 
     assert error is None
-    assert warnings == []
+    assert warnings == [CANDIDATE_WARNING]
     assert ml_model_id == str(existing.id)
     update_arg = ml_service.register_candidate.await_args.args[1]
     assert update_arg.inference_params == {
@@ -250,7 +262,7 @@ async def test_retrain_warns_when_retained_default_is_not_a_fitted_category(monk
     )
 
     assert error is None
-    assert len(warnings) == 1
+    assert len(warnings) == 2 and warnings[1] == CANDIDATE_WARNING
     assert "kind" in warnings[0]
     assert "no longer match categories" in warnings[0]
 
@@ -280,14 +292,18 @@ async def test_uploaded_file_is_not_reported_when_registry_update_fails(monkeypa
 
 
 @pytest.mark.asyncio
-async def test_a_second_run_of_the_same_node_updates_its_model(monkeypatch):
-    """A retest under the same node id updates the model the first run made (68072)."""
+async def test_a_second_run_of_the_same_node_retrains_its_model(monkeypatch):
+    """A retest under the same node id retrains the model the first run made (68072),
+    as a candidate of it."""
     ml_service = MagicMock()
     ml_service.get_by_name = AsyncMock(return_value=None)
     created = MagicMock()
     created.id = uuid.uuid4()
     ml_service.create = AsyncMock(return_value=created)
     ml_service.update = AsyncMock(return_value=created)
+    ml_service.register_candidate = AsyncMock(
+        return_value=MagicMock(id=uuid.uuid4(), version_number=2, stage="candidate")
+    )
     _patch_dependencies(monkeypatch, ml_service)
 
     node_id = str(uuid.uuid4())
@@ -312,8 +328,8 @@ async def test_a_second_run_of_the_same_node_updates_its_model(monkeypatch):
     assert error is None
     assert ml_model_id == str(created.id)
     ml_service.create.assert_awaited_once()
-    ml_service.update.assert_awaited_once()
-    assert ml_service.update.await_args.args[0] == created.id
+    assert ml_service.register_candidate.await_args.args[0] == created.id
+    ml_service.update.assert_not_awaited()
 
 
 @pytest.mark.asyncio
@@ -381,6 +397,9 @@ async def _register_over(monkeypatch, legacy: MagicMock, node: TrainModelNode):
     ml_service.get_by_name = AsyncMock(return_value=legacy)
     ml_service.create = AsyncMock(side_effect=Exception("A model with this name already exists."))
     ml_service.update = AsyncMock(return_value=legacy)
+    ml_service.register_candidate = AsyncMock(
+        return_value=MagicMock(id=uuid.uuid4(), version_number=2, stage="candidate")
+    )
     _patch_dependencies(monkeypatch, ml_service)
     result = await node._register_trained_model(
         name="my-model",
@@ -394,7 +413,7 @@ async def _register_over(monkeypatch, legacy: MagicMock, node: TrainModelNode):
 
 @pytest.mark.asyncio
 async def test_a_model_left_by_an_old_node_test_is_taken_over(monkeypatch):
-    """A retest updates the model an old test registered under a throwaway id (68072)."""
+    """A retest takes over the model an old test registered under a throwaway id (68072)."""
     legacy = _legacy_test_model()
     node = _node_test_node()
     ml_service, (ml_model_id, _, error, _) = await _register_over(monkeypatch, legacy, node)
@@ -402,6 +421,7 @@ async def test_a_model_left_by_an_old_node_test_is_taken_over(monkeypatch):
     assert error is None
     assert ml_model_id == str(legacy.id)
     ml_service.create.assert_not_awaited()
+    assert ml_service.register_candidate.await_args.args[0] == legacy.id
     assert ml_service.update.await_args.args[0] == legacy.id
     assert ml_service.update.await_args.kwargs["trained_by"] == (SAVED_WORKFLOW_ID, node.node_id)
 

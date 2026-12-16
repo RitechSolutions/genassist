@@ -400,6 +400,12 @@ class FileUploadSessionService:
         # Folder prefix: payload.path (if provided) overrides the route default.
         clean_sub_folder = _clean_prefix(getattr(payload, "path", None)) or _clean_prefix(sub_folder)
         clean_sub_folder = tenant_scoped_storage_prefix(clean_sub_folder)
+        # Never into a pipeline run's folder (GEN-88), e.g. its stored
+        # training data under ml_training/pipeline_run_<id>.
+        from app.services.ml_pipeline_run_files import has_run_folder
+
+        if has_run_folder(clean_sub_folder):
+            raise ValueError("Files can't be added to a pipeline run's folder.")
         object_key = f"{clean_sub_folder}/{unique_filename}" if clean_sub_folder else unique_filename
 
         # Pre-create a placeholder ``files`` row so the client gets a stable file_id
