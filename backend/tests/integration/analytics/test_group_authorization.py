@@ -1,6 +1,7 @@
 """Integration tests for cross-group authorization of the analytics and LLM-usage reads"""
 
-from contextlib import contextmanager
+import json
+from contextlib import asynccontextmanager, contextmanager
 from datetime import date, datetime, timedelta, timezone
 from decimal import Decimal
 from types import SimpleNamespace
@@ -25,13 +26,20 @@ from app.db.models.operator import OperatorModel, OperatorStatisticsModel
 from app.db.models.user import UserModel
 from app.db.models.user_group import UserGroupModel
 from app.db.models.workflow import WorkflowModel
+from app.modules.workflow.mcp import builtin_tools
+from app.modules.workflow.mcp.builtin_tools import BuiltinToolError
+from app.modules.workflow.mcp.mcp_server_adapter import WorkflowMCPServerAdapter
 from app.repositories.agent import AgentRepository
 from app.repositories.analytics_read import AnalyticsReadRepository
 from app.repositories.dashboard import DashboardRepository
 from app.repositories.llm_usage_read import LlmUsageReadRepository
+from app.repositories.recordings import RecordingsRepository
 from app.repositories.workflow import WorkflowRepository
 from app.schemas.llm_usage import LlmUsageQueryParams
+from app.services.analytics_read import AnalyticsReadService
+from app.services.audio import AudioService
 from app.services.llm_usage_read import LlmUsageReadService
+from app.services.users import UserService
 
 COST = {"a1": Decimal("0.11"), "a2": Decimal("0.22"), "a1_deleted": Decimal("0.33"), "unattributed": Decimal("0.44")}
 TOTAL_COST = float(sum(COST.values()))
@@ -587,3 +595,87 @@ async def test_dashboard_cost_and_response_time_follow_the_visible_scope(world):
     assert user_cost == pytest.approx(float(COST["a1"])) and user_ms == int(RESPONSE["a1"][0])
     assert admin_explorer == pytest.approx(admin_cost)
     assert user_explorer == pytest.approx(user_cost)
+
+
+class _Services:
+
+    def __init__(self, session, owner):
+        self.services = {
+            AnalyticsReadService: AnalyticsReadService(AnalyticsReadRepository(session)),
+            AudioService: AudioService(None, RecordingsRepository(session), None, None, None, None, None, None, None),
+            UserService: SimpleNamespace(get_by_id_for_auth=self._owner_lookup),
+        }
+        self.owner = owner
+
+    async def _owner_lookup(self, user_id):
+        return self.owner
+
+    def get(self, cls):
+        return self.services[cls]
+
+
+@asynccontextmanager
+async def _no_scope():
+    yield
+
+
+@pytest.mark.asyncio(loop_scope="module")
+async def test_built_in_tools_answer_with_the_server_owners_scope(world, monkeypatch):
+    monkeypatch.setattr(builtin_tools, "create_tenant_request_scope", _no_scope)
+    day = {"from_date": world.day.isoformat(), "to_date": world.day.isoformat()}
+    group_owner = SimpleNamespace(
+        id=world.user_id("u1"),
+        is_active=True,
+        roles=[SimpleNamespace(name="operator")],
+        permissions=["read:dashboard"],
+        operator=None,
+        group_id=world.group_id("g1"),
+        supervised_group_ids=[],
+    )
+    admin_owner = SimpleNamespace(
+        id=uuid4(),
+        is_active=True,
+        roles=[SimpleNamespace(name="admin")],
+        permissions=["*"],
+        operator=None,
+        group_id=None,
+        supervised_group_ids=[],
+    )
+
+    async def call(adapter, name, arguments):
+        return json.loads((await adapter.call_tool(name, arguments))[0].text)
+
+    async with world.maker() as session:
+        with request_cycle_context({}):
+            services = _Services(session, group_owner)
+            monkeypatch.setattr(builtin_tools, "injector", services)
+            server = SimpleNamespace(
+                name="authz", user_id=group_owner.id, builtin_tools=["analytics"], workflows=[]
+            )
+            adapter = WorkflowMCPServerAdapter(server, WorkflowRepository(session))
+            group_agents = await call(adapter, "list_agents", {})
+            group_stats = await call(adapter, "get_conversation_stats", day)
+            group_topics = await call(adapter, "get_topics", day)
+            with pytest.raises(BuiltinToolError) as foreign:
+                await adapter.call_tool("get_conversation_stats", {**day, "agent": str(world.agent_id("a2"))})
+
+            services.owner = admin_owner
+            server.user_id = admin_owner.id
+            a2 = {**day, "agent": str(world.agent_id("a2"))}
+            admin_stats = await call(adapter, "get_conversation_stats", a2)
+            admin_topics = await call(adapter, "get_topics", a2)
+            admin_quality = await call(adapter, "get_quality_metrics", a2)
+            leaked_user = context.get("user_id")
+
+    assert group_agents == {"agents": [{"id": str(world.agent_id("a1")), "name": "authz-a1", "active": True}]}
+    assert group_stats["conversations"]["total"] == 0
+    assert group_topics["topics"] == []
+    assert str(foreign.value).startswith(f"Unknown agent '{world.agent_id('a2')}'")
+    assert admin_stats["conversations"]["total"] == 1
+    assert admin_stats["escalation_node"] == NODE_TYPE["a2"]
+    assert admin_stats["escalated_conversations"] == 0
+    assert admin_stats["containment_pct"] == 100.0
+    assert admin_topics["topics"] == [{"topic": "Billing", "count": 1, "share_pct": 100.0}]
+    assert admin_quality["conversations_analyzed"] == 1
+    assert admin_quality["customer_satisfaction"] == 80
+    assert leaked_user is None

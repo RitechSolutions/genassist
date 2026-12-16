@@ -662,6 +662,7 @@ class MCPServerService:
             auth_type=auth_t,
             auth_values=public_av,
             workflows=workflows,
+            builtin_tools=list(mcp_server.builtin_tools or []),
             description=mcp_server.description,
             is_active=mcp_server.is_active,
             is_deleted=mcp_server.is_deleted,

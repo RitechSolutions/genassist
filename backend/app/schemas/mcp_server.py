@@ -161,6 +161,7 @@ class MCPServerResponse(MCPServerBase):
         ),
     )
     workflows: List[MCPServerWorkflowResponse]
+    builtin_tools: List[str] = Field(default_factory=list)
     is_deleted: int
     user_id: UUID
     created_at: datetime

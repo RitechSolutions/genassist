@@ -19,6 +19,7 @@ from app.auth.dependencies import auth, permissions
 from app.core.config.settings import settings
 from app.core.permissions.constants import Permissions as P
 from app.dependencies.injector import injector
+from app.modules.workflow.mcp.builtin_tools import BuiltinToolError
 from app.modules.workflow.mcp.mcp_client import MCPClientV2
 from app.modules.workflow.mcp.mcp_server_adapter import WorkflowMCPServerAdapter
 from app.repositories.workflow import WorkflowRepository
@@ -418,6 +419,13 @@ async def _handle_jsonrpc_internal(
                     error=None
                 )
 
+            except BuiltinToolError as e:
+                return JSONRPCResponse(
+                    jsonrpc="2.0",
+                    id=request.id,
+                    result={"content": [{"type": "text", "text": str(e)}], "isError": True},
+                    error=None
+                )
             except ValueError as e:
                 # Tool not found or validation error
                 return JSONRPCResponse(
@@ -836,6 +844,11 @@ async def execute_mcp_tool(
 
     except HTTPException:
         raise
+    except BuiltinToolError as e:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail=str(e)
+        )
     except ValueError as e:
         # Tool not found
         raise HTTPException(

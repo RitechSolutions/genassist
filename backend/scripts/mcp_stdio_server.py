@@ -97,6 +97,9 @@ async def get_mcp_server_by_api_key(api_key: str):
                     self.name = model.name
                     self.workflows = workflows_list
                     self.is_active = model.is_active
+                    self.user_id = model.user_id
+                    # Built-in tools need the request scope this script never sets up.
+                    self.builtin_tools = []
             
             return MCPServerResponseObj(mcp_server_model, workflows)
         except Exception as e:
