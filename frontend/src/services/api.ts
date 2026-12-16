@@ -141,6 +141,7 @@ const AGENT_UPDATE_ALLOWED_KEYS = [
   "workflow_id",
   "llm_analyst_id",
   "security_settings",
+  "escalation_node_type",
 ] as const;
 
 export async function updateAgentConfig(

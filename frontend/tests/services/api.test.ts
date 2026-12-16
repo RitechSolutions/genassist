@@ -199,6 +199,7 @@ describe("agent config endpoints", () => {
       workflow_id: "wf",
       llm_analyst_id: "an",
       security_settings: { a: 1 },
+      escalation_node_type: "humanInTheLoopNode",
     };
     await updateAgentConfig("id-1", full as never);
 

@@ -88,6 +88,7 @@ export interface NodeTypeBreakdownResponse {
   from_date: string | null;
   to_date: string | null;
   items: NodeTypeBreakdownItem[];
+  escalation_node_type?: string | null;
 }
 
 export interface AgentStatsSummaryWithComparison {
