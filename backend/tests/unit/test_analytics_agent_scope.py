@@ -12,6 +12,7 @@ import app.db.models
 import app.db.models.test_suite
 from app.core.utils import analytics_agent_scope
 from app.core.utils.analytics_agent_scope import (
+    get_authorized_agents,
     get_authorized_agents_for_group,
     resolve_authorized_agent_ids,
 )
@@ -204,3 +205,33 @@ async def test_group_dropdown_for_a_group_user_is_the_readable_intersection():
         assert f"users.group_id = '{own_group}'" in sql
         assert f"users.group_id = '{requested_group}'" in sql
         assert "ORDER BY agents.name" in sql
+
+
+@pytest.mark.asyncio
+async def test_agent_list_without_a_caller_is_empty_and_queries_nothing():
+    db = CapturingDb()
+    assert await get_authorized_agents(db) == []
+    assert db.statements == []
+
+
+@pytest.mark.asyncio
+async def test_agent_list_for_a_group_user_carries_the_group_filter():
+    db = CapturingDb()
+    group_id = uuid4()
+    with caller(user_id=uuid4(), group_id=group_id):
+        await get_authorized_agents(db)
+        sql = _sql(db.statements[0])
+        assert "agents.is_deleted = 0" in sql
+        assert f"users.group_id = '{group_id}'" in sql
+        assert "ORDER BY agents.name, agents.id" in sql
+
+
+@pytest.mark.asyncio
+async def test_agent_list_for_an_admin_is_unfiltered():
+    db = CapturingDb()
+    with caller(user_id=uuid4(), admin=True):
+        await get_authorized_agents(db)
+        sql = _sql(db.statements[0])
+        assert "agents.is_deleted = 0" in sql
+        assert "users.group_id" not in sql
+        assert "created_by" not in sql

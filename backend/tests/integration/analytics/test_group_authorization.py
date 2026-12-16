@@ -17,7 +17,7 @@ from app.core.config.settings import settings
 from app.db.models.agent import AgentModel
 from app.db.models.agent_execution_daily_stats import AgentExecutionDailyStatsModel
 from app.db.models.agent_response_log import AgentResponseLogModel
-from app.db.models.conversation import ConversationModel
+from app.db.models.conversation import ConversationAnalysisModel, ConversationModel
 from app.db.models.llm_usage import LlmUsageEventModel
 from app.db.models.message_model import TranscriptMessageModel
 from app.db.models.node_execution_daily_stats import NodeExecutionDailyStatsModel
@@ -150,6 +150,7 @@ class World:
         self.statistics_ids: list = []
         self.event_ids: list = []
         self.conversation_id = None
+        self.analysis_id = None
         self.message_id = None
         self.response_log_id = None
         self.day: date = PROBE_START
@@ -233,6 +234,7 @@ async def world(app_def):
                     operator_id=operator.id,
                     welcome_message="Welcome",
                     workflow_id=workflow.id,
+                    escalation_node_type=NODE_TYPE.get(agent_key),
                     is_deleted=is_deleted,
                 )
                 built.agents[agent_key] = agent
@@ -289,6 +291,16 @@ async def world(app_def):
             )
         )
         await session.flush()
+        built.analysis_id = uuid4()
+        session.add(
+            ConversationAnalysisModel(
+                id=built.analysis_id,
+                conversation_id=built.conversation_id,
+                topic="billing",
+                customer_satisfaction=8,
+                is_deleted=0,
+            )
+        )
         built.message_id = uuid4()
         session.add(
             TranscriptMessageModel(
@@ -325,6 +337,9 @@ async def world(app_def):
             await session.execute(delete(LlmUsageEventModel).where(LlmUsageEventModel.id.in_(built.event_ids)))
             await session.execute(delete(AgentResponseLogModel).where(AgentResponseLogModel.id == built.response_log_id))
             await session.execute(delete(TranscriptMessageModel).where(TranscriptMessageModel.id == built.message_id))
+            await session.execute(
+                delete(ConversationAnalysisModel).where(ConversationAnalysisModel.id == built.analysis_id)
+            )
             await session.execute(delete(ConversationModel).where(ConversationModel.id == built.conversation_id))
             await session.execute(
                 delete(AgentExecutionDailyStatsModel).where(AgentExecutionDailyStatsModel.agent_id.in_(agent_ids))
@@ -496,11 +511,15 @@ async def test_missing_context_fails_closed_for_every_scoped_read(world):
         breakdown = await analytics.get_node_type_breakdown(world.agent_id("a1"), world.day, world.day)
         keys = await analytics.get_custom_attribute_keys()
         summary = await analytics.get_agent_stats_summary(from_date=world.day, to_date=world.day)
+        agents = await analytics.get_agents()
+        topics = await analytics.get_topic_counts(from_date=world.window[0], to_date=world.window[1])
+        escalation_node = await analytics.get_escalation_node_type(world.agent_id("a1"))
         ledger_scope = await LlmUsageReadRepository(session).resolve_scope(world.params)
         dashboard_scope = await DashboardRepository(session).resolve_visible_agent_ids()
 
     assert (daily, nodes, breakdown, keys) == ([], [], [], [])
     assert summary["total_executions"] == 0
+    assert agents == [] and topics == [] and escalation_node is None
     assert ledger_scope == [] and dashboard_scope == []
 
 

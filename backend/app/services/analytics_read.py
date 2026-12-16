@@ -27,6 +27,17 @@ class AnalyticsReadService:
     async def get_agents_for_group(self, group_id: UUID) -> list[dict]:
         return await self.repo.get_agents_for_group(group_id)
 
+    async def get_agents(self) -> list[dict]:
+        return await self.repo.get_agents()
+
+    async def get_topic_counts(
+        self,
+        agent_id: UUID | None = None,
+        from_date: datetime | None = None,
+        to_date: datetime | None = None,
+    ) -> list[dict]:
+        return await self.repo.get_topic_counts(agent_id=agent_id, from_date=from_date, to_date=to_date)
+
     async def get_agent_daily_stats(
         self,
         agent_id: UUID | None = None,
@@ -209,6 +220,7 @@ class AnalyticsReadService:
             agent_id=agent_id,
             from_date=from_date,
             to_date=to_date,
+            escalation_node_type=await self.repo.get_escalation_node_type(agent_id),
             items=items,
         )
 

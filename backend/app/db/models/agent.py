@@ -32,6 +32,7 @@ class AgentModel(Base, GroupScopedMixin):
     greet_on_start: Mapped[bool] = mapped_column(Boolean, nullable=False, server_default="false")
     # Optional extra instructions appended to the built-in default greeting prompt.
     greeting_prompt: Mapped[Optional[str]] = mapped_column(Text(), nullable=True)
+    escalation_node_type: Mapped[Optional[str]] = mapped_column(String(100), nullable=True)
 
     # Relationships
     operator = relationship("OperatorModel", back_populates="agent", uselist=False)

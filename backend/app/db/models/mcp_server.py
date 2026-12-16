@@ -1,4 +1,4 @@
-from sqlalchemy import Column, ForeignKey, Index, Integer, String, UniqueConstraint
+from sqlalchemy import Column, ForeignKey, Index, Integer, String, UniqueConstraint, text
 from sqlalchemy.dialects.postgresql import JSONB, UUID
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
@@ -22,6 +22,7 @@ class MCPServerModel(Base):
     auth_values = Column(JSONB, nullable=False)
     description = Column(String, nullable=True)
     is_active = Column(Integer, nullable=False, default=1)
+    builtin_tools = Column(JSONB, nullable=False, default=list, server_default=text("'[]'::jsonb"))
     user_id: Mapped[UUID] = mapped_column(UUID(as_uuid=True), ForeignKey("users.id"), nullable=False)
 
     # Relationships

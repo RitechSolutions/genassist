@@ -119,6 +119,7 @@ class NodeTypeBreakdownResponse(BaseModel):
     agent_id: UUID
     from_date: Optional[date] = None
     to_date: Optional[date] = None
+    escalation_node_type: Optional[str] = None
     items: list[NodeTypeBreakdownItem]
 
     model_config = ConfigDict(from_attributes=True)
