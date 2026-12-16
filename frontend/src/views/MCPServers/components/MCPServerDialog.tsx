@@ -3,6 +3,7 @@ import { Input } from "@/components/ui/input";
 import { Label } from "@/components/label";
 import { Textarea } from "@/components/ui/textarea";
 import { Switch } from "@/components/switch";
+import { Checkbox } from "@/components/checkbox";
 import { Button } from "@/components/button";
 import { toast } from "react-hot-toast";
 import { X, Plus, Copy, Check, RefreshCw, AlertTriangle } from "lucide-react";
@@ -25,6 +26,7 @@ import {
 } from "@/components/select";
 import { extractInboundOAuthHintsFromJwt } from "@/helpers/mcpOauthInboundJwt";
 import { CRUDDialog, CRUDForm } from "@/components/ui/crud-dialog";
+import { BUILTIN_TOOL_GROUPS } from "../constants";
 
 interface Props {
   isOpen: boolean;
@@ -46,6 +48,7 @@ type MCPServerFormValues = {
   oauth2Audience: string;
   description: string;
   isActive: boolean;
+  builtinTools: string[];
 };
 
 export function MCPServerDialog({
@@ -241,6 +244,7 @@ export function MCPServerDialog({
         oauth2Audience: "",
         description: "",
         isActive: true,
+        builtinTools: [],
       }}
       editValues={
         serverToEdit
@@ -268,6 +272,7 @@ export function MCPServerDialog({
                   : "",
               description: serverToEdit.description || "",
               isActive: serverToEdit.is_active === 1,
+              builtinTools: serverToEdit.builtin_tools,
             }
           : null
       }
@@ -313,7 +318,8 @@ export function MCPServerDialog({
             if (!values.apiKey.trim()) missingFields.push("API Key");
           }
         }
-        if (selectedWorkflows.length === 0) missingFields.push("At least one workflow");
+        if (selectedWorkflows.length === 0 && values.builtinTools.length === 0)
+          missingFields.push("At least one workflow or built-in tool");
 
         if (missingFields.length > 0) {
           if (missingFields.length === 1) {
@@ -343,6 +349,7 @@ export function MCPServerDialog({
             description: values.description || undefined,
             is_active: values.isActive ? 1 : 0,
             workflows: selectedWorkflows,
+            builtin_tools: values.builtinTools,
             ...(values.authType === "api_key"
               ? { api_key: values.apiKey }
               : {
@@ -434,6 +441,13 @@ export function MCPServerDialog({
               );
             });
           if (workflowsChanged) updatePayload.workflows = selectedWorkflows;
+
+          const prevBuiltinTools = serverToEdit.builtin_tools;
+          if (
+            values.builtinTools.length !== prevBuiltinTools.length ||
+            values.builtinTools.some((group) => !prevBuiltinTools.includes(group))
+          )
+            updatePayload.builtin_tools = values.builtinTools;
 
           const updated = await updateMCPServer(serverToEdit.id, updatePayload);
 
@@ -801,7 +815,7 @@ export function MCPServerDialog({
             </div>
 
             <div>
-              <Label>Workflows *</Label>
+              <Label>Workflows</Label>
               <p className="text-xs text-muted-foreground mb-3">
                 Select workflows to expose as MCP tools. Each workflow will be available as a tool with a custom name and description.
               </p>
@@ -912,6 +926,46 @@ export function MCPServerDialog({
                   )}
                 </div>
               )}
+            </div>
+
+            <div className="space-y-2">
+              <Label>Built-in tools</Label>
+              <p className="text-xs text-muted-foreground">
+                Tools GenAssist provides. They use the server owner's access.
+              </p>
+              <div className="border rounded-lg p-2 space-y-1">
+                {BUILTIN_TOOL_GROUPS.map((group) => (
+                  <div
+                    key={group.key}
+                    className="flex items-start gap-3 p-2 rounded-md hover:bg-muted/50"
+                  >
+                    <Checkbox
+                      id={`builtin-tools-${group.key}`}
+                      checked={values.builtinTools.includes(group.key)}
+                      onCheckedChange={() =>
+                        setField(
+                          "builtinTools",
+                          values.builtinTools.includes(group.key)
+                            ? values.builtinTools.filter((key) => key !== group.key)
+                            : [...values.builtinTools, group.key]
+                        )
+                      }
+                      className="mt-0.5"
+                    />
+                    <div className="flex-1 min-w-0">
+                      <label
+                        htmlFor={`builtin-tools-${group.key}`}
+                        className="text-sm font-medium cursor-pointer"
+                      >
+                        {group.name}
+                      </label>
+                      <p className="text-xs text-muted-foreground mt-0.5">
+                        {group.description}
+                      </p>
+                    </div>
+                  </div>
+                ))}
+              </div>
             </div>
 
             <div className="flex items-center space-x-2 pt-2">

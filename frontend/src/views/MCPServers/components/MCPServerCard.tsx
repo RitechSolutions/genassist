@@ -11,6 +11,7 @@ import { MCPServer } from "@/interfaces/mcp-server.interface";
 import { getAllMCPServers, deleteMCPServer } from "@/services/mcpServer";
 import { formatDate } from "@/helpers/utils";
 import { MCPServerDetailsDialog } from "./MCPServerDetailsDialog";
+import { builtinToolGroupName } from "../constants";
 import { Plus, ServerCog } from "lucide-react";
 
 interface Props {
@@ -63,6 +64,22 @@ export function MCPServerCard({
         s.workflows.length === 0
           ? "No workflows"
           : `${s.workflows.length} workflow${s.workflows.length === 1 ? "" : "s"}`,
+    },
+    {
+      header: "Built-in tools",
+      key: "builtin_tools",
+      cell: (s) =>
+        s.builtin_tools.length === 0 ? (
+          "—"
+        ) : (
+          <div className="flex flex-wrap gap-1">
+            {s.builtin_tools.map((group) => (
+              <Badge key={group} variant="outline" className="font-normal">
+                {builtinToolGroupName(group)}
+              </Badge>
+            ))}
+          </div>
+        ),
     },
     {
       header: "Status",

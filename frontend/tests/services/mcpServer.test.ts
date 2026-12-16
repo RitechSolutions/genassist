@@ -27,12 +27,14 @@ describe("getAllMCPServers", () => {
     mockApiRequest.mockResolvedValue([
       { id: "1", name: "a", auth_type: "oauth2" },
       { id: "2", name: "b", auth_type: "basic", auth_values: { key: "v" } },
+      { id: "3", name: "c", auth_type: "api_key", builtin_tools: ["analytics"] },
     ] as never);
     const result = await getAllMCPServers();
     expect(mockApiRequest).toHaveBeenCalledWith("GET", "mcp-servers");
     expect(result).toEqual([
-      { id: "1", name: "a", auth_type: "oauth2", auth_values: {} },
-      { id: "2", name: "b", auth_type: "api_key", auth_values: { key: "v" } },
+      { id: "1", name: "a", auth_type: "oauth2", auth_values: {}, builtin_tools: [] },
+      { id: "2", name: "b", auth_type: "api_key", auth_values: { key: "v" }, builtin_tools: [] },
+      { id: "3", name: "c", auth_type: "api_key", auth_values: {}, builtin_tools: ["analytics"] },
     ]);
   });
 
@@ -52,7 +54,7 @@ describe("getMCPServer", () => {
     mockApiRequest.mockResolvedValue({ id: "5", name: "a", auth_type: "oauth2" } as never);
     const result = await getMCPServer("5");
     expect(mockApiRequest).toHaveBeenCalledWith("GET", "mcp-servers/5");
-    expect(result).toEqual({ id: "5", name: "a", auth_type: "oauth2", auth_values: {} });
+    expect(result).toEqual({ id: "5", name: "a", auth_type: "oauth2", auth_values: {}, builtin_tools: [] });
   });
 
   it("returns null when the response is falsy", async () => {
@@ -66,8 +68,8 @@ describe("createMCPServer", () => {
     mockApiRequest.mockResolvedValue({ id: "1", name: "a", auth_type: "weird" } as never);
     const payload = { name: "a", url: "https://x.test" };
     const result = await createMCPServer(payload as never);
-    expect(mockApiRequest).toHaveBeenCalledWith("POST", "mcp-servers", payload);
-    expect(result).toEqual({ id: "1", name: "a", auth_type: "api_key", auth_values: {} });
+    expect(mockApiRequest).toHaveBeenCalledWith("POST", "mcp-servers", payload, {}, { rethrowForbidden: true });
+    expect(result).toEqual({ id: "1", name: "a", auth_type: "api_key", auth_values: {}, builtin_tools: [] });
   });
 
   it("throws when the response is falsy", async () => {
@@ -83,8 +85,8 @@ describe("updateMCPServer", () => {
     mockApiRequest.mockResolvedValue({ id: "2", name: "b", auth_type: "oauth2" } as never);
     const payload = { name: "b" };
     const result = await updateMCPServer("2", payload as never);
-    expect(mockApiRequest).toHaveBeenCalledWith("PUT", "mcp-servers/2", payload);
-    expect(result).toEqual({ id: "2", name: "b", auth_type: "oauth2", auth_values: {} });
+    expect(mockApiRequest).toHaveBeenCalledWith("PUT", "mcp-servers/2", payload, {}, { rethrowForbidden: true });
+    expect(result).toEqual({ id: "2", name: "b", auth_type: "oauth2", auth_values: {}, builtin_tools: [] });
   });
 
   it("throws when the response is falsy", async () => {

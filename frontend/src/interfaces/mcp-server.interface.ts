@@ -31,6 +31,7 @@ export interface MCPServer {
   auth_type: MCPServerAuthType;
   auth_values: MCPServerPublicAuthValues;
   workflows: MCPServerWorkflow[]; // Array of workflows to expose as tools
+  builtin_tools: string[];
   description?: string | null;
   is_active: number;
   is_deleted: number;
@@ -52,6 +53,7 @@ export interface MCPServerCreatePayload {
   /** Optional; comma-separated JWT aud allowlist */
   oauth2_audience?: string;
   workflows: MCPServerWorkflow[];
+  builtin_tools?: string[];
   description?: string;
   is_active?: number;
 }
@@ -66,6 +68,7 @@ export interface MCPServerUpdatePayload {
   oauth2_scope?: string;
   oauth2_audience?: string;
   workflows?: MCPServerWorkflow[];
+  builtin_tools?: string[];
   description?: string;
   is_active?: number;
 }
