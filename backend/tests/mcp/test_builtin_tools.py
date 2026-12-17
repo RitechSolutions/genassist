@@ -368,6 +368,7 @@ async def test_the_owner_is_set_for_the_call_only(env):
         ("get_topics", {**NOVEMBER, "limit": 0}, "limit must be between 1 and 50"),
         ("get_topics", {**NOVEMBER, "limit": 51}, "limit must be between 1 and 50"),
         ("get_llm_usage", {**NOVEMBER, "group_by": "llm"}, "group_by must be one of: day, provider, model, agent, source"),
+        ("list_agents", {"compare": True}, "Unknown argument: compare"),
         ("get_reported_issues", {**NOVEMBER, "search": "refund"}, "Unknown argument: search"),
         ("get_workflow_step_stats", NOVEMBER, "agent is required"),
         ("get_workflow_step_stats", {**NOVEMBER, "agent": " "}, "agent is required"),
@@ -758,3 +759,44 @@ async def test_busy_hours_fold_into_seven_weekday_rows_read_in_the_zone(env):
             },
         )
     ]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "arguments, previous, earlier_bounds",
+    [
+        (NOVEMBER, ("2026-10-02", "2026-10-31"), (datetime(2026, 10, 2, tzinfo=timezone.utc), datetime(2026, 11, 1, tzinfo=timezone.utc))),
+        (
+            {"from_date": "2026-11-01", "to_date": "2026-11-01"},
+            ("2026-10-31", "2026-10-31"),
+            (datetime(2026, 10, 31, tzinfo=timezone.utc), datetime(2026, 11, 1, tzinfo=timezone.utc)),
+        ),
+    ],
+    ids=["month", "one-day"],
+)
+async def test_compare_adds_the_equally_long_range_right_before(env, arguments, previous, earlier_bounds):
+    adapter = _adapter()
+    result = await _call(adapter, "get_guardrail_events", {**arguments, "compare": True})
+    assert (result["from_date"], result["to_date"]) == (arguments["from_date"], arguments["to_date"])
+    assert set(result["previous"]) == {"from_date", "to_date", "agent", "checks"}
+    assert (result["previous"]["from_date"], result["previous"]["to_date"]) == previous
+    assert len(env.analytics.calls) == 2
+    second = env.analytics.calls[1][1]
+    assert (second["activity_from_datetime"], second["activity_to_datetime"]) == earlier_bounds
+
+    for plain in ({**arguments, "compare": False}, arguments):
+        env.analytics.calls.clear()
+        assert "previous" not in await _call(adapter, "get_guardrail_events", plain)
+        assert len(env.analytics.calls) == 1
+
+
+@pytest.mark.asyncio
+async def test_compare_reruns_the_call_with_its_other_arguments(env):
+    arguments = {"from_date": "2026-11-02", "to_date": "2026-11-15", "timezone": "America/New_York", "compare": True}
+    result = await _call(_adapter(), "get_busy_hours", arguments)
+    reads = [kwargs for name, kwargs in env.analytics.calls if name == "get_busy_hours"]
+    assert len(reads) == 2
+    assert [read["zone"] for read in reads] == ["America/New_York", "America/New_York"]
+    assert reads[1]["from_datetime"] == datetime(2026, 10, 19, 4, tzinfo=timezone.utc)
+    assert reads[1]["to_datetime"] == datetime(2026, 11, 2, 5, tzinfo=timezone.utc)
+    assert result["previous"]["timezone"] == "America/New_York"

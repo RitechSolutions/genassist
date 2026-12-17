@@ -14,6 +14,7 @@ from starlette_context import _request_scope_context_storage, context
 from app.auth.dependencies import _set_user_context
 from app.auth.utils import has_permission
 from app.core.permissions.constants import Permissions as P
+from app.core.utils.date_time_utils import previous_period
 from app.core.utils.db_connection_utils import create_tenant_request_scope
 from app.core.utils.enums.issue_status_enum import IssueStatusCategory
 from app.dependencies.injector import injector
@@ -63,6 +64,12 @@ class _RangeArgs(_NoArgs):
     from_date: str = Field(description="First day of the range, YYYY-MM-DD, UTC")
     to_date: str = Field(description="Last day of the range, YYYY-MM-DD, UTC, included. At most 366 days")
     agent: Optional[str] = Field(None, description="Agent name or id from list_agents. Leave out for every agent")
+    compare: bool = Field(
+        False,
+        description="Set true to add a `previous` block: the same numbers for the equally long range right "
+        "before from_date, with its own dates. For calendar months, call once per month. It doubles the "
+        "reply, so keep per-day ranges short",
+    )
 
 
 class _TopicsArgs(_RangeArgs):
@@ -478,7 +485,12 @@ async def call_builtin_tool(mcp_server, name: str, arguments: Optional[dict]) ->
             if tool is None:
                 return None
             outcome = "cancelled"
-            result = await tool.handler(_parse_args(tool.args, arguments))
+            args = _parse_args(tool.args, arguments)
+            result = await tool.handler(args)
+            if isinstance(args, _RangeArgs) and args.compare:
+                before, until = previous_period(*_date_range(args))
+                earlier = args.model_copy(update={"from_date": before.isoformat(), "to_date": until.isoformat()})
+                result["previous"] = await tool.handler(earlier)
         outcome = "ok"
         return result
     except BuiltinToolError:
