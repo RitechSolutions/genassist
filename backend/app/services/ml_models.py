@@ -25,6 +25,7 @@ from app.services.ml_model_artifacts import (
     validate_model_artifact_registration,
 )
 from app.services.ml_model_manager import ML_MODELS_UPLOAD_DIR, is_outdated_download
+from app.services import ml_model_versions as versions_module
 from app.services.ml_model_versions import (
     MLModelVersionsService,
     VersionOrigin,
@@ -676,16 +677,24 @@ class MLModelsService:
         active = next((v for v in versions if v.id == ml_model.active_version_id), None)
         if active is not None and active.source_pkl_file:
             paths.add(active.source_pkl_file)
-        unused_paths = []
+        # The model's own version copies live in one folder, removed whole unless another
+        # model or version points at a file in it; then only the unused ones go.
+        version_dir = os.path.join(versions_module.VERSION_FILES_DIR, str(ml_model.id))
+        if os.path.isdir(version_dir):
+            paths |= {os.path.join(version_dir, name) for name in os.listdir(version_dir)}
+        unused_paths, kept_in_version_dir = [], False
         for path in sorted(paths):
             if not is_in_ml_models_dir(path) or not os.path.isfile(path):
                 continue
-            if await self.repository.is_file_referenced(None, [path]):
+            if await self._local_file_used(path):
                 logger.info(f"Keeping pkl file another model or version uses: {path}")
+                kept_in_version_dir |= os.path.dirname(path) == version_dir
                 continue
             unused_paths.append(path)
         # Local files go only once the delete commits; a rollback keeps them.
-        remove_files_after_commit(self.repository.db, ml_model.id, tuple(unused_paths))
+        remove_files_after_commit(
+            self.repository.db, None if kept_in_version_dir else ml_model.id, tuple(unused_paths)
+        )
         if not file_ids:
             return
         from app.dependencies.injector import injector
@@ -694,12 +703,35 @@ class MLModelsService:
         file_manager_service = injector.get(FileManagerService)
         for file_id in sorted(file_ids):
             try:
-                if await self.repository.is_file_referenced(UUID(file_id)):
+                if await self._upload_used(UUID(file_id), file_manager_service):
                     logger.info(f"Keeping pkl file another model or version uses: {file_id}")
                     continue
                 await file_manager_service.delete_file(file_id)
             except Exception as e:
                 logger.error(f"Error deleting pkl file {file_id}: {e}")
+
+    async def _local_file_used(self, path: str) -> bool:
+        """A live model or version points at this local file, by path, or by the upload
+        id when it is the copy the upload route keeps in the ML models folder."""
+        if await self.repository.is_file_referenced(None, [path]):
+            return True
+        name, ext = os.path.splitext(os.path.basename(path))
+        if ext == ".pkl" and os.path.normpath(os.path.dirname(path)) == os.path.normpath(ML_MODELS_UPLOAD_DIR):
+            try:
+                return await self.repository.is_file_referenced(UUID(name))
+            except ValueError:
+                return False
+        return False
+
+    async def _upload_used(self, file_id: UUID, file_manager_service: Any) -> bool:
+        """A live model or version points at this upload, by id or by one of the paths a
+        model can name it by (the same check File Manager's delete makes)."""
+        try:
+            file = await file_manager_service.get_file_by_id(file_id)
+        except AppException:
+            file = None
+        upload_paths = sorted(_upload_paths(file)) if file is not None else ()
+        return await self.repository.is_file_referenced(file_id, upload_paths)
 
     async def validate_pkl_file(self, pkl_file_path: str, file: Optional[FileModel] = None) -> dict:
         """Validate the PKL file for an ML model."""

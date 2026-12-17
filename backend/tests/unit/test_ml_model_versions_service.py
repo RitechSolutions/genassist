@@ -783,6 +783,48 @@ class TestDelete:
         assert registered.exists()
 
 
+    @pytest.mark.asyncio
+    async def test_a_version_copy_another_model_points_at_is_kept(self, sessions, no_file_reads, monkeypatch):
+        """The model's versions folder isn't removed whole while another model uses a file in it."""
+        monkeypatch.setattr(models_module, "is_in_ml_models_dir", lambda path: True)
+        (no_file_reads["local"] / "synthetic.pkl").write_bytes(b"run")
+        path = os.path.join(ML_MODELS_DIR, "synthetic.pkl")
+        async with sessions() as session:
+            service, _ = _services(session)
+            first = await service.create(_create(pkl_file_id=None, pkl_file=path))
+            copy = first.pkl_file
+            other = await service.create(_create(pkl_file_id=None, pkl_file=path))
+            # e.g. a model whose own copy couldn't be written keeps pointing at this one
+            await session.execute(sa.update(MLModel).where(MLModel.id == other.id).values(pkl_file=copy))
+            await service.delete(first.id)
+            await session.commit()
+        assert os.path.isfile(copy)
+
+    @pytest.mark.asyncio
+    async def test_an_upload_another_model_names_only_by_path_is_kept(self, sessions, no_file_reads, monkeypatch, tmp_path):
+        from types import SimpleNamespace
+        from app.dependencies import injector as injector_module
+
+        upload_id = uuid.uuid4()
+        stored = SimpleNamespace(id=upload_id, storage_provider="local", storage_path=str(tmp_path), path="ml_models/u.pkl")
+        file_manager = AsyncMock()
+        file_manager.get_file_by_id.return_value = stored
+        monkeypatch.setattr(injector_module.injector, "get", lambda cls: file_manager)
+        async with sessions() as session:
+            service, _ = _services(session)
+            first = await service.create(_create(pkl_file_id=str(upload_id)))
+            other = await service.create(_create())
+            await session.execute(
+                sa.update(MLModel).where(MLModel.id == other.id)
+                .values(pkl_file=f"{tmp_path}/ml_models/u.pkl", pkl_file_id=None)
+            )
+            await service.delete(first.id)
+            await session.commit()
+
+        deleted = [str(call.args[0]) for call in file_manager.delete_file.await_args_list]
+        assert str(upload_id) not in deleted
+
+
 class TestCopyFailure:
     @pytest.mark.asyncio
     async def test_a_failed_copy_still_saves_the_model_with_its_file_in_place(self, sessions, no_file_reads, monkeypatch):
