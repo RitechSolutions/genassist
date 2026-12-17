@@ -4,6 +4,7 @@ Calls the route functions with the real services on a throwaway Postgres
 database (see test_ml_model_versions_service). Synthetic models only.
 """
 
+import os
 import uuid
 
 import pytest
@@ -11,6 +12,7 @@ import pytest
 from app.api.v1.routes.ml_models import get_ml_model, get_ml_model_version, list_ml_model_versions
 from app.core.exceptions.error_messages import ErrorKey
 from app.core.exceptions.exception_classes import AppException
+from app.core.utils.model_validator import ML_MODELS_DIR
 from app.schemas.ml_model import MLModelRead, MLModelUpdate
 from app.services.ml_model_versions import VersionOrigin
 from tests.unit.test_ml_model_versions_service import (  # noqa: F401  (fixtures)
@@ -106,6 +108,80 @@ async def test_a_deleted_or_unknown_model_has_no_versions_to_read(sessions):
         with pytest.raises(AppException) as error:
             await get_ml_model_version(model.id, uuid.uuid4(), service=service, versions=versions)
         assert (error.value.error_key, error.value.status_code) == (ErrorKey.ML_MODEL_NOT_FOUND, 404)
+
+
+# -- File names ----------------------------------------------------------------
+
+
+async def _uploaded(session, name):
+    from app.db.models.file import FileModel
+
+    record = FileModel(name=name, path=f"ml_models/{uuid.uuid4().hex}", storage_path="/data", storage_provider="local")
+    session.add(record)
+    await session.flush()
+    return record
+
+
+@pytest.mark.asyncio
+async def test_each_version_names_its_uploaded_file_also_after_the_file_is_deleted(sessions):
+    async with sessions() as session:
+        service, versions = _services(session)
+        first, second = await _uploaded(session, "first.pkl"), await _uploaded(session, "second.pkl")
+        model = await service.create(_create(pkl_file_id=str(first.id)))
+        await service.update(model.id, MLModelUpdate(pkl_file_id=str(second.id)))
+        first.is_deleted = 1
+        await session.commit()
+        listed = await list_ml_model_versions(model.id, service=service, versions=versions)
+        oldest = await get_ml_model_version(model.id, listed[-1].id, service=service, versions=versions)
+
+    assert [v.file_name for v in listed] == ["second.pkl", "first.pkl"]
+    assert oldest.file_name == "first.pkl"
+
+
+@pytest.mark.asyncio
+async def test_a_version_whose_file_has_no_record_has_no_file_name(sessions):
+    async with sessions() as session:
+        service, versions = _services(session)
+        model = await service.create(_create())
+        not_an_id = await service.create(_create())
+        (await versions.list_versions(not_an_id.id))[0].pkl_file_id = "not-a-file-id"
+        await session.commit()
+        (unknown,) = await list_ml_model_versions(model.id, service=service, versions=versions)
+        (malformed,) = await list_ml_model_versions(not_an_id.id, service=service, versions=versions)
+
+    assert (unknown.file_name, malformed.file_name) == (None, None)
+
+
+@pytest.mark.asyncio
+async def test_a_local_file_has_its_registered_name_not_its_copys(sessions, no_file_reads):
+    (no_file_reads["local"] / "synthetic.pkl").write_bytes(b"model")
+    async with sessions() as session:
+        service, versions = _services(session)
+        model = await service.create(
+            _create(pkl_file_id=None, pkl_file=os.path.join(ML_MODELS_DIR, "synthetic.pkl"))
+        )
+        await session.commit()
+        (read,) = await list_ml_model_versions(model.id, service=service, versions=versions)
+        assert read.file_name == "synthetic.pkl"
+        assert not read.pkl_file.endswith("synthetic.pkl")
+
+        # A copy from before its original path was recorded: the random name isn't shown.
+        (await versions.list_versions(model.id))[0].source_pkl_file = None
+        await session.commit()
+        (read,) = await list_ml_model_versions(model.id, service=service, versions=versions)
+    assert read.file_name is None
+
+
+@pytest.mark.asyncio
+async def test_a_migrated_local_file_keeps_its_own_name(sessions):
+    async with sessions() as session:
+        service, versions = _services(session)
+        model = await service.create(_create())
+        (version,) = await versions.list_versions(model.id)
+        version.pkl_file_id, version.pkl_file = None, os.path.join(ML_MODELS_DIR, "older.pkl")
+        await session.commit()
+        (read,) = await list_ml_model_versions(model.id, service=service, versions=versions)
+    assert read.file_name == "older.pkl"
 
 
 # -- Promote, Roll back and the history (GEN-85) -------------------------------

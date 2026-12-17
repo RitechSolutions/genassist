@@ -46204,6 +46204,18 @@
             ],
             "title": "Pkl File"
           },
+          "file_name": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "File Name",
+            "description": "The model file's name, without its folder. None when it isn't known."
+          },
           "file_sha256": {
             "anyOf": [
               {
