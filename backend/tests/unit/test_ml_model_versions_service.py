@@ -1803,6 +1803,25 @@ def _stored_file(file_id):
     return SimpleNamespace(id=uuid.UUID(str(file_id)), storage_provider="s3", storage_path=None, path=None)
 
 
+class TestLiveUploadStoredAt:
+    @pytest.mark.asyncio
+    async def test_a_live_local_records_stored_file_counts_until_it_is_deleted(self, sessions):
+        from app.db.models.file import FileModel
+
+        async with sessions() as session:
+            record = FileModel(name="u.pkl", path="ml_models/9f3c.pkl", storage_provider="local", storage_path="/data/")
+            session.add(record)
+            await session.flush()
+            repository = MLModelsRepository(session)
+
+            assert await repository.is_live_upload_stored_at("/data/ml_models/9f3c.pkl")
+            assert await repository.is_live_upload_stored_at("/data/./ml_models/9f3c.pkl")  # another spelling
+            assert not await repository.is_live_upload_stored_at("/data/ml_models/other.pkl")
+            record.is_deleted = 1
+            await session.flush()
+            assert not await repository.is_live_upload_stored_at("/data/ml_models/9f3c.pkl")
+
+
 class TestFileInUse:
     """File Manager refuses to delete a file a live model or version uses."""
 

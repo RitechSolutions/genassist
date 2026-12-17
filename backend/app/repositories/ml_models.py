@@ -1,3 +1,4 @@
+import os
 import json
 from uuid import UUID
 from injector import inject
@@ -8,6 +9,7 @@ from sqlalchemy.exc import IntegrityError
 from typing import List, Optional, Sequence
 from app.core.exceptions.error_messages import ErrorKey
 from app.core.exceptions.exception_classes import AppException
+from app.db.models.file import FileModel
 from app.db.models.ml_model import MLModel, MLModelVersion
 from app.db.models.workflow import WorkflowModel
 from app.repositories.db_repository import DbRepository
@@ -129,6 +131,21 @@ class MLModelsRepository(DbRepository[MLModel]):
             if result.first() is not None:
                 return True
         return False
+
+    async def is_live_upload_stored_at(self, path: str) -> bool:
+        """True when `path` is where a live local File Manager record keeps its file.
+
+        Such a file is that record's: only File Manager's delete, which checks who still
+        uses it, may remove it.
+        """
+        stored = func.concat(func.rtrim(FileModel.storage_path, "/"), "/", func.ltrim(FileModel.path, "/"))
+        query = select(FileModel.id).where(
+            FileModel.storage_provider == "local",
+            FileModel.is_deleted == 0,
+            stored.in_(sorted({path, os.path.normpath(path)})),
+        )
+        result = await self.db.execute(query.limit(1))
+        return result.first() is not None
 
     async def file_users(
         self, pkl_file_id: Optional[UUID], pkl_file_paths: Sequence[str] = (), limit: int = 5

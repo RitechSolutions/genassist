@@ -683,38 +683,31 @@ class MLModelsService:
         version_dir = os.path.join(versions_module.VERSION_FILES_DIR, str(ml_model.id))
         if os.path.isdir(version_dir):
             paths |= {os.path.join(version_dir, name) for name in os.listdir(version_dir)}
-        file_manager_service = None
+        # Uploads first. A used one is kept. An unused one is deleted through File Manager,
+        # which removes its stored file after the commit and keeps a stored file another
+        # record shares; the copy the upload route made in the ML models folder is then
+        # removed with the local files below.
         if file_ids:
             from app.dependencies.injector import injector
             from app.services.file_manager import FileManagerService
 
             file_manager_service = injector.get(FileManagerService)
-        # Each upload is decided once, by id and by every path a model can name it by.
-        # While one is used, none of its paths is removed: its stored file can also be a
-        # model's pkl_file, under a name that isn't its File Manager id. An unused one is
-        # removed through File Manager, and its paths directly too, so the upload route's
-        # copy in the ML models folder and a stored file File Manager no longer finds
-        # (its folder setting changed) don't stay behind.
-        used_uploads, kept_upload_paths = {}, set()
-        for file_id in sorted(file_ids):
-            try:
-                used = await self._upload_used(UUID(file_id), file_manager_service)
-                file = await file_manager_service.get_file_by_id(UUID(file_id))
-            except Exception as e:
-                logger.error(f"Error checking pkl file {file_id}, keeping it: {e}")
-                used_uploads[file_id] = True
-                continue
-            used_uploads[file_id] = used
-            upload_paths = {os.path.normpath(p) for p in _upload_paths(file)} if file is not None else set()
-            if used:
-                kept_upload_paths |= upload_paths
-            else:
-                paths |= upload_paths
+            for file_id in sorted(file_ids):
+                try:
+                    if await self._upload_used(UUID(file_id), file_manager_service):
+                        logger.info(f"Keeping pkl file another model or version uses: {file_id}")
+                        continue
+                    # The record goes with the delete; the stored object only once it commits.
+                    await file_manager_service.delete_file(file_id, storage_after_commit=True)
+                except Exception as e:
+                    logger.error(f"Error deleting pkl file {file_id}: {e}")
+                    continue
+                paths.add(os.path.join(ML_MODELS_UPLOAD_DIR, f"{file_id}.pkl"))
         unused_paths, kept_in_version_dir = [], False
         for path in sorted(paths):
             if not is_in_ml_models_dir(path) or not os.path.isfile(path):
                 continue
-            if os.path.normpath(path) in kept_upload_paths or await self._local_file_used(path):
+            if await self._local_file_used(path):
                 logger.info(f"Keeping pkl file another model or version uses: {path}")
                 kept_in_version_dir |= os.path.dirname(path) == version_dir
                 continue
@@ -723,20 +716,15 @@ class MLModelsService:
         remove_files_after_commit(
             self.repository.db, None if kept_in_version_dir else ml_model.id, tuple(unused_paths)
         )
-        for file_id, used in sorted(used_uploads.items()):
-            if used:
-                logger.info(f"Keeping pkl file another model or version uses: {file_id}")
-                continue
-            try:
-                # The record goes with the delete; the stored object only once it commits.
-                await file_manager_service.delete_file(file_id, storage_after_commit=True)
-            except Exception as e:
-                logger.error(f"Error deleting pkl file {file_id}: {e}")
 
     async def _local_file_used(self, path: str) -> bool:
         """A live model or version points at this local file, by path, or by the upload
-        id when it is the copy the upload route keeps in the ML models folder."""
+        id when it is the copy the upload route keeps in the ML models folder; or it is
+        a live File Manager record's stored file, which only File Manager removes (a
+        model's pkl_file can name one under a name that isn't its id)."""
         if await self.repository.is_file_referenced(None, [path]):
+            return True
+        if await self.repository.is_live_upload_stored_at(path):
             return True
         name, ext = os.path.splitext(os.path.basename(path))
         if ext == ".pkl" and os.path.normpath(os.path.dirname(path)) == os.path.normpath(ML_MODELS_UPLOAD_DIR):
