@@ -37,6 +37,12 @@ export interface MLModel {
   registration_notices?: string[];
   created_at?: string;
   updated_at?: string;
+  // Who created and last changed the model, with their usernames.
+  // null when not recorded or the user can't be found.
+  created_by?: string | null;
+  updated_by?: string | null;
+  created_by_name?: string | null;
+  updated_by_name?: string | null;
   [key: string]: unknown;
 }
 

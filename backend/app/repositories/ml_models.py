@@ -181,3 +181,13 @@ class MLModelsRepository(DbRepository[MLModel]):
         await self.db.flush()
         return ml_model
 
+    async def user_names(self, user_ids: Sequence[Optional[UUID]]) -> dict[UUID, str]:
+        """Usernames by user id, in one query. A deleted or deactivated user keeps
+        their name here: they still made the record."""
+        from app.db.models.user import UserModel
+
+        ids = list({u for u in user_ids if u is not None})
+        if not ids:
+            return {}
+        result = await self.db.execute(select(UserModel.id, UserModel.username).where(UserModel.id.in_(ids)))
+        return {row.id: row.username for row in result.all()}
