@@ -3085,8 +3085,7 @@ class TrainModelNode(BaseNode):
               by name or given ``model_id``: a candidate with the
               ``workflow.mlRedesign`` switch on (Promote on the version). With
               it off, it goes Active at once, as before versions: there is no
-              versions list or Promote to review it with. Saving a Workflow
-              schedule warns about this (WorkflowScheduleService).
+              versions list or Promote to review it with.
 
         Args:
             local_pkl_path: Local path to the freshly fit model to upload.
