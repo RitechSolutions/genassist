@@ -667,6 +667,8 @@ class TestDelete:
 
         deleted = [call.args[0] for call in file_manager.delete_file.await_args_list]
         assert str(second_file) in deleted  # only an earlier version used it
+        # Its stored object goes only when the delete commits.
+        assert all(call.kwargs == {"storage_after_commit": True} for call in file_manager.delete_file.await_args_list)
         assert str(first_file) not in deleted  # still the other model's file
         assert shared.pkl_file_id == first_file
 

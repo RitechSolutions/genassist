@@ -661,7 +661,8 @@ class MLModelsService:
 
     async def _delete_unused_files(self, ml_model: MLModel, versions: list) -> None:
         """Remove the deleted model's files that no other live model or version points
-        at: its own file and upload, and those of its earlier versions."""
+        at: its own file and upload, and those of its earlier versions. Nothing leaves
+        disk or storage until the delete commits."""
         file_ids = {str(v.pkl_file_id) for v in versions if v.pkl_file_id}
         if ml_model.pkl_file_id:
             file_ids.add(str(ml_model.pkl_file_id))
@@ -706,7 +707,8 @@ class MLModelsService:
                 if await self._upload_used(UUID(file_id), file_manager_service):
                     logger.info(f"Keeping pkl file another model or version uses: {file_id}")
                     continue
-                await file_manager_service.delete_file(file_id)
+                # The record goes with the delete; the stored object only once it commits.
+                await file_manager_service.delete_file(file_id, storage_after_commit=True)
             except Exception as e:
                 logger.error(f"Error deleting pkl file {file_id}: {e}")
 
