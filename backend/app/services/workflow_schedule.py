@@ -5,6 +5,8 @@ from typing import List, Optional
 from injector import inject
 from croniter import croniter, CroniterBadCronError
 
+from sqlalchemy.ext.asyncio import AsyncSession
+
 from app.core.exceptions.error_messages import ErrorKey
 from app.core.exceptions.exception_classes import AppException
 from app.core.utils.enums.workflow_schedule_enum import WorkflowScheduleRunStatus
@@ -113,17 +115,33 @@ class WorkflowScheduleService:
         the node retrains is only known when it runs, so this is advice: the
         schedule is saved. The workflows and the switch can change after the
         save, so reads check again and the Scheduling page shows it on the row.
-        A failed check never fails the save or the read.
+        A failed check never fails the save or the read: it runs in a savepoint,
+        so a database error rolls back only the check, not the request's
+        transaction.
         """
+        db = getattr(self.agent_repository, "db", None)
+        savepoint = await db.begin_nested() if isinstance(db, AsyncSession) else None
         try:
-            if await self.feature_flags.is_enabled(ML_REDESIGN_FLAG):
-                return []
-            agent = await self.agent_repository.get_by_id_full(agent_id)
-            workflow = agent.workflow if agent else None
-            if workflow and await self._trains_a_model(workflow.nodes, {workflow.id}, 0):
-                return [TRAINING_GOES_ACTIVE_WARNING]
+            warnings = await self._check_for_training(agent_id)
         except Exception:
             logger.warning("Could not check schedule for agent %s for training nodes", agent_id, exc_info=True)
+            if savepoint is not None:
+                try:
+                    await savepoint.rollback()
+                except Exception:
+                    logger.warning("Could not roll back the training check for agent %s", agent_id, exc_info=True)
+            return []
+        if savepoint is not None:
+            await savepoint.commit()
+        return warnings
+
+    async def _check_for_training(self, agent_id: UUID) -> List[str]:
+        if await self.feature_flags.is_enabled(ML_REDESIGN_FLAG):
+            return []
+        agent = await self.agent_repository.get_by_id_full(agent_id)
+        workflow = agent.workflow if agent else None
+        if workflow and await self._trains_a_model(workflow.nodes, {workflow.id}, 0):
+            return [TRAINING_GOES_ACTIVE_WARNING]
         return []
 
     async def create(self, data: WorkflowScheduleCreate) -> WorkflowScheduleRead:

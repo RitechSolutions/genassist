@@ -194,3 +194,27 @@ async def test_the_create_workflow_schedule_node_passes_the_warning_on(monkeypat
 
     assert output["status"] == "success"
     assert output["warnings"] == [TRAINING_GOES_ACTIVE_WARNING]
+
+
+# A database error in the check rolls back only the check, on a
+# throwaway Postgres (skipped when none is reachable).
+from tests.unit.test_ml_model_versions_service import database_url, sessions  # noqa: E402,F401  (fixtures)
+
+
+@pytest.mark.asyncio
+async def test_a_database_error_in_the_check_leaves_the_request_transaction_usable(sessions):
+    import sqlalchemy as sa
+
+    async with sessions() as session:
+        async def failing_lookup(agent_id):
+            await session.execute(sa.text("select 1/0"))
+
+        agents = MagicMock(db=session, get_by_id_full=AsyncMock(side_effect=failing_lookup))
+        flags = MagicMock(is_enabled=AsyncMock(return_value=False))
+        service = WorkflowScheduleService(MagicMock(), MagicMock(), agents, flags, MagicMock())
+
+        await session.execute(sa.text("select 1"))  # the request's transaction is open
+        assert await service._warnings(uuid.uuid4()) == []
+
+        assert (await session.execute(sa.text("select 2"))).scalar() == 2
+        await session.commit()
