@@ -158,6 +158,11 @@ export const ModelVersions: React.FC<{
                 />
                 <span className="font-medium">v{version.version_number}</span>
                 {version.stage === "active" && <Badge>Active</Badge>}
+                {version.stage === "candidate" && (
+                  <Badge variant="outline" title="Not used by workflows until it is promoted">
+                    Candidate
+                  </Badge>
+                )}
                 {version.stage === "retired" && <Badge variant="secondary">Retired</Badge>}
                 {score && <span className="font-medium">{score}</span>}
                 <span className="text-muted-foreground">

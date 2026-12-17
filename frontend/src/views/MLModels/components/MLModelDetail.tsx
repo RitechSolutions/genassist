@@ -76,6 +76,7 @@ import { downloadFileManagerFile } from "@/services/fileManager";
 import { modelTypeLabel } from "../helpers/modelTypes";
 import { useFeatureFlagVisible } from "@/components/featureFlag";
 import { FeatureFlags } from "@/config/featureFlags";
+import { modelVersionsQuery } from "../helpers/modelVersionsQuery";
 import { useStoredFileName } from "../helpers/useStoredFileName";
 import { ModelVersions } from "./ModelVersions";
 import {
@@ -89,6 +90,7 @@ import {
   isRunDefaultPipeline,
   isRunFullyPromoted,
   isRunPromoted,
+  isRunWaitingForPromote,
   isForbidden,
   isValidCron,
   PROMOTE_REFUSED_MESSAGE,
@@ -154,6 +156,17 @@ const PromotedBadge: React.FC = () => (
   >
     <Star className="h-3 w-3 fill-current" />
     Promoted
+  </Badge>
+);
+
+/** The run kept its model as a candidate version that nobody has promoted yet. */
+const WaitingForPromoteBadge: React.FC = () => (
+  <Badge
+    variant="outline"
+    className="border-transparent bg-indigo-100 font-medium text-indigo-800 dark:bg-indigo-500/20 dark:text-indigo-300"
+    title="This run's model is a candidate version. Workflows use it once it is promoted."
+  >
+    Waiting for Promote
   </Badge>
 );
 
@@ -248,6 +261,15 @@ const MLModelDetail: React.FC = () => {
   // in a hidden tab, so a finished run appears without a manual refresh.
   // GEN-87: the versions list with each version's recipe.
   const showVersions = useFeatureFlagVisible(FeatureFlags.WORKFLOW.ML_REDESIGN);
+  // Which runs still have a candidate waiting for Promote.
+  const versionsQuery = useQuery({
+    ...modelVersionsQuery(id),
+    enabled: !!id && showVersions,
+    // Versions also change outside this page (an edit, a workflow, another
+    // user), so never serve them from a stale cache on return.
+    staleTime: 0,
+  });
+  const isWaiting = (run: PipelineRun) => showVersions && isRunWaitingForPromote(run, versionsQuery.data);
   const runsQuery = useQuery({
     queryKey: ["ml-model-pipeline-runs", id],
     queryFn: () => getModelPipelineRuns(id as string),
@@ -531,7 +553,8 @@ const MLModelDetail: React.FC = () => {
   const handleRefreshRuns = async () => {
     try {
       setIsRefreshingRuns(true);
-      await runsQuery.refetch();
+      // The versions say which runs still wait for Promote.
+      await Promise.all([runsQuery.refetch(), showVersions ? versionsQuery.refetch() : null]);
     } finally {
       setIsRefreshingRuns(false);
     }
@@ -867,6 +890,7 @@ const MLModelDetail: React.FC = () => {
                         <span className="font-medium">Run #{run.id?.slice(-6)}</span>
                         <RunStatusBadge status={run.status} />
                         {isPromoted && <PromotedBadge />}
+                        {isWaiting(run) && <WaitingForPromoteBadge />}
                         {isDefaultPipeline && <DefaultPipelineBadge />}
                         <span className="truncate text-sm text-muted-foreground">
                           {workflowName(run.workflow_id)}
@@ -1223,6 +1247,7 @@ const MLModelDetail: React.FC = () => {
               <div className="flex items-center gap-2">
                 <DialogTitle>Run Details #{selectedRun?.id?.slice(-6)}</DialogTitle>
                 {selectedRun && isRunPromoted(selectedRun, model) && <PromotedBadge />}
+                {selectedRun && isWaiting(selectedRun) && <WaitingForPromoteBadge />}
               </div>
               {selectedRun && <RunStatusBadge status={selectedRun.status} />}
             </div>
