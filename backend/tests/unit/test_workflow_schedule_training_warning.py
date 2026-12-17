@@ -196,6 +196,18 @@ async def test_the_create_workflow_schedule_node_passes_the_warning_on(monkeypat
     assert output["warnings"] == [TRAINING_GOES_ACTIVE_WARNING]
 
 
+
+@pytest.mark.asyncio
+async def test_a_workflow_reached_by_two_routes_is_checked_at_its_shallowest_depth():
+    # top runs A and C; A runs B, B runs C, C runs D, and D trains. Through A,
+    # C is three levels down and D is past the limit; directly, D is two down.
+    a, b, c, d = (uuid.uuid4() for _ in range(4))
+    workflows = {a: [_executor(b)], b: [_executor(c)], c: [_executor(d)], d: TRAINING}
+    service, agent_id, _ = _service([_executor(a), _executor(c)], workflows=workflows)
+
+    assert await service._warnings(agent_id) == [TRAINING_GOES_ACTIVE_WARNING]
+
+
 # A database error in the check rolls back only the check, on a
 # throwaway Postgres (skipped when none is reachable).
 from tests.unit.test_ml_model_versions_service import database_url, sessions  # noqa: E402,F401  (fixtures)

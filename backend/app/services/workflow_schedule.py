@@ -83,25 +83,37 @@ class WorkflowScheduleService:
             read.last_run_status = last_run.status
         return read
 
-    async def _trains_a_model(self, nodes, seen: set, depth: int) -> bool:
+    async def _trains_a_model(self, nodes, workflow_id: UUID) -> bool:
         """Whether these nodes, or a workflow a Workflow Executor node among them
-        runs (up to NESTED_WORKFLOW_DEPTH levels), have a Train Model node."""
-        nodes = [n for n in (nodes or []) if isinstance(n, dict)]
-        if any(n.get("type") == TRAIN_MODEL_NODE_TYPE for n in nodes):
-            return True
-        if depth >= NESTED_WORKFLOW_DEPTH:
-            return False
-        for node in nodes:
-            if node.get("type") != WORKFLOW_EXECUTOR_NODE_TYPE:
-                continue
-            # A {{variable}} workflow id is only known when the node runs.
-            workflow_id = coerce_uuid((node.get("data") or {}).get("workflowId"))
-            if workflow_id is None or workflow_id in seen:
-                continue
-            seen.add(workflow_id)
-            workflow = await self.workflow_repository.get_by_id(workflow_id)
-            if workflow and await self._trains_a_model(workflow.nodes, seen, depth + 1):
-                return True
+        runs (up to NESTED_WORKFLOW_DEPTH levels), have a Train Model node.
+
+        Level by level, so a workflow reached by two routes is checked at its
+        shallowest depth; ``seen`` only stops loops.
+        """
+        level, seen = [nodes], {workflow_id}
+        for depth in range(NESTED_WORKFLOW_DEPTH + 1):
+            next_ids = []
+            for level_nodes in level:
+                level_nodes = [n for n in (level_nodes or []) if isinstance(n, dict)]
+                if any(n.get("type") == TRAIN_MODEL_NODE_TYPE for n in level_nodes):
+                    return True
+                if depth == NESTED_WORKFLOW_DEPTH:
+                    continue
+                for node in level_nodes:
+                    if node.get("type") != WORKFLOW_EXECUTOR_NODE_TYPE:
+                        continue
+                    # A {{variable}} workflow id is only known when the node runs.
+                    nested_id = coerce_uuid((node.get("data") or {}).get("workflowId"))
+                    if nested_id is not None and nested_id not in seen:
+                        seen.add(nested_id)
+                        next_ids.append(nested_id)
+            level = []
+            for nested_id in next_ids:
+                workflow = await self.workflow_repository.get_by_id(nested_id)
+                if workflow:
+                    level.append(workflow.nodes)
+            if not level:
+                return False
         return False
 
     async def _warnings(self, agent_id: UUID) -> List[str]:
@@ -140,7 +152,7 @@ class WorkflowScheduleService:
             return []
         agent = await self.agent_repository.get_by_id_full(agent_id)
         workflow = agent.workflow if agent else None
-        if workflow and await self._trains_a_model(workflow.nodes, {workflow.id}, 0):
+        if workflow and await self._trains_a_model(workflow.nodes, workflow.id):
             return [TRAINING_GOES_ACTIVE_WARNING]
         return []
 
