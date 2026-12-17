@@ -27,7 +27,7 @@ from app.modules.data.utils import FileTextExtractor
 from app.modules.data.utils.file_extractor import reads_extension
 from app.schemas.agent_knowledge import KBBase, KBRead
 
-from .load_result import FileLinkNotAllowedError, FileTooLargeToReadError, has_text
+from .load_result import EmbeddingFailedError, FileLinkNotAllowedError, FileTooLargeToReadError, has_text
 from .providers import KnowledgeSearchError, SearchResult
 from .providers.models import StoredDocument
 from .service import AgentRAGService, search_failure_reason
@@ -598,9 +598,12 @@ class AgentRAGServiceManager:
             "id": document_id,
             "kb_id": kb_id,
         }
-        result = await service.add_document(
-            document_id, document["content"], metadata, legra_finalize=getattr(item, "legra_finalize", False)
-        )
+        try:
+            result = await service.add_document(
+                document_id, document["content"], metadata, legra_finalize=getattr(item, "legra_finalize", False)
+            )
+        except EmbeddingFailedError as e:
+            return _not_indexed(document_id, str(e), name)
         return _named({"id": document_id, "result": result}, name)
 
     async def _remove_service(self, kb_id: str):
