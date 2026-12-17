@@ -447,18 +447,19 @@ async def test_containment_follows_the_one_rule(env, agent, node, total, reached
 
 @pytest.mark.asyncio
 async def test_ticket_steps_are_counted_and_capped_at_the_total(env):
-    env.analytics.summary.total_unique_conversations = 6
+    env.analytics.summary.total_unique_conversations = 10
     env.analytics.breakdown = SimpleNamespace(
         escalation_node_type=None,
         items=[
             SimpleNamespace(node_type="zendeskTicketNode", unique_conversations=5),
             SimpleNamespace(node_type="jiraNode", unique_conversations=3),
+            SimpleNamespace(node_type="salesforceCaseNode", unique_conversations=4),
         ],
     )
     result = await _call(_adapter(), "get_conversation_stats", {**NOVEMBER, "agent": "Support"})
-    assert result["ticket_steps"] == {"zendeskTicketNode": 5, "jiraNode": 3}
-    assert result["conversations_with_ticket"] == 6
-    assert result["conversations"] == {"total": 6, "finalized": 100, "in_progress": 20}
+    assert result["ticket_steps"] == {"zendeskTicketNode": 5, "jiraNode": 3, "salesforceCaseNode": 4}
+    assert result["conversations_with_ticket"] == 10
+    assert result["conversations"] == {"total": 10, "finalized": 100, "in_progress": 20}
 
 
 @pytest.mark.asyncio

@@ -35,7 +35,7 @@ class BuiltinToolError(ValueError):
 UNEXPECTED_FAILURE = "The tool could not complete the request. Try again later."
 MAX_RANGE_DAYS = 366
 MAX_TOPICS = 50
-TICKET_NODE_TYPES = ("zendeskTicketNode", "jiraNode")
+TICKET_NODE_TYPES = ("zendeskTicketNode", "jiraNode", "salesforceCaseNode")
 WEEKDAYS = ("Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday")
 LLM_USAGE_GROUPS = ("day", *EXPORT_DIMENSIONS)
 _LLM_USAGE_GROUPS_TEXT = ", ".join(LLM_USAGE_GROUPS)
@@ -529,7 +529,7 @@ BUILTIN_TOOLS: tuple[BuiltinTool, ...] = (
         "Conversation counts for a date range (UTC): total, finalized, in progress, thumbs up and down. "
         "With an agent it adds containment_pct, the share of conversations that did not reach the agent's "
         "escalation node (null when the agent has no escalation node saved), and conversations that reached "
-        "a ticket step (Zendesk or Jira), which may overcount and is capped at the total. Both are null "
+        "a ticket step (Zendesk, Jira or Salesforce), which may overcount and is capped at the total. Both are null "
         "without an agent. Containment for a range that includes today can read high until the next "
         "aggregation.",
         _RangeArgs,
