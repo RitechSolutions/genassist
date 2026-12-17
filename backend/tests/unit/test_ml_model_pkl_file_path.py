@@ -166,6 +166,52 @@ class TestDeleteKeepsFilesOutsideMlModelsDir:
         assert queued == [()]
         repository.delete.assert_awaited_once()
 
+    @staticmethod
+    def _uploaded(ml_models_dir, monkeypatch, used_by_id):
+        """A model whose pkl_file is its upload's stored file, saved under a name that
+        isn't the upload's File Manager id (as the upload route does on local storage)."""
+        from app.dependencies import injector as injector_module
+
+        stored = ml_models_dir / "9f3c-stored-name.pkl"
+        stored.write_text("x")
+        file_id = uuid4()
+        record = SimpleNamespace(
+            id=file_id, storage_provider="local", storage_path=str(ml_models_dir.parent), path=f"{ml_models_dir.name}/{stored.name}"
+        )
+        file_manager = AsyncMock()
+        file_manager.get_file_by_id.return_value = record
+        monkeypatch.setattr(injector_module.injector, "get", lambda cls: file_manager)
+        repository = AsyncMock()
+        repository.get_by_id.return_value = SimpleNamespace(
+            id=uuid4(), pkl_file=str(stored), pkl_file_id=file_id, active_version_id=None
+        )
+
+        async def referenced(fid, paths=()):
+            # Another model uses the upload by its id only; nothing names the stored path.
+            return used_by_id and fid is not None
+
+        repository.is_file_referenced.side_effect = referenced
+        return MLModelsService(repository), file_manager, stored, file_id
+
+    @pytest.mark.asyncio
+    async def test_an_upload_another_model_uses_by_id_keeps_its_stored_file(self, ml_models_dir, queued, monkeypatch):
+        service, file_manager, stored, _ = self._uploaded(ml_models_dir, monkeypatch, used_by_id=True)
+
+        await service.delete(uuid4())
+
+        assert queued == [()]  # the stored file is not removed as a local file
+        file_manager.delete_file.assert_not_awaited()
+        assert stored.exists()
+
+    @pytest.mark.asyncio
+    async def test_an_unused_upload_goes_through_file_manager_not_local_removal(self, ml_models_dir, queued, monkeypatch):
+        service, file_manager, _, file_id = self._uploaded(ml_models_dir, monkeypatch, used_by_id=False)
+
+        await service.delete(uuid4())
+
+        assert queued == [()]
+        file_manager.delete_file.assert_awaited_once_with(str(file_id), storage_after_commit=True)
+
 
 class TestUploadFilePath:
     async def _upload(self, base_path):

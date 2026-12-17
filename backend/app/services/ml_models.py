@@ -683,9 +683,26 @@ class MLModelsService:
         version_dir = os.path.join(versions_module.VERSION_FILES_DIR, str(ml_model.id))
         if os.path.isdir(version_dir):
             paths |= {os.path.join(version_dir, name) for name in os.listdir(version_dir)}
+        file_manager_service = None
+        if file_ids:
+            from app.dependencies.injector import injector
+            from app.services.file_manager import FileManagerService
+
+            file_manager_service = injector.get(FileManagerService)
+        # An upload's stored file can also be a model's pkl_file, under a name that isn't
+        # its File Manager id; it is the upload's to keep or remove, never a local file's.
+        upload_files = {}
+        for file_id in file_ids:
+            try:
+                file = await file_manager_service.get_file_by_id(UUID(file_id))
+            except Exception:
+                continue
+            upload_files.update({os.path.normpath(p): file_id for p in _upload_paths(file)})
         unused_paths, kept_in_version_dir = [], False
         for path in sorted(paths):
             if not is_in_ml_models_dir(path) or not os.path.isfile(path):
+                continue
+            if os.path.normpath(path) in upload_files:
                 continue
             if await self._local_file_used(path):
                 logger.info(f"Keeping pkl file another model or version uses: {path}")
@@ -696,12 +713,6 @@ class MLModelsService:
         remove_files_after_commit(
             self.repository.db, None if kept_in_version_dir else ml_model.id, tuple(unused_paths)
         )
-        if not file_ids:
-            return
-        from app.dependencies.injector import injector
-        from app.services.file_manager import FileManagerService
-
-        file_manager_service = injector.get(FileManagerService)
         for file_id in sorted(file_ids):
             try:
                 if await self._upload_used(UUID(file_id), file_manager_service):
