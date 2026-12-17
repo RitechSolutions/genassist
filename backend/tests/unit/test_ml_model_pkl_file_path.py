@@ -110,29 +110,60 @@ class TestUpdatePklFile:
 
 
 class TestDeleteKeepsFilesOutsideMlModelsDir:
+    """A model's local file is queued for removal when the delete commits, only if it
+    is inside the ML models folder and no other live model or version uses it."""
+
+    @staticmethod
+    def _service(pkl_file, referenced=False):
+        repository = AsyncMock()
+        # a row stored before pkl_file was validated may point anywhere
+        repository.get_by_id.return_value = SimpleNamespace(
+            id=uuid4(), pkl_file=pkl_file, pkl_file_id=None, active_version_id=None
+        )
+        repository.is_file_referenced.return_value = referenced
+        return MLModelsService(repository), repository
+
+    @pytest.fixture
+    def queued(self, monkeypatch):
+        calls = []
+        monkeypatch.setattr(
+            "app.services.ml_models.remove_files_after_commit",
+            lambda session, model_id=None, paths=(): calls.append(tuple(paths)),
+        )
+        return calls
+
     @pytest.mark.asyncio
-    async def test_does_not_remove_file_outside(self, ml_models_dir, tmp_path):
+    async def test_does_not_remove_file_outside(self, ml_models_dir, tmp_path, queued):
         outside = tmp_path / "keep.txt"
         outside.write_text("x")
-        repository = AsyncMock()
-        # a row stored before pkl_file was validated
-        repository.get_by_id.return_value = SimpleNamespace(pkl_file=str(outside), pkl_file_id=None)
+        service, repository = self._service(str(outside))
 
-        await MLModelsService(repository).delete(uuid4())
+        await service.delete(uuid4())
 
         assert outside.exists()
+        assert queued == [()]
         repository.delete.assert_awaited_once()
 
     @pytest.mark.asyncio
-    async def test_removes_file_inside(self, ml_models_dir):
+    async def test_removes_file_inside(self, ml_models_dir, queued):
         inside = ml_models_dir / "model.pkl"
         inside.write_text("x")
-        repository = AsyncMock()
-        repository.get_by_id.return_value = SimpleNamespace(pkl_file=str(inside), pkl_file_id=None)
+        service, repository = self._service(str(inside))
 
-        await MLModelsService(repository).delete(uuid4())
+        await service.delete(uuid4())
 
-        assert not inside.exists()
+        assert queued == [(str(inside),)]
+        repository.delete.assert_awaited_once()
+
+    @pytest.mark.asyncio
+    async def test_keeps_file_inside_another_model_uses(self, ml_models_dir, queued):
+        inside = ml_models_dir / "model.pkl"
+        inside.write_text("x")
+        service, repository = self._service(str(inside), referenced=True)
+
+        await service.delete(uuid4())
+
+        assert queued == [()]
         repository.delete.assert_awaited_once()
 
 
