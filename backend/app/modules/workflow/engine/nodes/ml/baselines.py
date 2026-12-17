@@ -4,9 +4,9 @@ A simple baseline scored next to every trained model (GEN-81, item 1.17).
 A model is only useful if it beats a naive forecast, so each training run also
 scores one on the same validation rows, with the same metrics:
 
-- regression with a time-based split: the target at the same time in the
-  latest earlier week of training rows ("same time last week"), when enough
-  validation rows have one;
+- regression with a time-based split: the actual target exactly one week
+  earlier, y(t - 7 days), from training and validation rows alike ("same time
+  last week"), when enough validation rows have one;
 - other regression: the average of the training target;
 - classification: the most common class in the training rows.
 
@@ -31,12 +31,9 @@ BASELINE_LABELS = {
 }
 
 SEASONAL_LAG = pd.Timedelta(days=7)
-# Share of validation rows that need a value at the same time in an earlier
-# week for "same time last week" to be the baseline; the rest get the training
-# average.
+# Share of validation rows that need a value exactly a week earlier for "same
+# time last week" to be the baseline; the rest get the training average.
 MIN_SEASONAL_COVERAGE = 0.8
-# How far back a row may look for its same time in an earlier week (about ten years).
-MAX_SEASONAL_WEEKS = 520
 
 
 def score_predictions(y_true: Any, y_pred: Any, is_classification: bool) -> Dict[str, float]:
@@ -70,30 +67,19 @@ def score_predictions(y_true: Any, y_pred: Any, is_classification: bool) -> Dict
 def same_time_last_week(
     target: pd.Series, row_dates: pd.Series, row_ids: np.ndarray
 ) -> Optional[np.ndarray]:
-    """For each row in row_ids, the target at the same time in the latest earlier
-    week that has a known value: one week back, else two, and so on (NaN where no
-    week has one). A validation window longer than a week, or a gap, reaches back
-    past the validation rows to the last training weeks, as a seasonal naive
-    forecast does. None when the dates can't say which row that is (a timestamp
-    shared by several rows, e.g. one per store)."""
+    """For each row in row_ids, the target exactly one week earlier, y(t - 7
+    days), as a lag_168 feature reads it: NaN where that time has no value (a
+    hole in the data), never an older week. None when the dates can't say
+    which row that is (a timestamp shared by several rows, e.g. one per store)."""
     dates = row_dates.reindex(target.index)
     known = pd.Series(target.to_numpy(dtype=float), index=pd.DatetimeIndex(dates.to_numpy()))
     known = known[known.index.notna()]
     if known.index.has_duplicates:
         return None
     wanted = pd.DatetimeIndex(row_dates.reindex(row_ids).to_numpy())
-    found = np.full(len(wanted), np.nan)
     if known.empty or wanted.notna().sum() == 0:
-        return found
-    # Enough weeks back to reach the first known row from the last wanted one.
-    weeks = int((wanted.max() - known.index.min()) / SEASONAL_LAG)
-    for week in range(1, min(weeks, MAX_SEASONAL_WEEKS) + 1):
-        missing = np.isnan(found)
-        if not missing.any():
-            break
-        values = known.reindex(wanted[missing] - week * SEASONAL_LAG).to_numpy(dtype=float)
-        found[missing] = values
-    return found
+        return np.full(len(wanted), np.nan)
+    return known.reindex(wanted - SEASONAL_LAG).to_numpy(dtype=float)
 
 
 def score_baseline(
@@ -105,7 +91,6 @@ def score_baseline(
     full_target: Optional[pd.Series] = None,
     row_dates: Optional[pd.Series] = None,
     val_row_ids: Optional[np.ndarray] = None,
-    train_row_ids: Optional[np.ndarray] = None,
 ) -> Optional[Dict[str, Any]]:
     """The baseline's metrics on y_val, which baseline it is, and how much the
     model improved on it. y_train and y_val are in the units the model's
@@ -123,16 +108,12 @@ def score_baseline(
         predictions = np.full(len(y_val), average)
         method = AVERAGE
         if full_target is not None and row_dates is not None and val_row_ids is not None:
-            # Only training rows are looked up: the model never sees a
-            # validation row's actual value, so neither does the baseline.
-            # Exactly the rows the model trained on: not validation rows, and
-            # not rows the split's gap or a training step left out.
-            known_target = (
-                full_target.reindex(train_row_ids)
-                if train_row_ids is not None
-                else full_target.reindex(np.setdiff1d(full_target.index.to_numpy(), val_row_ids))
-            )
-            last_week = same_time_last_week(known_target, row_dates, val_row_ids)
+            # Every actual value is looked up, validation and gap rows too
+            # (GEN-164): a row's value a week earlier is already known when it
+            # is forecast, as the models' lag features (lag_168) read it. Only
+            # training rows would make every row past the first validation
+            # week repeat the last training week.
+            last_week = same_time_last_week(full_target, row_dates, val_row_ids)
             if last_week is not None and len(last_week) == len(y_val):
                 found = ~np.isnan(last_week)
                 if found.mean() >= MIN_SEASONAL_COVERAGE:

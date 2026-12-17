@@ -30,22 +30,14 @@ def _daily(days: int = 100) -> pd.DataFrame:
     return df.sample(frac=1, random_state=0).reset_index(drop=True)
 
 
-def _training_only_last_week_mae(df: pd.DataFrame, result: dict) -> float:
-    """MAE of "same time last week" when each validation row looks up only
-    training rows: the same time in the latest earlier training week. A
-    baseline that read a validation or gap row's value scores differently."""
+def _true_last_week_mae(df: pd.DataFrame, result: dict) -> float:
+    """MAE of "same time last week" as it should be (GEN-164): each validation
+    row against the actual value exactly 7 days earlier, wherever that row is
+    (training, gap or validation)."""
     target = pd.Series(df["target"].to_numpy(), index=pd.to_datetime(df["date"]))
-    ranges = result["date_ranges"]
-    training = target[target.index <= pd.Timestamp(ranges["training"]["end"])]
-    validation = target[target.index >= pd.Timestamp(ranges["validation"]["start"])]
-    week = pd.Timedelta(days=7)
-    errors = []
-    for when, actual in validation.items():
-        back = when - week
-        while back not in training.index:
-            back -= week
-        errors.append(abs(actual - training[back]))
-    return float(np.mean(errors))
+    validation = target[target.index >= pd.Timestamp(result["date_ranges"]["validation"]["start"])]
+    week_before = target.reindex(validation.index - pd.Timedelta(days=7)).to_numpy()
+    return float(np.mean(np.abs(validation.to_numpy() - week_before)))
 
 
 async def _train(tmp_path, df, **config):
@@ -148,19 +140,19 @@ async def test_a_null_random_seed_uses_the_default(tmp_path):
 
 
 @pytest.mark.asyncio
-async def test_the_baseline_never_reads_actual_validation_values(tmp_path):
+async def test_past_the_first_validation_week_the_baseline_reads_last_weeks_validation_value(tmp_path):
     from tests.unit.test_baselines import _hourly
 
-    # 2 weeks of validation: a row in the second week is a week past a
-    # validation row the model never sees, so the baseline takes the same time
-    # two weeks back, in the last training week, instead.
-    df = _hourly(weeks=6, noise=2.0)
+    # 2 weeks of validation: a row in the second week takes the actual value a
+    # week earlier, in the first validation week, as lag_168 does - not the
+    # last training week repeated (GEN-164). Growth makes the two differ.
+    df = _hourly(weeks=6, noise=2.0, growth_per_week=10.0)
     df["date"] = df["date"].dt.strftime("%Y-%m-%d %H:%M")
     result = await _train(
         tmp_path, df, splitMethod="time_based", dateColumn="date", validationSplit=2 / 6,
     )
     assert result["baseline"]["method"] == "same_time_last_week"
-    assert result["baseline"]["mae"] == pytest.approx(_training_only_last_week_mae(df, result))
+    assert result["baseline"]["mae"] == pytest.approx(_true_last_week_mae(df, result))
 
 
 @pytest.mark.parametrize(
@@ -191,16 +183,16 @@ def test_versions_codes_and_decimals_are_not_dates(values):
 
 
 @pytest.mark.asyncio
-async def test_with_a_gap_the_baseline_never_reads_the_gap_rows(tmp_path):
+async def test_with_a_gap_the_baseline_reads_last_weeks_gap_value(tmp_path):
     from tests.unit.test_baselines import _hourly
 
     # One week of validation and a 7-day gap: every "last week" value is in
-    # the gap, which the model doesn't train on, so the baseline reaches back
-    # past the gap to the last training week instead.
-    df = _hourly(weeks=5, noise=2.0)
+    # the gap. It is still a known actual value a week before the row, so the
+    # baseline uses it rather than reaching back to the last training week.
+    df = _hourly(weeks=5, noise=2.0, growth_per_week=10.0)
     df["date"] = df["date"].dt.strftime("%Y-%m-%d %H:%M")
     result = await _train(
         tmp_path, df, splitMethod="time_based", dateColumn="date", validationSplit=0.2, splitGapDays=7,
     )
     assert result["baseline"]["method"] == "same_time_last_week"
-    assert result["baseline"]["mae"] == pytest.approx(_training_only_last_week_mae(df, result))
+    assert result["baseline"]["mae"] == pytest.approx(_true_last_week_mae(df, result))

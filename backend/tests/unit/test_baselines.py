@@ -22,11 +22,13 @@ def _training_sandbox(monkeypatch, tmp_path):
     training_sandbox(monkeypatch, tmp_path)
 
 
-def _hourly(weeks: int = 4, noise: float = 0.0, seed: int = 0) -> pd.DataFrame:
-    """Hourly rows with a weekly pattern: the same hour last week is a strong guess."""
+def _hourly(weeks: int = 4, noise: float = 0.0, seed: int = 0, growth_per_week: float = 0.0) -> pd.DataFrame:
+    """Hourly rows with a weekly pattern: the same hour last week is a strong
+    guess. growth_per_week adds a steady upward trend."""
     rng = np.random.default_rng(seed)
     dates = pd.date_range("2024-01-01", periods=weeks * 7 * 24, freq="h")
     weekly = 100 + 30 * np.sin(2 * np.pi * (dates.dayofweek * 24 + dates.hour) / (7 * 24))
+    weekly = weekly + growth_per_week * np.arange(len(dates)) / (7 * 24)
     return pd.DataFrame(
         {
             "date": dates,
@@ -77,33 +79,40 @@ class TestScoreBaseline:
         assert result["rmse"] == pytest.approx(0.0, abs=1e-9)  # an exact weekly pattern
         assert result["improvement"] is None  # a perfect baseline can't be improved on
 
-    def test_a_validation_window_longer_than_a_week_reaches_back_to_training_weeks(self):
-        """Daily rows, the default 20% validation (28 days): rows more than a week
-        past the training rows take the same weekday from the last training week."""
-        dates = pd.date_range("2024-01-01", periods=140, freq="D")
-        target = pd.Series(100 + 10 * dates.dayofweek.to_numpy(dtype=float))
-        val_ids = np.arange(112, 140)
+    def test_a_validation_window_longer_than_a_week_uses_last_weeks_actual_value(self):
+        """GEN-164: hourly rows growing steadily, ten weeks of validation. Every
+        row is predicted with the actual value exactly 7 days earlier, from
+        training and validation rows alike - not the last training week repeated."""
+        df = _hourly(weeks=30, noise=2.0, growth_per_week=5.0)
+        week = 7 * 24
+        cut = len(df) - 10 * week
+        val_ids = np.arange(cut, len(df))
         result = baselines.score_baseline(
             is_classification=False,
-            y_train=target.iloc[:112],
-            y_val=target.iloc[112:],
+            y_train=df["target"].iloc[:cut],
+            y_val=df["target"].iloc[cut:],
             model_metrics={"rmse": 1.0},
-            full_target=target,
-            row_dates=pd.Series(dates),
+            full_target=df["target"],
+            row_dates=df["date"],
             val_row_ids=val_ids,
-            train_row_ids=np.arange(112),
         )
+        week_before = df["target"].to_numpy()[val_ids - week]
         assert result["method"] == "same_time_last_week"
-        assert result["rmse"] == pytest.approx(0.0, abs=1e-9)  # every weekday found
+        assert result["label"] == "Same time last week"
+        assert result["mae"] == pytest.approx(np.mean(np.abs(df["target"].to_numpy()[val_ids] - week_before)))
+        repeated = df["target"].to_numpy()[cut - week + (np.arange(len(val_ids)) % week)]
+        assert result["mae"] < np.mean(np.abs(df["target"].to_numpy()[val_ids] - repeated)) / 2
 
-    def test_a_gap_of_a_week_or_more_still_finds_the_last_training_weeks(self):
+    def test_a_hole_in_the_data_is_left_empty_not_filled_from_an_older_week(self):
+        """Only y(t - 7 days) counts: where that day has no value, the row gets
+        NaN (and later the training average), never the value two weeks back."""
         dates = pd.date_range("2024-01-01", periods=140, freq="D")
-        target = pd.Series(dates.dayofweek.to_numpy(dtype=float))
-        train_ids = np.arange(100)  # 12 days of gap before validation
+        target = pd.Series(np.arange(140, dtype=float))
+        known = target.drop(index=[105, 106])  # two days missing, a week before rows 112-113
         val_ids = np.arange(112, 140)
-        found = baselines.same_time_last_week(target.reindex(train_ids), pd.Series(dates), val_ids)
-        assert not np.isnan(found).any()
-        assert (found == target.iloc[112:].to_numpy()).all()
+        found = baselines.same_time_last_week(known, pd.Series(dates), val_ids)
+        assert np.isnan(found[:2]).all()
+        assert (found[2:] == target.iloc[114:140].to_numpy() - 7).all()
 
     def test_shared_timestamps_fall_back_to_the_average(self):
         df = _hourly(weeks=2)
