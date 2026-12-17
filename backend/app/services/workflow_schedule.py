@@ -132,9 +132,15 @@ class WorkflowScheduleService:
         transaction.
         """
         db = getattr(self.agent_repository, "db", None)
-        savepoint = await db.begin_nested() if isinstance(db, AsyncSession) else None
+        savepoint = None
         try:
+            # Opening and releasing the savepoint are guarded too.
+            if isinstance(db, AsyncSession):
+                savepoint = await db.begin_nested()
             warnings = await self._check_for_training(agent_id)
+            if savepoint is not None:
+                await savepoint.commit()
+            return warnings
         except Exception:
             logger.warning("Could not check schedule for agent %s for training nodes", agent_id, exc_info=True)
             if savepoint is not None:
@@ -143,9 +149,6 @@ class WorkflowScheduleService:
                 except Exception:
                     logger.warning("Could not roll back the training check for agent %s", agent_id, exc_info=True)
             return []
-        if savepoint is not None:
-            await savepoint.commit()
-        return warnings
 
     async def _check_for_training(self, agent_id: UUID) -> List[str]:
         if await self.feature_flags.is_enabled(ML_REDESIGN_FLAG):

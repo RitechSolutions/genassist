@@ -208,6 +208,39 @@ async def test_a_workflow_reached_by_two_routes_is_checked_at_its_shallowest_dep
     assert await service._warnings(agent_id) == [TRAINING_GOES_ACTIVE_WARNING]
 
 
+
+def _service_on_a_session(savepoint=None, begin_error=None):
+    from sqlalchemy.ext.asyncio import AsyncSession
+
+    service, agent_id, schedules = _service(TRAINING)
+    session = MagicMock(spec=AsyncSession)
+    session.begin_nested = AsyncMock(return_value=savepoint, side_effect=begin_error)
+    service.agent_repository.db = session
+    return service, agent_id, schedules
+
+
+@pytest.mark.asyncio
+async def test_a_savepoint_that_cannot_open_never_fails_the_save():
+    service, agent_id, schedules = _service_on_a_session(begin_error=RuntimeError("connection dropped"))
+
+    saved = await service.create(WorkflowScheduleCreate(name="synthetic", agent_id=agent_id, cron_schedule="0 2 * * *"))
+
+    schedules.create.assert_awaited_once()
+    assert saved.warnings == []
+
+
+@pytest.mark.asyncio
+async def test_a_savepoint_that_cannot_be_released_never_fails_the_save():
+    savepoint = MagicMock(commit=AsyncMock(side_effect=RuntimeError("statement timeout")), rollback=AsyncMock())
+    service, agent_id, schedules = _service_on_a_session(savepoint=savepoint)
+
+    saved = await service.create(WorkflowScheduleCreate(name="synthetic", agent_id=agent_id, cron_schedule="0 2 * * *"))
+
+    schedules.create.assert_awaited_once()
+    assert saved.warnings == []
+    savepoint.rollback.assert_awaited_once()
+
+
 # A database error in the check rolls back only the check, on a
 # throwaway Postgres (skipped when none is reachable).
 from tests.unit.test_ml_model_versions_service import database_url, sessions  # noqa: E402,F401  (fixtures)
