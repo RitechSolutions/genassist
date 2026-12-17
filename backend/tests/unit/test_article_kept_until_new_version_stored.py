@@ -4,6 +4,7 @@ from types import SimpleNamespace
 
 import pytest
 
+from app.modules.data.load_result import EmbeddingFailedError
 from app.modules.data.providers.vector.chunking.base import Chunk
 from app.modules.data.providers.vector.db.chroma import ChromaVectorDB
 from app.modules.data.providers.vector.db.faiss import FaissVectorDB
@@ -115,7 +116,8 @@ async def test_the_old_version_stays_when_the_embedding_service_fails(store_kind
     provider, embedder = await _stored_with_old_version(store)
     embedder.error = ConnectionError("embedding service unavailable")
 
-    assert await provider.add_document(DOC_ID, NEW_VERSION, {}) is False
+    with pytest.raises(EmbeddingFailedError):
+        await provider.add_document(DOC_ID, NEW_VERSION, {})
 
     assert store.text_of(DOC_ID) == OLD_VERSION
 
