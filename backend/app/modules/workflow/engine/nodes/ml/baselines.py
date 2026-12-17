@@ -6,8 +6,10 @@ scores one on the same validation rows, with the same metrics:
 
 - regression with a time-based split: the actual target exactly one week
   earlier, y(t - 7 days), from training and validation rows alike ("same time
-  last week"), when enough validation rows have one;
-- other regression: the average of the training target;
+  last week"), when enough validation rows have one; with a group column (one
+  series per location, say) each row is matched within its own series (GEN-165);
+- other regression: the average of the training target, and with a time-based
+  split the reason "same time last week" couldn't be used;
 - classification: the most common class in the training rows.
 
 The result is saved with the model and returned by the node, with how much
@@ -34,6 +36,15 @@ SEASONAL_LAG = pd.Timedelta(days=7)
 # Share of validation rows that need a value exactly a week earlier for "same
 # time last week" to be the baseline; the rest get the training average.
 MIN_SEASONAL_COVERAGE = 0.8
+
+# Why a time-based split's baseline is the average instead of "same time last
+# week", shown after the label ("Average of the training rows, because ...").
+REASON_SHARED_TIMESTAMPS = (
+    "several rows share a timestamp. Set a group column (one series per value, "
+    "e.g. a location) to compare each series with its own last week"
+)
+REASON_SHARED_TIMESTAMPS_IN_GROUP = "several rows in the same group share a timestamp"
+REASON_LOW_COVERAGE = f"fewer than {MIN_SEASONAL_COVERAGE:.0%} of validation rows have a value exactly a week earlier"
 
 
 def score_predictions(y_true: Any, y_pred: Any, is_classification: bool) -> Dict[str, float]:
@@ -65,21 +76,55 @@ def score_predictions(y_true: Any, y_pred: Any, is_classification: bool) -> Dict
 
 
 def same_time_last_week(
-    target: pd.Series, row_dates: pd.Series, row_ids: np.ndarray
-) -> Optional[np.ndarray]:
+    target: pd.Series,
+    row_dates: pd.Series,
+    row_ids: np.ndarray,
+    row_groups: Optional[pd.Series] = None,
+) -> np.ndarray:
     """For each row in row_ids, the target exactly one week earlier, y(t - 7
     days), as a lag_168 feature reads it: NaN where that time has no value (a
-    hole in the data), never an older week. None when the dates can't say
-    which row that is (a timestamp shared by several rows, e.g. one per store)."""
-    dates = row_dates.reindex(target.index)
-    known = pd.Series(target.to_numpy(dtype=float), index=pd.DatetimeIndex(dates.to_numpy()))
-    known = known[known.index.notna()]
-    if known.index.has_duplicates:
-        return None
-    wanted = pd.DatetimeIndex(row_dates.reindex(row_ids).to_numpy())
-    if known.empty or wanted.notna().sum() == 0:
-        return np.full(len(wanted), np.nan)
-    return known.reindex(wanted - SEASONAL_LAG).to_numpy(dtype=float)
+    hole in the data), never an older week. With row_groups, only a row of the
+    same group counts (GEN-165), so data with one series per location matches
+    each location's own last week. Also NaN where the dates (and groups) can't
+    say which row that is: a timestamp shared by several rows (one per store
+    and no group column, a duplicated record, a repeated daylight-saving hour).
+    Only those rows lose their value; the coverage check decides the rest."""
+    known = _known_values(target, row_dates, row_groups)
+    known = known[~known.index.duplicated(keep=False)]
+    wanted_dates = pd.DatetimeIndex(row_dates.reindex(row_ids).to_numpy())
+    if known.empty or wanted_dates.notna().sum() == 0:
+        return np.full(len(wanted_dates), np.nan)
+    keys = _series_keys(_group_values(row_groups, row_ids), wanted_dates - SEASONAL_LAG)
+    return known.reindex(keys).to_numpy(dtype=float)
+
+
+def _known_values(
+    target: pd.Series, row_dates: pd.Series, row_groups: Optional[pd.Series]
+) -> pd.Series:
+    """The target keyed by (group, date), rows without a date left out. A key
+    can repeat: several rows sharing a timestamp in the same group."""
+    known_dates = pd.DatetimeIndex(row_dates.reindex(target.index).to_numpy())
+    known = pd.Series(
+        target.to_numpy(dtype=float),
+        index=_series_keys(_group_values(row_groups, target.index), known_dates),
+    )
+    return known[known_dates.notna()]
+
+
+_NO_GROUP = "__genassist_no_group__"
+
+
+def _group_values(row_groups: Optional[pd.Series], row_ids: Any) -> np.ndarray:
+    """Each row's group as a string (one shared group without a group column;
+    rows with a missing value form one more group of their own)."""
+    if row_groups is None:
+        return np.full(len(row_ids), _NO_GROUP, dtype=object)
+    values = row_groups.reindex(row_ids)
+    return values.astype(object).where(values.notna(), _NO_GROUP).astype(str).to_numpy(dtype=object)
+
+
+def _series_keys(groups: np.ndarray, dates: pd.DatetimeIndex) -> pd.MultiIndex:
+    return pd.MultiIndex.from_arrays([groups, dates], names=["group", "date"])
 
 
 def score_baseline(
@@ -91,11 +136,14 @@ def score_baseline(
     full_target: Optional[pd.Series] = None,
     row_dates: Optional[pd.Series] = None,
     val_row_ids: Optional[np.ndarray] = None,
+    row_groups: Optional[pd.Series] = None,
 ) -> Optional[Dict[str, Any]]:
     """The baseline's metrics on y_val, which baseline it is, and how much the
     model improved on it. y_train and y_val are in the units the model's
     metrics were computed in (class codes for classification, real units for
-    regression). None when there is nothing to score."""
+    regression). row_groups (by row id) matches "same time last week" within
+    each group. When a time-based split still gets the average, "reason" says
+    why. None when there is nothing to score."""
     if y_val is None or len(y_val) == 0 or y_train is None or len(y_train) == 0:
         return None
 
@@ -107,23 +155,31 @@ def score_baseline(
         average = float(pd.Series(y_train, dtype=float).mean())
         predictions = np.full(len(y_val), average)
         method = AVERAGE
+        reason = None
         if full_target is not None and row_dates is not None and val_row_ids is not None:
             # Every actual value is looked up, validation and gap rows too
             # (GEN-164): a row's value a week earlier is already known when it
             # is forecast, as the models' lag features (lag_168) read it. Only
             # training rows would make every row past the first validation
             # week repeat the last training week.
-            last_week = same_time_last_week(full_target, row_dates, val_row_ids)
-            if last_week is not None and len(last_week) == len(y_val):
+            last_week = same_time_last_week(full_target, row_dates, val_row_ids, row_groups)
+            if len(last_week) == len(y_val):
                 found = ~np.isnan(last_week)
                 if found.mean() >= MIN_SEASONAL_COVERAGE:
                     predictions = np.where(found, last_week, average)
                     method = SAME_TIME_LAST_WEEK
+                elif _known_values(full_target, row_dates, row_groups).index.has_duplicates:
+                    # Too few rows found because timestamps repeat (e.g. one row
+                    # per location per hour): a group column can fix that.
+                    reason = REASON_SHARED_TIMESTAMPS if row_groups is None else REASON_SHARED_TIMESTAMPS_IN_GROUP
+                else:
+                    reason = REASON_LOW_COVERAGE
 
     metrics = score_predictions(y_val, predictions, is_classification)
     return {
         "method": method,
         "label": BASELINE_LABELS[method],
+        **({"reason": reason} if not is_classification and method == AVERAGE and reason else {}),
         **metrics,
         "improvement": improvement_over_baseline(model_metrics, metrics, is_classification),
     }

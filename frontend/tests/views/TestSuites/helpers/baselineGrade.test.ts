@@ -3,7 +3,7 @@
  * baseline scored on the same validation rows, not by fixed R² bands.
  */
 import { describe, it, expect } from "vitest";
-import { compareToBaseline, extractBaseline } from "@/views/TestSuites/helpers/baselineGrade";
+import { compareToBaseline, describeBaseline, extractBaseline } from "@/views/TestSuites/helpers/baselineGrade";
 
 describe("compareToBaseline", () => {
   it("does not call a model excellent when last week's value does as well", () => {
@@ -35,6 +35,18 @@ describe("compareToBaseline", () => {
     );
   });
 
+  it("says why the baseline is the average when it fell back to it (GEN-165)", () => {
+    const comparison = compareToBaseline(
+      "regression",
+      { rmse: 2 },
+      { rmse: 10, label: "Average of the training rows", reason: "several rows share a timestamp" }
+    );
+    expect(comparison?.grade).toBe("Much better than baseline");
+    expect(comparison?.reason).toBe("several rows share a timestamp");
+    expect(comparison?.baselineLabel).toBe("Average of the training rows, because several rows share a timestamp");
+    expect(compareToBaseline("regression", { rmse: 2 }, { rmse: 10, label: "Same time last week" })?.reason).toBeUndefined();
+  });
+
   it("has nothing to say without a baseline or the metric it compares", () => {
     expect(compareToBaseline("regression", { rmse: 5 }, undefined)).toBeNull();
     expect(compareToBaseline("regression", { r2_score: 0.5 }, { rmse: 3 })).toBeNull();
@@ -55,7 +67,22 @@ describe("extractBaseline", () => {
       rmse: 6,
       r2_score: -0.01,
     });
+    expect(extractBaseline({ method: "average", reason: "several rows share a timestamp", rmse: 6 })).toEqual({
+      method: "average",
+      reason: "several rows share a timestamp",
+      rmse: 6,
+    });
     expect(extractBaseline(undefined)).toBeUndefined();
     expect(extractBaseline({})).toBeUndefined();
+  });
+});
+
+describe("describeBaseline", () => {
+  it("is the label, with the reason when there is one", () => {
+    expect(describeBaseline({ label: "Same time last week" })).toBe("Same time last week");
+    expect(describeBaseline({ label: "Average of the training rows", reason: "x" })).toBe(
+      "Average of the training rows, because x"
+    );
+    expect(describeBaseline({})).toBe("Baseline");
   });
 });

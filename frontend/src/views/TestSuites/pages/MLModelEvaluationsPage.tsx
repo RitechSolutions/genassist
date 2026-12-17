@@ -25,6 +25,7 @@ import {
   BaselineGradeLabel,
   BaselineMetrics,
   compareToBaseline,
+  describeBaseline,
 } from "@/views/TestSuites/helpers/baselineGrade";
 import { useFeatureFlagVisible } from "@/components/featureFlag";
 import { FeatureFlags } from "@/config/featureFlags";
@@ -333,6 +334,11 @@ const MLModelEvaluationsPage: React.FC = () => {
                         {gradeByBaseline && entry.comparison && (
                           <div className="text-xs">{entry.comparison.text}</div>
                         )}
+                        {gradeByBaseline && entry.comparison?.reason && (
+                          <div className="text-xs" data-testid="baseline-reason">
+                            vs {entry.comparison.baselineLabel}
+                          </div>
+                        )}
                       </td>
                       <td className="px-6 py-4">
                         <ModelGrade byBaseline={gradeByBaseline} entry={entry} />
@@ -477,7 +483,7 @@ const MLModelEvaluationsPage: React.FC = () => {
                 : `Accuracy ${formatMetric(result.baseline.accuracy)}, F1 ${formatMetric(result.baseline.f1_score)}`;
             return (
               <div className="px-6 py-3 border-b text-sm text-muted-foreground" data-testid="baseline-comparison">
-                Baseline ({result.baseline.label ?? "naive forecast"}, same validation rows): {baselineScore}.
+                Baseline ({result.baseline.label ? describeBaseline(result.baseline) : "naive forecast"}, same validation rows): {baselineScore}.
                 {comparison && <span className="font-medium text-foreground"> {comparison.text}.</span>}
               </div>
             );
