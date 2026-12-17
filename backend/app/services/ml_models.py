@@ -681,8 +681,12 @@ class MLModelsService:
         # The model's own version copies live in one folder, removed whole unless another
         # model or version points at a file in it; then only the unused ones go.
         version_dir = os.path.join(versions_module.VERSION_FILES_DIR, str(ml_model.id))
-        if os.path.isdir(version_dir):
-            paths |= {os.path.join(version_dir, name) for name in os.listdir(version_dir)}
+        try:
+            if os.path.isdir(version_dir):
+                paths |= {os.path.join(version_dir, name) for name in os.listdir(version_dir)}
+        except OSError as e:
+            # The model is still deleted; its version copies stay, as before versions had a folder.
+            logger.error(f"Could not list the version files of model {ml_model.id}: {e}")
         # Uploads first. A used one is kept. An unused one is deleted through File Manager,
         # which removes its stored file after the commit and keeps a stored file another
         # record shares; the copy the upload route made in the ML models folder is then
@@ -705,7 +709,11 @@ class MLModelsService:
                 paths.add(os.path.join(ML_MODELS_UPLOAD_DIR, f"{file_id}.pkl"))
         unused_paths, kept_in_version_dir = [], False
         for path in sorted(paths):
-            if not is_in_ml_models_dir(path) or not os.path.isfile(path):
+            try:
+                if not is_in_ml_models_dir(path) or not os.path.isfile(path):
+                    continue
+            except OSError as e:
+                logger.error(f"Keeping pkl file that could not be checked: {path}: {e}")
                 continue
             if await self._local_file_used(path):
                 logger.info(f"Keeping pkl file another model or version uses: {path}")

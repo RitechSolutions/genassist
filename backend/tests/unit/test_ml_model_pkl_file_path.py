@@ -237,6 +237,28 @@ class TestDeleteKeepsFilesOutsideMlModelsDir:
         assert stored.exists()
 
     @pytest.mark.asyncio
+    async def test_an_unreadable_versions_folder_still_deletes_the_model(self, ml_models_dir, queued, monkeypatch):
+        from app.services import ml_model_versions as versions_module
+
+        service, repository = self._service(None)
+        monkeypatch.setattr(versions_module, "VERSION_FILES_DIR", str(ml_models_dir / "versions"))
+        version_dir = ml_models_dir / "versions" / str(repository.get_by_id.return_value.id)
+        version_dir.mkdir(parents=True)
+        real_listdir = os.listdir
+
+        def listdir(path):
+            if os.path.normpath(str(path)) == os.path.normpath(str(version_dir)):
+                raise PermissionError("denied")
+            return real_listdir(path)
+
+        monkeypatch.setattr(os, "listdir", listdir)
+
+        await service.delete(uuid4())
+
+        repository.delete.assert_awaited_once()
+        assert queued == [()]
+
+    @pytest.mark.asyncio
     async def test_a_path_only_model_keeps_another_uploads_stored_file(self, ml_models_dir, queued):
         stored = ml_models_dir / "b-stored-name.pkl"
         stored.write_text("x")
