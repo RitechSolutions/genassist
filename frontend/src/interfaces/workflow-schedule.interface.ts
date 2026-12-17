@@ -18,6 +18,8 @@ export interface WorkflowSchedule {
   fixed_thread_id?: string | null;
   last_run_at?: string | null;
   last_run_status?: WorkflowScheduleRunStatus | null;
+  /** Advice returned when the schedule is saved. */
+  warnings?: string[];
   created_at?: string;
   updated_at?: string;
 }

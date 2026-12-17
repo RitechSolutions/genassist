@@ -171,11 +171,12 @@ const ScheduleFormDialog: React.FC<ScheduleFormDialogProps> = ({
             values.threadIdMode === "fixed" ? values.fixedThreadId || null : null,
         };
 
-        if (m === "edit" && schedule) {
-          await updateWorkflowSchedule(schedule.id, payload);
-        } else {
-          await createWorkflowSchedule(payload);
-        }
+        const saved =
+          m === "edit" && schedule
+            ? await updateWorkflowSchedule(schedule.id, payload)
+            : await createWorkflowSchedule(payload);
+        // The schedule is saved; a warning is advice.
+        saved.warnings?.forEach((warning) => toast(warning, { icon: "⚠️", duration: 10000 }));
         onSaved();
       }}
     >

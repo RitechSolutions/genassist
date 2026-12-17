@@ -8,9 +8,12 @@ from croniter import croniter, CroniterBadCronError
 from app.core.exceptions.error_messages import ErrorKey
 from app.core.exceptions.exception_classes import AppException
 from app.core.utils.enums.workflow_schedule_enum import WorkflowScheduleRunStatus
+from app.core.utils.uuid_utils import coerce_uuid
 from app.repositories.agent import AgentRepository
+from app.repositories.workflow import WorkflowRepository
 from app.repositories.workflow_schedule import WorkflowScheduleRepository
 from app.repositories.workflow_schedule_run import WorkflowScheduleRunRepository
+from app.services.feature_flag import ML_REDESIGN_FLAG, FeatureFlagService
 from app.schemas.workflow_schedule import (
     WorkflowScheduleCreate,
     WorkflowScheduleUpdate,
@@ -19,6 +22,19 @@ from app.schemas.workflow_schedule import (
 )
 
 logger = logging.getLogger(__name__)
+
+TRAIN_MODEL_NODE_TYPE = "trainModelNode"
+WORKFLOW_EXECUTOR_NODE_TYPE = "workflowExecutorNode"
+# How many Workflow Executor levels below the scheduled workflow are searched.
+NESTED_WORKFLOW_DEPTH = 3
+
+# With the ML redesign switch off, a retrain outside an ML Model
+# Pipeline goes Active as soon as it finishes; with it on, it is a candidate.
+TRAINING_GOES_ACTIVE_WARNING = (
+    "This workflow trains a model. With the ML redesign switch off, a retrain of a model "
+    "that already has an Active version goes Active as soon as it finishes. To keep it as "
+    "a candidate for review, schedule it on the model's ML Model Pipeline instead."
+)
 
 
 def validate_cron_expression(cron: Optional[str]) -> bool:
@@ -41,10 +57,14 @@ class WorkflowScheduleService:
         schedule_repository: WorkflowScheduleRepository,
         run_repository: WorkflowScheduleRunRepository,
         agent_repository: AgentRepository,
+        feature_flags: FeatureFlagService,
+        workflow_repository: WorkflowRepository,
     ):
         self.schedule_repository = schedule_repository
         self.run_repository = run_repository
         self.agent_repository = agent_repository
+        self.feature_flags = feature_flags
+        self.workflow_repository = workflow_repository
 
     async def _validate_agent(self, agent_id: UUID) -> None:
         agent = await self.agent_repository.get_by_id(agent_id)
@@ -61,6 +81,50 @@ class WorkflowScheduleService:
             read.last_run_status = last_run.status
         return read
 
+    async def _trains_a_model(self, nodes, seen: set, depth: int) -> bool:
+        """Whether these nodes, or a workflow a Workflow Executor node among them
+        runs (up to NESTED_WORKFLOW_DEPTH levels), have a Train Model node."""
+        nodes = [n for n in (nodes or []) if isinstance(n, dict)]
+        if any(n.get("type") == TRAIN_MODEL_NODE_TYPE for n in nodes):
+            return True
+        if depth >= NESTED_WORKFLOW_DEPTH:
+            return False
+        for node in nodes:
+            if node.get("type") != WORKFLOW_EXECUTOR_NODE_TYPE:
+                continue
+            # A {{variable}} workflow id is only known when the node runs.
+            workflow_id = coerce_uuid((node.get("data") or {}).get("workflowId"))
+            if workflow_id is None or workflow_id in seen:
+                continue
+            seen.add(workflow_id)
+            workflow = await self.workflow_repository.get_by_id(workflow_id)
+            if workflow and await self._trains_a_model(workflow.nodes, seen, depth + 1):
+                return True
+        return False
+
+    async def _save_warnings(self, agent_id: UUID) -> List[str]:
+        """Warnings for the person saving a schedule for this agent.
+
+        A schedule runs the agent's current workflow outside an ML Model
+        Pipeline. With the ML redesign switch on, a Train Model retrain there is
+        kept as a candidate, so there is nothing to say. With it off, the retrain
+        goes Active at once, so a workflow with a Train Model node, directly or
+        in a workflow a Workflow Executor node runs, gets a warning. Which model
+        the node retrains is only known when it runs, and the workflows can
+        change later, so this is advice: the schedule is saved. A failed check
+        never fails the save.
+        """
+        try:
+            if await self.feature_flags.is_enabled(ML_REDESIGN_FLAG):
+                return []
+            agent = await self.agent_repository.get_by_id_full(agent_id)
+            workflow = agent.workflow if agent else None
+            if workflow and await self._trains_a_model(workflow.nodes, {workflow.id}, 0):
+                return [TRAINING_GOES_ACTIVE_WARNING]
+        except Exception:
+            logger.warning("Could not check schedule for agent %s for training nodes", agent_id, exc_info=True)
+        return []
+
     async def create(self, data: WorkflowScheduleCreate) -> WorkflowScheduleRead:
         await self._validate_agent(data.agent_id)
 
@@ -71,7 +135,9 @@ class WorkflowScheduleService:
             )
 
         schedule = await self.schedule_repository.create(data)
-        return await self._to_read(schedule)
+        read = await self._to_read(schedule)
+        read.warnings = await self._save_warnings(schedule.agent_id)
+        return read
 
     async def get_by_id(self, schedule_id: UUID) -> WorkflowScheduleRead:
         schedule = await self.schedule_repository.get_by_id(schedule_id)
@@ -100,7 +166,9 @@ class WorkflowScheduleService:
             )
 
         updated = await self.schedule_repository.apply_update(schedule, data)
-        return await self._to_read(updated)
+        read = await self._to_read(updated)
+        read.warnings = await self._save_warnings(updated.agent_id)
+        return read
 
     async def delete(self, schedule_id: UUID) -> None:
         # Ensures existence (raises NOT_FOUND) before soft-deleting.

@@ -1,5 +1,5 @@
 from uuid import UUID
-from typing import Optional, Dict, Any
+from typing import Optional, Dict, Any, List
 from datetime import datetime
 
 from pydantic import BaseModel, Field, ConfigDict, field_validator
@@ -77,6 +77,8 @@ class WorkflowScheduleRead(WorkflowScheduleBase):
     last_run_at: Optional[datetime] = None
     # Latest run summary for list display
     last_run_status: Optional[WorkflowScheduleRunStatus] = None
+    # Advice for the person who just saved it; empty on reads.
+    warnings: List[str] = Field(default_factory=list)
     created_at: datetime
     updated_at: datetime
 
