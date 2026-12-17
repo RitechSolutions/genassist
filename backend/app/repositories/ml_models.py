@@ -155,8 +155,15 @@ class MLModelsRepository(DbRepository[MLModel]):
         )
         result = await self.db.execute(query)
         for storage_path, stored_path in result.all():
-            stored = os.path.join(storage_path or "", (stored_path or "").lstrip("/"))
-            if os.path.realpath(stored) == target:
+            relative = os.path.normpath((stored_path or "").lstrip("/"))
+            if not storage_path or not os.path.isabs(storage_path):
+                # File Manager reads such a record from a folder of its own choosing (the
+                # default or Settings folder), so any path ending in the record's own path
+                # may be its file: keep it rather than guess.
+                if target == relative or target.endswith(os.sep + relative):
+                    return True
+                continue
+            if os.path.realpath(os.path.join(storage_path, relative)) == target:
                 return True
         return False
 

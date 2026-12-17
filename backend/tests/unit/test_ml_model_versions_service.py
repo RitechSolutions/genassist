@@ -1823,6 +1823,19 @@ class TestLiveUploadStoredAt:
             assert not await repository.is_live_upload_stored_at("/data/ml_models/9f3c.pkl")
 
     @pytest.mark.asyncio
+    @pytest.mark.parametrize("storage_path", ["", "ml_models"])
+    async def test_a_record_without_an_absolute_folder_matches_by_its_own_path(self, sessions, storage_path):
+        from app.db.models.file import FileModel
+
+        async with sessions() as session:
+            session.add(FileModel(name="u.pkl", path="ml_models/abc.pkl", storage_provider="local", storage_path=storage_path))
+            await session.flush()
+            repository = MLModelsRepository(session)
+
+            assert await repository.is_live_upload_stored_at("/srv/datavolume/ml_models/abc.pkl")
+            assert not await repository.is_live_upload_stored_at("/srv/datavolume/other/xabc.pkl")
+
+    @pytest.mark.asyncio
     async def test_a_path_through_a_symlink_matches_the_records_stored_file(self, sessions, tmp_path):
         from app.db.models.file import FileModel
 
