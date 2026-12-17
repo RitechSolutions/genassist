@@ -20,7 +20,7 @@ from app.db.models.agent_execution_daily_stats import AgentExecutionDailyStatsMo
 from app.db.models.agent_response_log import AgentResponseLogModel
 from app.db.models.conversation import ConversationAnalysisModel, ConversationModel
 from app.db.models.llm_usage import LlmUsageEventModel
-from app.db.models.message_model import TranscriptMessageModel
+from app.db.models.message_model import MessageFeedbackModel, TranscriptMessageModel
 from app.db.models.node_execution_daily_stats import NodeExecutionDailyStatsModel
 from app.db.models.operator import OperatorModel, OperatorStatisticsModel
 from app.db.models.user import UserModel
@@ -32,13 +32,17 @@ from app.modules.workflow.mcp.mcp_server_adapter import WorkflowMCPServerAdapter
 from app.repositories.agent import AgentRepository
 from app.repositories.analytics_read import AnalyticsReadRepository
 from app.repositories.dashboard import DashboardRepository
+from app.repositories.issue_status import IssueStatusRepository
 from app.repositories.llm_usage_read import LlmUsageReadRepository
 from app.repositories.recordings import RecordingsRepository
+from app.repositories.transcript_message import TranscriptMessageRepository
 from app.repositories.workflow import WorkflowRepository
 from app.schemas.llm_usage import LlmUsageQueryParams
 from app.services.analytics_read import AnalyticsReadService
 from app.services.audio import AudioService
+from app.services.issue_status import IssueStatusService
 from app.services.llm_usage_read import LlmUsageReadService
+from app.services.transcript_message_service import TranscriptMessageService
 from app.services.users import UserService
 
 COST = {"a1": Decimal("0.11"), "a2": Decimal("0.22"), "a1_deleted": Decimal("0.33"), "unattributed": Decimal("0.44")}
@@ -160,6 +164,7 @@ class World:
         self.conversation_id = None
         self.analysis_id = None
         self.message_id = None
+        self.feedback_id = None
         self.response_log_id = None
         self.day: date = PROBE_START
 
@@ -324,6 +329,18 @@ async def world(app_def):
             )
         )
         await session.flush()
+        built.feedback_id = uuid4()
+        session.add(
+            MessageFeedbackModel(
+                id=built.feedback_id,
+                message_id=built.message_id,
+                feedback="bad",
+                feedback_timestamp=noon,
+                feedback_user_id=built.user_id("u2"),
+                feedback_message="authz fixture comment",
+                is_deleted=0,
+            )
+        )
         built.response_log_id = uuid4()
         session.add(
             AgentResponseLogModel(
@@ -344,6 +361,7 @@ async def world(app_def):
         async with maker() as session:
             await session.execute(delete(LlmUsageEventModel).where(LlmUsageEventModel.id.in_(built.event_ids)))
             await session.execute(delete(AgentResponseLogModel).where(AgentResponseLogModel.id == built.response_log_id))
+            await session.execute(delete(MessageFeedbackModel).where(MessageFeedbackModel.id == built.feedback_id))
             await session.execute(delete(TranscriptMessageModel).where(TranscriptMessageModel.id == built.message_id))
             await session.execute(
                 delete(ConversationAnalysisModel).where(ConversationAnalysisModel.id == built.analysis_id)
@@ -521,6 +539,9 @@ async def test_missing_context_fails_closed_for_every_scoped_read(world):
         summary = await analytics.get_agent_stats_summary(from_date=world.day, to_date=world.day)
         agents = await analytics.get_agents()
         topics = await analytics.get_topic_counts(from_date=world.window[0], to_date=world.window[1])
+        busy = await analytics.get_busy_hours(
+            from_datetime=world.window[0], to_datetime=world.window[0] + timedelta(days=1), zone="UTC"
+        )
         escalation_node = await analytics.get_escalation_node_type(world.agent_id("a1"))
         ledger_scope = await LlmUsageReadRepository(session).resolve_scope(world.params)
         dashboard_scope = await DashboardRepository(session).resolve_visible_agent_ids()
@@ -528,6 +549,7 @@ async def test_missing_context_fails_closed_for_every_scoped_read(world):
     assert (daily, nodes, breakdown, keys) == ([], [], [], [])
     assert summary["total_executions"] == 0
     assert agents == [] and topics == [] and escalation_node is None
+    assert busy == []
     assert ledger_scope == [] and dashboard_scope == []
 
 
@@ -603,6 +625,10 @@ class _Services:
         self.services = {
             AnalyticsReadService: AnalyticsReadService(AnalyticsReadRepository(session)),
             AudioService: AudioService(None, RecordingsRepository(session), None, None, None, None, None, None, None),
+            TranscriptMessageService: TranscriptMessageService(
+                TranscriptMessageRepository(session), IssueStatusRepository(session)
+            ),
+            IssueStatusService: IssueStatusService(IssueStatusRepository(session)),
             UserService: SimpleNamespace(get_by_id_for_auth=self._owner_lookup),
         }
         self.owner = owner
@@ -627,7 +653,7 @@ async def test_built_in_tools_answer_with_the_server_owners_scope(world, monkeyp
         id=world.user_id("u1"),
         is_active=True,
         roles=[SimpleNamespace(name="operator")],
-        permissions=["read:dashboard"],
+        permissions=["read:dashboard", "read:conversation"],
         operator=None,
         group_id=world.group_id("g1"),
         supervised_group_ids=[],
@@ -656,6 +682,8 @@ async def test_built_in_tools_answer_with_the_server_owners_scope(world, monkeyp
             group_agents = await call(adapter, "list_agents", {})
             group_stats = await call(adapter, "get_conversation_stats", day)
             group_topics = await call(adapter, "get_topics", day)
+            group_busy = await call(adapter, "get_busy_hours", day)
+            group_issues = await call(adapter, "get_reported_issues", day)
             with pytest.raises(BuiltinToolError) as foreign:
                 await adapter.call_tool("get_conversation_stats", {**day, "agent": str(world.agent_id("a2"))})
 
@@ -665,11 +693,15 @@ async def test_built_in_tools_answer_with_the_server_owners_scope(world, monkeyp
             admin_stats = await call(adapter, "get_conversation_stats", a2)
             admin_topics = await call(adapter, "get_topics", a2)
             admin_quality = await call(adapter, "get_quality_metrics", a2)
+            admin_busy = await call(adapter, "get_busy_hours", a2)
+            admin_issues = await call(adapter, "get_reported_issues", a2)
             leaked_user = context.get("user_id")
 
     assert group_agents == {"agents": [{"id": str(world.agent_id("a1")), "name": "authz-a1", "active": True}]}
     assert group_stats["conversations"]["total"] == 0
     assert group_topics["topics"] == []
+    assert group_busy["conversations"] == 0
+    assert group_issues["total"] == 0
     assert str(foreign.value).startswith(f"Unknown agent '{world.agent_id('a2')}'")
     assert admin_stats["conversations"]["total"] == 1
     assert admin_stats["escalation_node"] == NODE_TYPE["a2"]
@@ -678,4 +710,8 @@ async def test_built_in_tools_answer_with_the_server_owners_scope(world, monkeyp
     assert admin_topics["topics"] == [{"topic": "Billing", "count": 1, "share_pct": 100.0}]
     assert admin_quality["conversations_analyzed"] == 1
     assert admin_quality["customer_satisfaction"] == 80
+    assert admin_busy["conversations"] == 1
+    assert admin_busy["weekdays"][world.day.weekday()]["by_hour"][12] == 1
+    assert admin_issues["total"] == 1
+    assert [s["count"] for s in admin_issues["statuses"] if s["key"] == "open"] == [1]
     assert leaked_user is None

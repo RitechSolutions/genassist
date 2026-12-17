@@ -1,9 +1,10 @@
 from contextlib import asynccontextmanager
 from dataclasses import dataclass
-from datetime import date, datetime, time, timedelta, timezone
+from datetime import date, datetime, time, timedelta, timezone, tzinfo
 from time import perf_counter
 from typing import Any, AsyncIterator, Awaitable, Callable, Optional
 from uuid import UUID
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from fastapi import HTTPException
 from loguru import logger
@@ -14,11 +15,15 @@ from app.auth.dependencies import _set_user_context
 from app.auth.utils import has_permission
 from app.core.permissions.constants import Permissions as P
 from app.core.utils.db_connection_utils import create_tenant_request_scope
+from app.core.utils.enums.issue_status_enum import IssueStatusCategory
 from app.dependencies.injector import injector
+from app.schemas.filter import MessageIssueSummaryFilter
 from app.schemas.llm_usage import EXPORT_DIMENSIONS, LlmUsageQueryParams
 from app.services.analytics_read import AnalyticsReadService
 from app.services.audio import AudioService
+from app.services.issue_status import IssueStatusService
 from app.services.llm_usage_read import LlmUsageReadService
+from app.services.transcript_message_service import TranscriptMessageService
 from app.services.users import UserService
 
 
@@ -30,6 +35,7 @@ UNEXPECTED_FAILURE = "The tool could not complete the request. Try again later."
 MAX_RANGE_DAYS = 366
 MAX_TOPICS = 50
 TICKET_NODE_TYPES = ("zendeskTicketNode", "jiraNode")
+WEEKDAYS = ("Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday")
 LLM_USAGE_GROUPS = ("day", *EXPORT_DIMENSIONS)
 _LLM_USAGE_GROUPS_TEXT = ", ".join(LLM_USAGE_GROUPS)
 _LLM_SUMMARY_FIELDS = {
@@ -67,6 +73,18 @@ class _LlmUsageArgs(_RangeArgs):
     group_by: Optional[str] = Field(None, description=f"Split the totals by one of: {_LLM_USAGE_GROUPS_TEXT}")
 
 
+class _StepStatsArgs(_RangeArgs):
+    agent: str = Field(description="Agent name or id from list_agents")
+
+
+class _BusyHoursArgs(_RangeArgs):
+    from_date: str = Field(description="First day of the range, YYYY-MM-DD, read in the timezone argument")
+    to_date: str = Field(
+        description="Last day of the range, YYYY-MM-DD, read in the timezone argument, included. At most 366 days"
+    )
+    timezone: str = Field("UTC", description="IANA time zone name for the days and the hours, such as Europe/London")
+
+
 def _parse_args(model: type[BaseModel], arguments: Optional[dict]) -> BaseModel:
     try:
         return model.model_validate(arguments or {})
@@ -95,8 +113,8 @@ def _date_range(args: _RangeArgs) -> tuple[date, date]:
     return start, end
 
 
-def _day_start(day: date) -> datetime:
-    return datetime.combine(day, time.min, tzinfo=timezone.utc)
+def _day_start(day: date, zone: tzinfo = timezone.utc) -> datetime:
+    return datetime.combine(day, time.min, tzinfo=zone)
 
 
 def _day_end(day: date) -> datetime:
@@ -136,6 +154,10 @@ def _containment(total: int, node: Optional[str], reached: dict[str, int]) -> tu
         return None, None
     escalated = min(reached.get(node, 0), total)
     return escalated, round((1 - escalated / total) * 100, 1)
+
+
+def _whole_ms(value: Optional[float]) -> Optional[int]:
+    return None if value is None else round(value)
 
 
 def _top_topics(rows: list[dict], limit: int) -> tuple[int, list[dict]]:
@@ -315,6 +337,83 @@ async def _get_llm_usage(args: _LlmUsageArgs) -> dict:
     return result
 
 
+async def _get_reported_issues(args: _RangeArgs) -> dict:
+    start, end, agent_id, echo = await _range_and_agent(args)
+    summary = await injector.get(TranscriptMessageService).get_issue_status_summary(
+        MessageIssueSummaryFilter(from_date=start, to_date=_day_end(end), agent_id=agent_id)
+    )
+    known = {status.key: status for status in await injector.get(IssueStatusService).list_statuses()}
+    by_category = {category.value: 0 for category in IssueStatusCategory}
+    statuses = []
+    for key, count in summary.by_status.items():
+        status = known.get(key)
+        if status is None:
+            statuses.append({"key": key, "label": key, "category": None, "count": count})
+        else:
+            by_category[status.category.value] += count
+            if count or status.is_active:
+                statuses.append(
+                    {"key": key, "label": status.label, "category": status.category.value, "count": count}
+                )
+    return {**echo, "total": summary.total, "by_category": by_category, "statuses": statuses}
+
+
+async def _get_workflow_step_stats(args: _StepStatsArgs) -> dict:
+    start, end, agent_id, echo = await _range_and_agent(args)
+    if agent_id is None:
+        raise BuiltinToolError("agent is required")
+    breakdown = await injector.get(AnalyticsReadService).get_node_type_breakdown(
+        agent_id=agent_id, from_date=start, to_date=end
+    )
+    return {
+        **echo,
+        "escalation_node": breakdown.escalation_node_type,
+        "steps": [
+            {
+                "node_type": item.node_type,
+                "executions": item.execution_count,
+                "failures": item.failure_count,
+                "failure_pct": round(item.failure_count / item.execution_count * 100, 1)
+                if item.execution_count
+                else None,
+                "avg_ms": _whole_ms(item.avg_execution_ms),
+                "total_ms": _whole_ms(item.total_execution_ms),
+            }
+            for item in breakdown.items
+        ],
+    }
+
+
+async def _get_busy_hours(args: _BusyHoursArgs) -> dict:
+    try:
+        zone = ZoneInfo(args.timezone.strip())
+    except (ValueError, ZoneInfoNotFoundError, OSError):
+        raise BuiltinToolError("timezone must be a name like Europe/London") from None
+    start, end, agent_id, echo = await _range_and_agent(args)
+    rows = await injector.get(AnalyticsReadService).get_busy_hours(
+        from_datetime=_day_start(start, zone),
+        to_datetime=_day_start(end + timedelta(days=1), zone),
+        zone=zone.key,
+        agent_id=agent_id,
+    )
+    grid = [[0] * 24 for _ in WEEKDAYS]
+    for row in rows:
+        grid[row["weekday"] - 1][row["hour"]] = row["count"]
+    days = [0] * len(WEEKDAYS)
+    for offset in range((end - start).days + 1):
+        days[(start + timedelta(days=offset)).weekday()] += 1
+    return {
+        **echo,
+        "timezone": zone.key,
+        "conversations": sum(map(sum, grid)),
+        "by_hour": [sum(hour) for hour in zip(*grid)],
+        "weekdays": [
+            {"weekday": name, "days_in_range": days[index], "conversations": sum(grid[index]), "by_hour": grid[index]}
+            for index, name in enumerate(WEEKDAYS)
+        ],
+    }
+
+
 @dataclass(frozen=True)
 class BuiltinTool:
     group: str
@@ -471,6 +570,42 @@ BUILTIN_TOOLS: tuple[BuiltinTool, ...] = (
         _LlmUsageArgs,
         P.Dashboard.READ,
         _get_llm_usage,
+    ),
+    BuiltinTool(
+        ANALYTICS,
+        "get_reported_issues",
+        "Reported feedback (message feedback that carries a comment) for a date range, counted by its current "
+        "status: the total, totals for the three fixed categories (todo, in_progress, done) and one row per "
+        "status in the account's own order. A report counts on the day its feedback was last saved, so an "
+        "edited report moves to the later day, and done means its status now, not resolved in the range. "
+        "Counts only, never the comment text.",
+        _RangeArgs,
+        P.Conversation.READ,
+        _get_reported_issues,
+    ),
+    BuiltinTool(
+        ANALYTICS,
+        "get_workflow_step_stats",
+        "How the workflow steps of one agent ran in the range (UTC), most-run first: executions, failures, "
+        "failure_pct, and average and total time in milliseconds. A step is a step type, so two LLM steps in "
+        "one workflow are one row, and executions count every run, including each pass of a loop. Failures "
+        "can include a step that was still waiting on a sub-agent. avg_ms and total_ms are null when no run "
+        "was timed. escalation_node is the agent's saved escalation step.",
+        _StepStatsArgs,
+        P.Dashboard.READ,
+        _get_workflow_step_stats,
+    ),
+    BuiltinTool(
+        ANALYTICS,
+        "get_busy_hours",
+        "When conversations start: counts by weekday and hour of day in the timezone argument (default UTC). "
+        "weekdays has seven rows, Monday first, each with 24 hourly counts (index 0 is midnight to 01:00) and "
+        "days_in_range, how many of that weekday the range holds, for turning sums into averages. by_hour is "
+        "the same 24 hours over the whole range. Counts conversations by their start, so the total differs "
+        "from get_conversation_stats, which counts by activity.",
+        _BusyHoursArgs,
+        P.Dashboard.READ,
+        _get_busy_hours,
     ),
 )
 

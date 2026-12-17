@@ -18,6 +18,7 @@ API_KEY = "test-" + "k" * 40
 DASHBOARD = ["read:dashboard", "write:mcp_server"]
 NO_DASHBOARD = ["write:mcp_server"]
 BOTH = ["read:dashboard", "read:conversation"]
+CONVERSATION = ["read:conversation"]
 NO_ACCESS_DETAIL = "You do not have access to these built-in tools"
 
 
@@ -212,6 +213,29 @@ async def test_a_caller_without_dashboard_access_cannot_change_a_server_that_has
     assert untick.updated["builtin_tools"] == []
     assert plain.updated["name"] == "renamed"
     assert plain_service.user_service.calls == 0
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("key_permissions", [CONVERSATION, ["read:dashboard"]], ids=["conversation", "dashboard"])
+async def test_a_key_cannot_save_a_server_that_serves_more_than_the_key_holds(key_permissions):
+    created = FakeRepo()
+    updated = FakeRepo(_server(["analytics"], ["summarise"]))
+    with caller(key_permissions):
+        create_refusal = await _refusal(_service(created, owner=BOTH).create(_create(["analytics"])))
+        update_refusal = await _refusal(
+            _service(updated, owner=BOTH).update(uuid4(), MCPServerUpdate(api_key="new-" + "k" * 40))
+        )
+    assert create_refusal == (403, ErrorKey.NOT_AUTHORIZED_ACCESS_RESOURCE, NO_ACCESS_DETAIL)
+    assert update_refusal == create_refusal
+    assert created.created is None and updated.updated is None
+
+
+@pytest.mark.asyncio
+async def test_a_narrow_owner_can_save_what_it_will_be_served():
+    repo = FakeRepo()
+    with caller(CONVERSATION):
+        await _service(repo).create(_create(["analytics"]))
+    assert repo.created["builtin_tools"] == ["analytics"]
 
 
 @pytest.mark.asyncio

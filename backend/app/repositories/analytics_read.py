@@ -12,7 +12,7 @@ from app.core.utils.enums.conversation_status_enum import ConversationStatus
 from uuid import UUID
 
 from injector import inject
-from sqlalchemy import case, false, func, or_, select
+from sqlalchemy import Integer, case, cast, extract, false, func, or_, select
 
 from app.db.models.agent import AgentModel
 from app.db.models.agent_execution_daily_stats import AgentExecutionDailyStatsModel
@@ -406,6 +406,35 @@ class AnalyticsReadRepository:
         if to_date is not None:
             stmt = stmt.where(ConversationModel.conversation_date <= to_date)
         result = await self.db.execute(stmt.group_by(topic))
+        return [dict(r) for r in result.mappings().all()]
+
+    async def get_busy_hours(
+        self,
+        from_datetime: datetime,
+        to_datetime: datetime,
+        zone: str,
+        agent_id: UUID | None = None,
+    ) -> list[dict]:
+        agent_ids = await resolve_authorized_agent_ids(self.db, agent_id=agent_id)
+        if agent_ids is not None and not agent_ids:
+            return []
+
+        started = func.timezone(zone, ConversationModel.conversation_date)
+        weekday = cast(extract("isodow", started), Integer).label("weekday")
+        hour = cast(extract("hour", started), Integer).label("hour")
+        stmt = (
+            select(weekday, hour, func.count().label("count"))
+            .select_from(ConversationModel)
+            .where(
+                ConversationModel.conversation_date >= from_datetime,
+                ConversationModel.conversation_date < to_datetime,
+            )
+        )
+        if agent_id is not None:
+            stmt = stmt.join(AgentModel, AgentModel.operator_id == ConversationModel.operator_id).where(
+                AgentModel.id == agent_id
+            )
+        result = await self.db.execute(stmt.group_by(weekday, hour))
         return [dict(r) for r in result.mappings().all()]
 
     async def get_custom_attribute_keys(

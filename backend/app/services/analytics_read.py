@@ -38,6 +38,17 @@ class AnalyticsReadService:
     ) -> list[dict]:
         return await self.repo.get_topic_counts(agent_id=agent_id, from_date=from_date, to_date=to_date)
 
+    async def get_busy_hours(
+        self,
+        from_datetime: datetime,
+        to_datetime: datetime,
+        zone: str,
+        agent_id: UUID | None = None,
+    ) -> list[dict]:
+        return await self.repo.get_busy_hours(
+            from_datetime=from_datetime, to_datetime=to_datetime, zone=zone, agent_id=agent_id
+        )
+
     async def get_agent_daily_stats(
         self,
         agent_id: UUID | None = None,

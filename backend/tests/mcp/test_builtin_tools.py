@@ -11,6 +11,7 @@ import pytest
 from fastapi import HTTPException
 from starlette_context import context, request_cycle_context
 
+from app.core.utils.enums.issue_status_enum import IssueStatusCategory
 from app.modules.workflow.mcp import builtin_tools
 from app.modules.workflow.mcp.builtin_tools import UNEXPECTED_FAILURE, BuiltinToolError
 from app.modules.workflow.mcp.mcp_server_adapter import WorkflowMCPServerAdapter
@@ -23,7 +24,9 @@ from app.schemas.llm_usage import (
 )
 from app.services.analytics_read import AnalyticsReadService
 from app.services.audio import AudioService
+from app.services.issue_status import IssueStatusService
 from app.services.llm_usage_read import LlmUsageReadService
+from app.services.transcript_message_service import TranscriptMessageService
 from app.services.users import UserService
 
 OWNER_ID = UUID("00000000-0000-4000-8000-000000000001")
@@ -38,7 +41,11 @@ BUILTIN_NAMES = [
     "get_topics",
     "get_guardrail_events",
     "get_llm_usage",
+    "get_reported_issues",
+    "get_workflow_step_stats",
+    "get_busy_hours",
 ]
+WEEKDAY_NAMES = ["Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday"]
 
 
 def _owner(**overrides):
@@ -46,7 +53,7 @@ def _owner(**overrides):
         id=OWNER_ID,
         is_active=True,
         roles=[SimpleNamespace(name="operator")],
-        permissions=["read:dashboard"],
+        permissions=["read:dashboard", "read:conversation"],
         operator=None,
         group_id=None,
         supervised_group_ids=[],
@@ -85,6 +92,7 @@ class FakeAnalytics:
         self.daily = SimpleNamespace(items=[])
         self.topics = []
         self.guardrails = SimpleNamespace(items=[])
+        self.busy = []
 
     async def get_agents(self):
         self.calls.append(("get_agents", {}))
@@ -109,6 +117,28 @@ class FakeAnalytics:
     async def get_guardrail_totals(self, **kwargs):
         self.calls.append(("get_guardrail_totals", kwargs))
         return self.guardrails
+
+    async def get_busy_hours(self, **kwargs):
+        self.calls.append(("get_busy_hours", kwargs))
+        return self.busy
+
+
+class FakeIssues:
+    def __init__(self):
+        self.calls = []
+        self.summary = SimpleNamespace(total=0, by_status={})
+
+    async def get_issue_status_summary(self, filter_obj):
+        self.calls.append(filter_obj)
+        return self.summary
+
+
+class FakeStatuses:
+    def __init__(self):
+        self.statuses = []
+
+    async def list_statuses(self):
+        return self.statuses
 
 
 class FakeAudio:
@@ -185,7 +215,14 @@ class FakeWorkflows:
 
 @pytest.fixture
 def env(monkeypatch):
-    fakes = SimpleNamespace(users=FakeUsers(), analytics=FakeAnalytics(), audio=FakeAudio(), usage=FakeUsage())
+    fakes = SimpleNamespace(
+        users=FakeUsers(),
+        analytics=FakeAnalytics(),
+        audio=FakeAudio(),
+        usage=FakeUsage(),
+        issues=FakeIssues(),
+        statuses=FakeStatuses(),
+    )
     fakes.scopes = 0
     monkeypatch.setattr(
         builtin_tools,
@@ -196,6 +233,8 @@ def env(monkeypatch):
                 AnalyticsReadService: fakes.analytics,
                 AudioService: fakes.audio,
                 LlmUsageReadService: fakes.usage,
+                TranscriptMessageService: fakes.issues,
+                IssueStatusService: fakes.statuses,
             }
         ),
     )
@@ -246,8 +285,8 @@ async def test_a_server_without_groups_lists_as_before_and_looks_nobody_up(env):
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
     "owner",
-    [None, _owner(is_active=False), _owner(permissions=["read:conversation"])],
-    ids=["missing", "inactive", "no-dashboard"],
+    [None, _owner(is_active=False), _owner(permissions=["write:mcp_server"])],
+    ids=["missing", "inactive", "no-access"],
 )
 async def test_an_unusable_owner_hides_the_tools_and_calls_answer_not_found(env, owner):
     env.users.owner = owner
@@ -329,13 +368,19 @@ async def test_the_owner_is_set_for_the_call_only(env):
         ("get_topics", {**NOVEMBER, "limit": 0}, "limit must be between 1 and 50"),
         ("get_topics", {**NOVEMBER, "limit": 51}, "limit must be between 1 and 50"),
         ("get_llm_usage", {**NOVEMBER, "group_by": "llm"}, "group_by must be one of: day, provider, model, agent, source"),
+        ("get_reported_issues", {**NOVEMBER, "search": "refund"}, "Unknown argument: search"),
+        ("get_workflow_step_stats", NOVEMBER, "agent is required"),
+        ("get_workflow_step_stats", {**NOVEMBER, "agent": " "}, "agent is required"),
+        ("get_busy_hours", {**NOVEMBER, "timezone": "Mars/Olympus"}, "timezone must be a name like Europe/London"),
+        ("get_busy_hours", {**NOVEMBER, "timezone": ""}, "timezone must be a name like Europe/London"),
+        ("get_busy_hours", {**NOVEMBER, "timezone": "Europe"}, "timezone must be a name like Europe/London"),
     ],
 )
 async def test_bad_input_is_refused_with_a_plain_sentence(env, tool, arguments, message):
     with pytest.raises(BuiltinToolError) as raised:
         await _adapter().call_tool(tool, arguments)
     assert str(raised.value) == message
-    assert env.analytics.calls == [] and env.usage.calls == []
+    assert env.analytics.calls == [] and env.usage.calls == [] and env.issues.calls == []
 
 
 @pytest.mark.asyncio
@@ -600,3 +645,116 @@ async def test_a_failed_owner_lookup_keeps_the_workflow_tools_and_hides_its_sql(
             await adapter.call_tool("list_agents", {})
         assert str(raised.value) == UNEXPECTED_FAILURE
         assert context.get("user_id") is None
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "permissions, listed, hidden",
+    [
+        (["read:dashboard"], [name for name in BUILTIN_NAMES if name != "get_reported_issues"], "get_reported_issues"),
+        (["read:conversation"], ["get_reported_issues"], "list_agents"),
+    ],
+    ids=["dashboard-only", "conversation-only"],
+)
+async def test_a_tool_is_served_only_when_the_owner_holds_its_permission(env, permissions, listed, hidden):
+    env.users.owner = _owner(permissions=permissions)
+    adapter = _adapter()
+    assert [tool.name for tool in await adapter.list_tools()] == ["summarise", *listed]
+    with pytest.raises(ValueError) as raised:
+        await adapter.call_tool(hidden, NOVEMBER)
+    assert str(raised.value) == f"Tool '{hidden}' not found or not exposed by this server"
+    assert not isinstance(raised.value, BuiltinToolError)
+    assert env.issues.calls == [] and env.analytics.calls == []
+
+
+@pytest.mark.asyncio
+async def test_reported_issues_are_counted_by_status_and_category(env):
+    env.statuses.statuses = [
+        SimpleNamespace(key="open", label="Open", category=IssueStatusCategory.TODO, is_active=1),
+        SimpleNamespace(key="in_progress", label="In Progress", category=IssueStatusCategory.IN_PROGRESS, is_active=1),
+        SimpleNamespace(key="resolved", label="Resolved", category=IssueStatusCategory.DONE, is_active=1),
+        SimpleNamespace(key="wont_fix", label="Won't Fix", category=IssueStatusCategory.DONE, is_active=0),
+        SimpleNamespace(key="parked", label="Parked", category=IssueStatusCategory.TODO, is_active=0),
+    ]
+    env.issues.summary = SimpleNamespace(
+        total=10,
+        by_status={"open": 3, "in_progress": 0, "resolved": 2, "wont_fix": 0, "parked": 4, "legacy": 1},
+    )
+    result = await _call(_adapter(), "get_reported_issues", NOVEMBER)
+    assert result == {
+        "from_date": "2026-11-01",
+        "to_date": "2026-11-30",
+        "agent": None,
+        "total": 10,
+        "by_category": {"todo": 7, "in_progress": 0, "done": 2},
+        "statuses": [
+            {"key": "open", "label": "Open", "category": "todo", "count": 3},
+            {"key": "in_progress", "label": "In Progress", "category": "in_progress", "count": 0},
+            {"key": "resolved", "label": "Resolved", "category": "done", "count": 2},
+            {"key": "parked", "label": "Parked", "category": "todo", "count": 4},
+            {"key": "legacy", "label": "legacy", "category": None, "count": 1},
+        ],
+    }
+    [sent] = env.issues.calls
+    assert sent.from_date == date(2026, 11, 1)
+    assert sent.to_date == datetime(2026, 11, 30, 23, 59, 59, 999999, tzinfo=timezone.utc)
+    assert sent.agent_id is None and sent.search is None and sent.topic is None
+
+
+@pytest.mark.asyncio
+async def test_step_stats_map_the_breakdown_one_row_per_step_type(env):
+    env.analytics.breakdown = SimpleNamespace(
+        escalation_node_type="humanInTheLoopNode",
+        items=[
+            SimpleNamespace(
+                node_type="llmModelNode",
+                execution_count=40,
+                failure_count=3,
+                avg_execution_ms=812.4,
+                total_execution_ms=32496.0,
+            ),
+            SimpleNamespace(
+                node_type="routerNode", execution_count=10, failure_count=0, avg_execution_ms=None, total_execution_ms=None
+            ),
+        ],
+    )
+    result = await _call(_adapter(), "get_workflow_step_stats", {**NOVEMBER, "agent": "Support"})
+    assert result["steps"] == [
+        {"node_type": "llmModelNode", "executions": 40, "failures": 3, "failure_pct": 7.5, "avg_ms": 812, "total_ms": 32496},
+        {"node_type": "routerNode", "executions": 10, "failures": 0, "failure_pct": 0.0, "avg_ms": None, "total_ms": None},
+    ]
+    assert result["escalation_node"] == "humanInTheLoopNode"
+    assert env.analytics.calls[-1] == (
+        "get_node_type_breakdown",
+        {"agent_id": SUPPORT_ID, "from_date": date(2026, 11, 1), "to_date": date(2026, 11, 30)},
+    )
+
+
+@pytest.mark.asyncio
+async def test_busy_hours_fold_into_seven_weekday_rows_read_in_the_zone(env):
+    env.analytics.busy = [
+        {"weekday": 1, "hour": 21, "count": 5},
+        {"weekday": 1, "hour": 9, "count": 2},
+        {"weekday": 7, "hour": 9, "count": 1},
+    ]
+    arguments = {"from_date": "2026-11-02", "to_date": "2026-11-15", "timezone": "America/New_York"}
+    result = await _call(_adapter(), "get_busy_hours", arguments)
+    assert result["timezone"] == "America/New_York"
+    assert result["conversations"] == 8
+    assert (result["by_hour"][9], result["by_hour"][21], sum(result["by_hour"])) == (3, 5, 8)
+    weekdays = result["weekdays"]
+    assert [row["weekday"] for row in weekdays] == WEEKDAY_NAMES
+    assert (weekdays[0]["days_in_range"], weekdays[0]["conversations"], weekdays[0]["by_hour"][21]) == (2, 7, 5)
+    assert weekdays[6]["by_hour"][9] == 1
+    assert all(row["days_in_range"] == 2 and len(row["by_hour"]) == 24 for row in weekdays)
+    assert env.analytics.calls == [
+        (
+            "get_busy_hours",
+            {
+                "from_datetime": datetime(2026, 11, 2, 5, tzinfo=timezone.utc),
+                "to_datetime": datetime(2026, 11, 16, 5, tzinfo=timezone.utc),
+                "zone": "America/New_York",
+                "agent_id": None,
+            },
+        )
+    ]
