@@ -122,6 +122,15 @@ async def require_admin_user():
         )
 
 
+async def require_user_session(request: Request):
+    """Caller must use after Depends(auth); refuses API keys, which can sit in public pages."""
+    if getattr(request.state, "api_key", None) or not getattr(request.state, "user", None):
+        raise AppException(
+            error_key=ErrorKey.NOT_AUTHORIZED_ACCESS_RESOURCE,
+            status_code=403,
+        )
+
+
 def socket_auth(required_permissions: list[str]):
     """
     Returns a *dependency function* that:
