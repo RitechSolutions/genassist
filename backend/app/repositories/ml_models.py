@@ -41,6 +41,10 @@ def _file_matches(table, pkl_file_id: Optional[UUID], pkl_file_paths: Sequence[s
     return found
 
 
+def _escape_like(text: str) -> str:
+    return text.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
+
+
 @inject
 class MLModelsRepository(DbRepository[MLModel]):
     """Repository for ML model-related database operations."""
@@ -138,14 +142,23 @@ class MLModelsRepository(DbRepository[MLModel]):
         Such a file is that record's: only File Manager's delete, which checks who still
         uses it, may remove it.
         """
-        stored = func.concat(func.rtrim(FileModel.storage_path, "/"), "/", func.ltrim(FileModel.path, "/"))
-        query = select(FileModel.id).where(
+        # Compared resolved, both sides: a path can be spelled through a symlink or with
+        # "..", and the record's folder as it was saved. Candidates share the file name.
+        name = os.path.basename(path)
+        if not name:
+            return False
+        target = os.path.realpath(path)
+        query = select(FileModel.storage_path, FileModel.path).where(
             FileModel.storage_provider == "local",
             FileModel.is_deleted == 0,
-            stored.in_(sorted({path, os.path.normpath(path)})),
+            FileModel.path.like(f"%{_escape_like(name)}", escape="\\"),
         )
-        result = await self.db.execute(query.limit(1))
-        return result.first() is not None
+        result = await self.db.execute(query)
+        for storage_path, stored_path in result.all():
+            stored = os.path.join(storage_path or "", (stored_path or "").lstrip("/"))
+            if os.path.realpath(stored) == target:
+                return True
+        return False
 
     async def file_users(
         self, pkl_file_id: Optional[UUID], pkl_file_paths: Sequence[str] = (), limit: int = 5

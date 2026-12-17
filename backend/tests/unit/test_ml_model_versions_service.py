@@ -1816,10 +1816,27 @@ class TestLiveUploadStoredAt:
 
             assert await repository.is_live_upload_stored_at("/data/ml_models/9f3c.pkl")
             assert await repository.is_live_upload_stored_at("/data/./ml_models/9f3c.pkl")  # another spelling
+            assert not await repository.is_live_upload_stored_at("/data/ml_models/x9f3c.pkl")  # same ending, other file
             assert not await repository.is_live_upload_stored_at("/data/ml_models/other.pkl")
             record.is_deleted = 1
             await session.flush()
             assert not await repository.is_live_upload_stored_at("/data/ml_models/9f3c.pkl")
+
+    @pytest.mark.asyncio
+    async def test_a_path_through_a_symlink_matches_the_records_stored_file(self, sessions, tmp_path):
+        from app.db.models.file import FileModel
+
+        real = tmp_path / "real"
+        (real / "ml_models").mkdir(parents=True)
+        (real / "ml_models" / "9f3c.pkl").write_text("x")
+        link = tmp_path / "link"
+        link.symlink_to(real)
+        async with sessions() as session:
+            session.add(FileModel(name="u.pkl", path="ml_models/9f3c.pkl", storage_provider="local", storage_path=str(link)))
+            await session.flush()
+            repository = MLModelsRepository(session)
+
+            assert await repository.is_live_upload_stored_at(str(real / "ml_models" / "9f3c.pkl"))
 
 
 class TestFileInUse:

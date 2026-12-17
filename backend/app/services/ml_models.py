@@ -727,7 +727,7 @@ class MLModelsService:
         if await self.repository.is_live_upload_stored_at(path):
             return True
         name, ext = os.path.splitext(os.path.basename(path))
-        if ext == ".pkl" and os.path.normpath(os.path.dirname(path)) == os.path.normpath(ML_MODELS_UPLOAD_DIR):
+        if ext == ".pkl" and os.path.realpath(os.path.dirname(path)) == os.path.realpath(ML_MODELS_UPLOAD_DIR):
             try:
                 return await self.repository.is_file_referenced(UUID(name))
             except ValueError:
