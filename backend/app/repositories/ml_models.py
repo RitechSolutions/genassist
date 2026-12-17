@@ -19,6 +19,26 @@ import logging
 logger = logging.getLogger(__name__)
 
 
+def _file_matches(table, pkl_file_id: Optional[UUID], pkl_file_paths: Sequence[str]) -> list:
+    """Conditions under which a row of `table` (MLModel or MLModelVersion) points at a
+    File Manager file, by id or by path.
+
+    pkl_file_id is stored as free text, so the stored id is cleaned the way Python's
+    UUID() reads it (no case, hyphens, braces, "urn:" or "uuid:" prefix): any spelling
+    that still names this file counts.
+    """
+    stored_id = func.lower(table.pkl_file_id)
+    for noise in ("urn:", "uuid:", "-", "{", "}"):
+        stored_id = func.replace(stored_id, noise, "")
+    found = [stored_id == pkl_file_id.hex] if pkl_file_id is not None else []
+    if pkl_file_paths:
+        found.append(table.pkl_file.in_(list(pkl_file_paths)))
+        if table is MLModelVersion:
+            # Another model's version may have been copied from the same file.
+            found.append(table.source_pkl_file.in_(list(pkl_file_paths)))
+    return found
+
+
 @inject
 class MLModelsRepository(DbRepository[MLModel]):
     """Repository for ML model-related database operations."""
@@ -90,31 +110,56 @@ class MLModelsRepository(DbRepository[MLModel]):
         UUID() reads it (no case, hyphens, braces, "urn:" or "uuid:" prefix): any spelling
         that still names this file counts.
         """
-        def matches(table) -> list:
-            stored_id = func.lower(table.pkl_file_id)
-            for noise in ("urn:", "uuid:", "-", "{", "}"):
-                stored_id = func.replace(stored_id, noise, "")
-            found = [stored_id == pkl_file_id.hex] if pkl_file_id is not None else []
-            if pkl_file_paths:
-                found.append(table.pkl_file.in_(list(pkl_file_paths)))
-                if table is MLModelVersion:
-                    # Another model's version may have been copied from the same file.
-                    found.append(table.source_pkl_file.in_(list(pkl_file_paths)))
-            return found
-
         if pkl_file_id is None and not pkl_file_paths:
             return False
-        by_model = select(MLModel.id).where(or_(*matches(MLModel)), MLModel.is_deleted == 0)
+        by_model = select(MLModel.id).where(
+            or_(*_file_matches(MLModel, pkl_file_id, pkl_file_paths)), MLModel.is_deleted == 0
+        )
         by_version = (
             select(MLModelVersion.id)
             .join(MLModel, MLModel.id == MLModelVersion.model_id)
-            .where(or_(*matches(MLModelVersion)), MLModelVersion.is_deleted == 0, MLModel.is_deleted == 0)
+            .where(
+                or_(*_file_matches(MLModelVersion, pkl_file_id, pkl_file_paths)),
+                MLModelVersion.is_deleted == 0,
+                MLModel.is_deleted == 0,
+            )
         )
         for query in (by_model, by_version):
             result = await self.db.execute(query.limit(1))
             if result.first() is not None:
                 return True
         return False
+
+    async def file_users(
+        self, pkl_file_id: Optional[UUID], pkl_file_paths: Sequence[str] = (), limit: int = 5
+    ) -> list[str]:
+        """Name the live models and versions that point at this File Manager file, the
+        same ones is_file_referenced counts, as "<model> v<n>" (or "<model>" for a row
+        with no version), at most `limit` of them."""
+        if pkl_file_id is None and not pkl_file_paths:
+            return []
+        versions = await self.db.execute(
+            select(MLModel.name, MLModelVersion.version_number)
+            .join(MLModel, MLModel.id == MLModelVersion.model_id)
+            .where(
+                or_(*_file_matches(MLModelVersion, pkl_file_id, pkl_file_paths)),
+                MLModelVersion.is_deleted == 0,
+                MLModel.is_deleted == 0,
+            )
+            .order_by(MLModel.name, MLModelVersion.version_number)
+            .limit(limit)
+        )
+        rows = versions.all()
+        users = [f"{name} v{number}" for name, number in rows]
+        named = {name for name, _ in rows}
+        models = await self.db.execute(
+            select(MLModel.name)
+            .where(or_(*_file_matches(MLModel, pkl_file_id, pkl_file_paths)), MLModel.is_deleted == 0)
+            .order_by(MLModel.name)
+            .limit(limit)
+        )
+        users += [name for name in models.scalars().all() if name not in named]
+        return users[:limit]
 
     async def is_training_file_referenced(self, file_id: UUID, file_paths: Sequence[str] = ()) -> bool:
         """True when a live workflow version or ML model still points at this training upload.
