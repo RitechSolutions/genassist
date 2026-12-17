@@ -330,7 +330,7 @@ async def _queue_training_job(
     An oversized hyperparameter search is refused here, before anything is
     queued. Returns the job; the client polls GET /workflows/test-jobs/{job_id}.
     It is a plain dict, not a Response, so keepalive_json sends it as JSON like
-    any other test result: the Studio (X-Keepalive) gets it as the body of the
+    any other test result: the Studio (?keepalive=1) gets it as the body of the
     200 stream, and a direct call gets it with 202 (see _answer_test) (WB-3).
     A user who already has a queued or running job gets 409; GET
     /workflows/test-jobs/active returns that job, to follow or cancel it.

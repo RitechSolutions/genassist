@@ -1,6 +1,6 @@
 import { apiRequest, API_WORKFLOW_TEST_TIMEOUT_MS } from "@/config/api";
 import { FieldSchema } from "@/interfaces/dynamicFormSchemas.interface";
-import { KEEPALIVE_HEADERS, throwIfErrorEnvelope } from "@/helpers/apiError";
+import { KEEPALIVE_PARAMS, throwIfErrorEnvelope } from "@/helpers/apiError";
 
 import {
   Workflow,
@@ -346,7 +346,7 @@ const startTest = async (
       "POST",
       endpoint,
       testData as unknown as Record<string, unknown>,
-      { timeout: API_WORKFLOW_TEST_TIMEOUT_MS, headers: KEEPALIVE_HEADERS },
+      { timeout: API_WORKFLOW_TEST_TIMEOUT_MS, params: KEEPALIVE_PARAMS },
       // A 403 here explains itself (e.g. a training test needs a signed-in user).
       { rethrowForbidden: true }
     ).then(throwIfErrorEnvelope);
