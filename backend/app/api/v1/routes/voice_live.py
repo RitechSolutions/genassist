@@ -13,7 +13,7 @@ import asyncio
 import logging
 from uuid import UUID
 
-from fastapi import APIRouter, Query, WebSocket
+from fastapi import APIRouter, Query, WebSocket, WebSocketException
 from fastapi.websockets import WebSocketDisconnect, WebSocketState
 from fastapi_injector import Injected
 
@@ -65,6 +65,10 @@ async def ws_live_voice(
     agent_service: AgentConfigService = Injected(AgentConfigService),
 ):
     """Hold a live voice conversation against an agent's Voice Agent node."""
+    guest = principal.guest
+    if guest and (guest.get("agent_id") != agent_id or guest.get("conversation_id") != thread_id):
+        # A guest token works only for the conversation it was issued for (GEN-182)
+        raise WebSocketException(code=4403, reason="Token is not valid for this conversation")
     tenant_id = getattr(principal, "tenant_id", None) or "master"
 
     # Accept first so we can send a (neutral) error event the client can surface,

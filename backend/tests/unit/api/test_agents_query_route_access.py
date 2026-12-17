@@ -119,7 +119,7 @@ def _query(api, caller, agent_id=AGENT, **body):
     )
 
 
-@pytest.mark.parametrize("caller", ["agent key", "guest token", "user token"])
+@pytest.mark.parametrize("caller", ["agent key", "user token"])
 def test_the_reply_carries_no_engine_state_or_node_error_text(api, caller):
     response = _query(api, caller)
 
@@ -137,12 +137,21 @@ def test_the_reply_carries_no_engine_state_or_node_error_text(api, caller):
     }
 
 
-@pytest.mark.parametrize("caller", ["agent key", "guest token", "deleted agent's key"])
+@pytest.mark.parametrize("caller", ["agent key", "deleted agent's key"])
 def test_an_agent_identity_cannot_run_another_agent(api, caller):
     response = _query(api, caller, OTHER_AGENT)
 
     assert response.status_code == 403
     assert response.json()["error_key"] == "NOT_AUTHORIZED"
+    assert api.state.runs == []
+
+
+@pytest.mark.parametrize("agent_id", [AGENT, OTHER_AGENT])
+def test_a_chat_guest_token_is_no_sign_in_for_the_query_api(api, agent_id):
+    # A guest token works only on the conversation it was issued for (GEN-182)
+    response = _query(api, "guest token", agent_id)
+
+    assert response.status_code == 401
     assert api.state.runs == []
 
 

@@ -10,13 +10,13 @@ from typing import Awaitable, Callable, Optional
 from urllib.parse import parse_qs
 from uuid import UUID
 
-from fastapi import Depends, Query, Request, WebSocket, WebSocketException, status
+from fastapi import Depends, Form, Query, Request, WebSocket, WebSocketException, status
 from fastapi_injector import Injected
 from jwt.exceptions import ExpiredSignatureError, InvalidTokenError
 from starlette_context import context
 from starlette_context.errors import ContextDoesNotExistError
 
-from app.auth.dependencies import _set_user_context, auth, get_current_user
+from app.auth.dependencies import _set_guest_context, _set_user_context, auth, get_current_user
 from app.auth.utils import api_key_header, has_permission, oauth2
 from app.core.config.settings import settings
 from app.core.exceptions.error_messages import ErrorKey
@@ -28,6 +28,7 @@ from app.schemas.user import UserReadAuth
 from app.services.agent_config import AgentConfigService
 from app.services.auth import AuthService
 from app.services.conversations import ConversationService
+from app.services.transcript_message_service import TranscriptMessageService
 
 logger = logging.getLogger(__name__)
 
@@ -95,7 +96,9 @@ async def _handle_guest_token(
     context["user_id"] = user_id_uuid
     context["user_roles"] = []
     context["user_permissions"] = guest_token_data.get("permissions", [])
-    context["operator_id"] = agent.operator.id if agent and agent.operator else None
+    # The cached agent these routes load has no operator; reading it raised and dropped the guest (GEN-182)
+    operator = getattr(agent, "operator", None)
+    context["operator_id"] = operator.id if operator else None
 
     return True
 
@@ -207,6 +210,92 @@ async def auth_for_conversation(
 auth_for_conversation_update = auth_for_conversation
 
 
+async def _guest_bound_or_signed_in(
+    request: Request,
+    conversation_id: Optional[UUID],
+    api_key: Optional[str],
+    user: Optional[UserReadAuth],
+    auth_service: AuthService,
+    conversation_service: ConversationService,
+    agent_config_service: AgentConfigService,
+) -> None:
+    """A guest token acts only on its own conversation; any other caller signs in as before (GEN-182)."""
+    token_str = await oauth2(request)
+    if token_str and auth_service.is_guest_token(token_str):
+        if conversation_id is None:
+            raise AppException(
+                status_code=403,
+                error_key=ErrorKey.NOT_AUTHORIZED,
+                error_detail="Token is not valid for this conversation",
+            )
+        await auth_for_conversation(
+            request, conversation_id, api_key, user, auth_service, conversation_service, agent_config_service
+        )
+        return
+    await auth(request, api_key, user)
+
+
+async def auth_for_conversation_resource(
+    request: Request,
+    conversation_id: UUID,
+    api_key: Optional[str] = Depends(api_key_header),
+    user: Optional[UserReadAuth] = Depends(get_current_user),
+    auth_service: AuthService = Injected(AuthService),
+    conversation_service: ConversationService = Injected(ConversationService),
+    agent_config_service: AgentConfigService = Injected(AgentConfigService),
+):
+    """For routes under a conversation id that also serve signed-in users and API keys."""
+    await _guest_bound_or_signed_in(
+        request, conversation_id, api_key, user, auth_service, conversation_service, agent_config_service
+    )
+
+
+async def auth_for_message(
+    request: Request,
+    message_id: UUID,
+    api_key: Optional[str] = Depends(api_key_header),
+    user: Optional[UserReadAuth] = Depends(get_current_user),
+    auth_service: AuthService = Injected(AuthService),
+    conversation_service: ConversationService = Injected(ConversationService),
+    agent_config_service: AgentConfigService = Injected(AgentConfigService),
+    transcript_message_service: TranscriptMessageService = Injected(TranscriptMessageService),
+):
+    """For routes under a message id: a guest token may act only on its conversation's messages."""
+    conversation_id = None
+    token_str = await oauth2(request)
+    if token_str and auth_service.is_guest_token(token_str):
+        guest = await auth_service.decode_guest_token(token_str)
+        message = await transcript_message_service.transcript_message_repo.get_message_by_message_id(message_id)
+        # Another conversation's message answers like a missing one, so ids can't be probed
+        if message is None or str(message.conversation_id) != guest["conversation_id"]:
+            raise AppException(error_key=ErrorKey.MESSAGE_NOT_FOUND, status_code=404)
+        conversation_id = message.conversation_id
+    await _guest_bound_or_signed_in(
+        request, conversation_id, api_key, user, auth_service, conversation_service, agent_config_service
+    )
+
+
+async def auth_for_chat_file(
+    request: Request,
+    chat_id: str = Form(...),
+    api_key: Optional[str] = Depends(api_key_header),
+    user: Optional[UserReadAuth] = Depends(get_current_user),
+    auth_service: AuthService = Injected(AuthService),
+    conversation_service: ConversationService = Injected(ConversationService),
+    agent_config_service: AgentConfigService = Injected(AgentConfigService),
+):
+    """For chat file uploads: a guest token may upload only into its own conversation (chat_id)."""
+    try:
+        conversation_id = UUID(chat_id)
+    except ValueError:
+        conversation_id = None
+    if conversation_id is not None and str(conversation_id) != chat_id:
+        conversation_id = None  # the upload is stored under chat_id as sent, so only the canonical id counts
+    await _guest_bound_or_signed_in(
+        request, conversation_id, api_key, user, auth_service, conversation_service, agent_config_service
+    )
+
+
 def permissions_for_conversation(*required_permissions: str) -> Callable[[Request], Awaitable[None]]:
     """
     Permission gate for conversation endpoints.
@@ -312,6 +401,7 @@ def socket_auth_conversation(required_permissions: list[str]):
             conversation_service = injector.get(ConversationService)
             agent_config_service = injector.get(AgentConfigService)
 
+            guest = None
             if access_token:
                 guest_handled = False
                 try:
@@ -321,6 +411,8 @@ def socket_auth_conversation(required_permissions: list[str]):
                             code=4403,
                             reason="Token is not valid for this conversation",
                         )
+                    if guest_data.get("tenant_id") != resolved_tenant_id:
+                        raise WebSocketException(code=4403, reason="Token is not valid for this tenant")
                     guest_user_id = guest_data.get("user_id")
                     if not guest_user_id:
                         raise WebSocketException(code=4401, reason="Invalid guest token")
@@ -338,7 +430,9 @@ def socket_auth_conversation(required_permissions: list[str]):
                         user.id,
                         guest_perms,
                     )
-                    _set_user_context(user, user.roles, guest_perms)
+                    # A guest gets none of the key user's roles or groups (GEN-182)
+                    _set_guest_context(user.id, guest_perms)
+                    guest = guest_data
                     guest_handled = True
                 except AppException:
                     guest_handled = False
@@ -369,7 +463,7 @@ def socket_auth_conversation(required_permissions: list[str]):
             if "*" not in perms and not set(required_permissions).issubset(set(perms)):
                 raise WebSocketException(code=4403, reason="Invalid permissions")
 
-            return SocketPrincipal(principal, user_id, perms, resolved_tenant_id)
+            return SocketPrincipal(principal, user_id, perms, resolved_tenant_id, guest)
 
         except ExpiredSignatureError:
             raise WebSocketException(code=4401, reason="Token expired")

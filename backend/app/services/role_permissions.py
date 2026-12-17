@@ -1,7 +1,7 @@
 from fastapi import Depends
 from injector import inject
 
-from app.cache.redis_cache import invalidate_user_cache
+from app.cache.redis_cache import invalidate_user_cache, invalidate_user_cache_after_commit
 from app.core.exceptions.error_messages import ErrorKey
 from app.core.exceptions.exception_classes import AppException
 from app.core.permissions.constants import ADMIN_ROLE_NAME, is_admin_only_permission
@@ -49,9 +49,17 @@ class RolePermissionsService:
         if role is None or role.name != ADMIN_ROLE_NAME:
             raise AppException(ErrorKey.ADMIN_ONLY_PERMISSION, status_code=403)
 
+    async def _refresh_role_holders(self, *role_ids: UUID) -> None:
+        # Cached auth payloads embed permissions, so holders must be refreshed (GEN-182)
+        for role_id in {role_id for role_id in role_ids if role_id is not None}:
+            for user in await self.roles_repository.get_by_role_id(role_id):
+                await invalidate_user_cache(user.id)
+                invalidate_user_cache_after_commit(self.repository.db, user.id)
+
     async def create(self, data: RolePermissionCreate):
         await self._guard_admin_only_permission(data.role_id, data.permission_id)
         model = await self.repository.create(data)
+        await self._refresh_role_holders(data.role_id)
         return model
 
     async def get_by_id(self, rp_id: UUID):
@@ -76,16 +84,20 @@ class RolePermissionsService:
         )
         await self._guard_admin_only_permission(target_role_id, target_permission_id)
 
+        previous_role_id = existing.role_id
         updated = await self.repository.update(rp_id, data)
         if not updated:
             raise AppException(ErrorKey.ROLE_PERMISSION_NOT_FOUND, status_code=404)
+        await self._refresh_role_holders(previous_role_id, target_role_id)
         return updated
 
     async def delete(self, rp_id: UUID):
         existing = await self.repository.get_by_id(rp_id)
         if not existing:
             raise AppException(ErrorKey.ROLE_PERMISSION_NOT_FOUND, status_code=404)
+        role_id = existing.role_id
         await self.repository.delete(existing)
+        await self._refresh_role_holders(role_id)
         return {"message": f"RolePermission {rp_id} deleted successfully."}
 
     async def get_permission_ids_for_role(self, role_id: UUID) -> list[UUID]:
@@ -128,10 +140,8 @@ class RolePermissionsService:
         added = await self.repository.add_pairs(role_id, requested - current)
         removed = await self.repository.remove_pairs(role_id, current - requested)
 
-        # Cached auth payloads embed permissions, so holders must be refreshed.
         if added or removed:
-            for user in await self.roles_repository.get_by_role_id(role_id):
-                await invalidate_user_cache(user.id)
+            await self._refresh_role_holders(role_id)
 
         return RolePermissionsSetResult(
             role_id=role_id,
