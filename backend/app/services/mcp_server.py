@@ -12,7 +12,7 @@ from app.core.exceptions.error_messages import ErrorKey
 from app.core.exceptions.exception_classes import AppException
 from app.core.utils.encryption_utils import decrypt_key, encrypt_key
 from app.db.mcp_auth_values import api_key_auth_values, merge_oauth2_auth_values, oauth2_auth_values
-from app.modules.workflow.mcp.builtin_tools import builtin_tools_in
+from app.modules.workflow.mcp.builtin_tools import builtin_tools_in, served_builtin_tools
 from app.repositories.mcp_server import MCPServerRepository
 from app.repositories.workflow import WorkflowRepository
 from app.schemas.mcp_server import (
@@ -28,6 +28,7 @@ from app.services.mcp_oauth_inbound import (
     unverified_jwt_claims,
     verify_oauth_access_token,
 )
+from app.services.users import UserService
 
 logger = logging.getLogger(__name__)
 
@@ -197,12 +198,15 @@ class MCPServerService:
         self,
         repo: MCPServerRepository,
         workflow_repo: WorkflowRepository,
+        user_service: UserService,
     ):
         self.repo = repo
         self.workflow_repo = workflow_repo
+        self.user_service = user_service
 
-    @staticmethod
-    def _check_exposed_tools(tool_names: List[str], groups: List[str], sent_groups: Optional[List[str]]) -> None:
+    async def _check_exposed_tools(
+        self, user_id: UUID, tool_names: List[str], groups: List[str], sent_groups: Optional[List[str]]
+    ) -> None:
         def invalid(detail: str) -> AppException:
             return AppException(status_code=400, error_key=ErrorKey.MCP_SERVER_CONFIG_INVALID, error_detail=detail)
 
@@ -210,12 +214,17 @@ class MCPServerService:
         unknown = sorted(set(sent_groups or []) - {tool.group for tool in builtins})
         if unknown:
             raise invalid(f"Unknown built-in tools: {', '.join(unknown)}")
-        if not has_permission(context.get("user_permissions", []), *{tool.permission for tool in builtins}):
-            raise AppException(
-                status_code=403,
-                error_key=ErrorKey.NOT_AUTHORIZED_ACCESS_RESOURCE,
-                error_detail="You need dashboard access to save a server with these built-in tools",
-            )
+        if builtins:
+            owner = await self.user_service.get_by_id_for_auth(user_id)
+            served = served_builtin_tools(builtins, (owner.permissions if owner else None) or [])
+            if {tool.group for tool in served} != {tool.group for tool in builtins} or not has_permission(
+                context.get("user_permissions", []), *{tool.permission for tool in served}
+            ):
+                raise AppException(
+                    status_code=403,
+                    error_key=ErrorKey.NOT_AUTHORIZED_ACCESS_RESOURCE,
+                    error_detail="You do not have access to these built-in tools",
+                )
         if not tool_names and not groups:
             raise invalid("At least one workflow or built-in tool is required")
         clash = sorted(set(tool_names) & {tool.name for tool in builtins})
@@ -240,7 +249,7 @@ class MCPServerService:
             )
 
         groups = list(dict.fromkeys(data.builtin_tools))
-        self._check_exposed_tools([wf.tool_name for wf in data.workflows], groups, groups)
+        await self._check_exposed_tools(user_id, [wf.tool_name for wf in data.workflows], groups, groups)
 
         # Validate workflows exist and user has access
         workflow_ids = [wf.workflow_id for wf in data.workflows]
@@ -398,7 +407,8 @@ class MCPServerService:
                 )
 
         groups = list(dict.fromkeys(data.builtin_tools)) if data.builtin_tools is not None else None
-        self._check_exposed_tools(
+        await self._check_exposed_tools(
+            user_id,
             [wf.tool_name for wf in (data.workflows if data.workflows is not None else existing.workflows)],
             groups if groups is not None else list(existing.builtin_tools or []),
             groups,

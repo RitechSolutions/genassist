@@ -17,7 +17,8 @@ NOW = datetime(2026, 12, 1, tzinfo=timezone.utc)
 API_KEY = "test-" + "k" * 40
 DASHBOARD = ["read:dashboard", "write:mcp_server"]
 NO_DASHBOARD = ["write:mcp_server"]
-DASHBOARD_DETAIL = "You need dashboard access to save a server with these built-in tools"
+BOTH = ["read:dashboard", "read:conversation"]
+NO_ACCESS_DETAIL = "You do not have access to these built-in tools"
 
 
 def _workflow_link(tool_name):
@@ -80,6 +81,22 @@ class FakeWorkflows:
         return SimpleNamespace(nodes=[], edges=[])
 
 
+class FakeUsers:
+    def __init__(self, permissions=None):
+        self.permissions = permissions
+        self.calls = 0
+
+    async def get_by_id_for_auth(self, user_id):
+        self.calls += 1
+        return SimpleNamespace(
+            permissions=context["user_permissions"] if self.permissions is None else self.permissions
+        )
+
+
+def _service(repo, owner=None):
+    return MCPServerService(repo, FakeWorkflows(), FakeUsers(owner))
+
+
 @contextmanager
 def caller(permissions):
     with request_cycle_context():
@@ -112,7 +129,7 @@ async def _refusal(call):
 async def test_a_server_can_be_created_with_only_built_in_tools():
     repo = FakeRepo()
     with caller(DASHBOARD):
-        response = await MCPServerService(repo, FakeWorkflows()).create(_create(["analytics"]))
+        response = await _service(repo).create(_create(["analytics"]))
     assert repo.created["builtin_tools"] == ["analytics"]
     assert repo.created["workflows"] == []
     assert response.builtin_tools == ["analytics"]
@@ -121,25 +138,25 @@ async def test_a_server_can_be_created_with_only_built_in_tools():
 @pytest.mark.asyncio
 async def test_a_server_needs_a_workflow_or_a_built_in_tool():
     with caller(DASHBOARD):
-        refusal = await _refusal(MCPServerService(FakeRepo(), FakeWorkflows()).create(_create()))
+        refusal = await _refusal(_service(FakeRepo()).create(_create()))
     assert refusal == (400, ErrorKey.MCP_SERVER_CONFIG_INVALID, "At least one workflow or built-in tool is required")
 
 
 @pytest.mark.asyncio
-async def test_built_in_tools_need_dashboard_access_to_turn_on():
+async def test_an_owner_who_holds_none_of_a_groups_permissions_cannot_turn_it_on():
     with caller(NO_DASHBOARD):
-        refusal = await _refusal(MCPServerService(FakeRepo(), FakeWorkflows()).create(_create(["analytics"])))
-    assert refusal == (403, ErrorKey.NOT_AUTHORIZED_ACCESS_RESOURCE, DASHBOARD_DETAIL)
+        refusal = await _refusal(_service(FakeRepo()).create(_create(["analytics"])))
+    assert refusal == (403, ErrorKey.NOT_AUTHORIZED_ACCESS_RESOURCE, NO_ACCESS_DETAIL)
 
 
 @pytest.mark.asyncio
 async def test_a_workflow_tool_cannot_take_a_built_in_name_while_its_group_is_on():
     with caller(DASHBOARD):
         refusal = await _refusal(
-            MCPServerService(FakeRepo(), FakeWorkflows()).create(_create(["analytics"], ["get_topics"]))
+            _service(FakeRepo()).create(_create(["analytics"], ["get_topics"]))
         )
         repo = FakeRepo()
-        await MCPServerService(repo, FakeWorkflows()).create(_create(tool_names=["get_topics"]))
+        await _service(repo).create(_create(tool_names=["get_topics"]))
     assert refusal == (
         400,
         ErrorKey.MCP_SERVER_CONFIG_INVALID,
@@ -151,7 +168,7 @@ async def test_a_workflow_tool_cannot_take_a_built_in_name_while_its_group_is_on
 @pytest.mark.asyncio
 async def test_an_unknown_group_is_refused():
     with caller(DASHBOARD):
-        refusal = await _refusal(MCPServerService(FakeRepo(), FakeWorkflows()).create(_create(["reports"])))
+        refusal = await _refusal(_service(FakeRepo()).create(_create(["reports"])))
     assert refusal == (400, ErrorKey.MCP_SERVER_CONFIG_INVALID, "Unknown built-in tools: reports")
 
 
@@ -162,11 +179,11 @@ async def test_update_rules_read_the_state_after_the_save():
     analytics_only = FakeRepo(_server(["analytics"]))
     with caller(DASHBOARD):
         no_tools = await _refusal(
-            MCPServerService(workflow_only, FakeWorkflows()).update(uuid4(), MCPServerUpdate(workflows=[]))
+            _service(workflow_only).update(uuid4(), MCPServerUpdate(workflows=[]))
         )
-        await MCPServerService(analytics_and_workflow, FakeWorkflows()).update(uuid4(), MCPServerUpdate(workflows=[]))
+        await _service(analytics_and_workflow).update(uuid4(), MCPServerUpdate(workflows=[]))
         nothing_left = await _refusal(
-            MCPServerService(analytics_only, FakeWorkflows()).update(uuid4(), MCPServerUpdate(builtin_tools=[]))
+            _service(analytics_only).update(uuid4(), MCPServerUpdate(builtin_tools=[]))
         )
     expected = (400, ErrorKey.MCP_SERVER_CONFIG_INVALID, "At least one workflow or built-in tool is required")
     assert no_tools == expected and nothing_left == expected
@@ -179,31 +196,29 @@ async def test_a_caller_without_dashboard_access_cannot_change_a_server_that_has
     with caller(NO_DASHBOARD):
         rotate = FakeRepo(_server(["analytics"], ["summarise"]))
         rotated = await _refusal(
-            MCPServerService(rotate, FakeWorkflows()).update(uuid4(), MCPServerUpdate(api_key="new-" + "k" * 40))
+            _service(rotate, owner=BOTH).update(uuid4(), MCPServerUpdate(api_key="new-" + "k" * 40))
         )
         rename = FakeRepo(_server(["analytics"], ["summarise"]))
-        renamed = await _refusal(
-            MCPServerService(rename, FakeWorkflows()).update(uuid4(), MCPServerUpdate(name="renamed"))
-        )
+        renamed = await _refusal(_service(rename, owner=BOTH).update(uuid4(), MCPServerUpdate(name="renamed")))
         untick = FakeRepo(_server(["analytics"], ["summarise"]))
-        await MCPServerService(untick, FakeWorkflows()).update(
-            uuid4(), MCPServerUpdate(name="renamed", builtin_tools=[])
-        )
+        await _service(untick).update(uuid4(), MCPServerUpdate(name="renamed", builtin_tools=[]))
         plain = FakeRepo(_server(tool_names=["summarise"]))
-        await MCPServerService(plain, FakeWorkflows()).update(uuid4(), MCPServerUpdate(name="renamed"))
+        plain_service = _service(plain)
+        await plain_service.update(uuid4(), MCPServerUpdate(name="renamed"))
 
-    assert rotated == (403, ErrorKey.NOT_AUTHORIZED_ACCESS_RESOURCE, DASHBOARD_DETAIL)
+    assert rotated == (403, ErrorKey.NOT_AUTHORIZED_ACCESS_RESOURCE, NO_ACCESS_DETAIL)
     assert renamed == rotated
     assert rotate.updated is None and rename.updated is None
     assert untick.updated["builtin_tools"] == []
     assert plain.updated["name"] == "renamed"
+    assert plain_service.user_service.calls == 0
 
 
 @pytest.mark.asyncio
 async def test_a_stored_group_name_is_not_rechecked_when_the_save_leaves_groups_alone():
     repo = FakeRepo(_server(["analytics", "reports"], ["summarise"]))
     with caller(DASHBOARD):
-        await MCPServerService(repo, FakeWorkflows()).update(uuid4(), MCPServerUpdate(name="renamed"))
+        await _service(repo).update(uuid4(), MCPServerUpdate(name="renamed"))
     assert repo.updated["builtin_tools"] is None
 
 
@@ -211,5 +226,5 @@ async def test_a_stored_group_name_is_not_rechecked_when_the_save_leaves_groups_
 async def test_duplicate_groups_are_saved_once():
     repo = FakeRepo()
     with caller(DASHBOARD):
-        await MCPServerService(repo, FakeWorkflows()).create(_create(["analytics", "analytics"]))
+        await _service(repo).create(_create(["analytics", "analytics"]))
     assert repo.created["builtin_tools"] == ["analytics"]

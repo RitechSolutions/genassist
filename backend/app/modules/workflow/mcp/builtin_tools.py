@@ -342,12 +342,12 @@ async def _as_owner(mcp_server) -> AsyncIterator[dict[str, BuiltinTool]]:
             )
             yield {}
             return
-        allowed = {tool.name: tool for tool in enabled if has_permission(owner.permissions, tool.permission)}
-        if len(allowed) < len(enabled):
+        allowed = {tool.name: tool for tool in served_builtin_tools(enabled, owner.permissions)}
+        if not allowed:
             log.warning(
                 "MCP server {!r}: built-in tools are off, the owner lacks {}",
                 mcp_server.name,
-                ", ".join(sorted({tool.permission for tool in enabled if tool.name not in allowed})),
+                ", ".join(sorted({tool.permission for tool in enabled})),
             )
         # A write to the shared request context would leak the owner into other tool calls on the connection.
         token = _request_scope_context_storage.set(context.copy() if context.exists() else {})
@@ -477,3 +477,7 @@ BUILTIN_TOOLS: tuple[BuiltinTool, ...] = (
 
 def builtin_tools_in(groups) -> list[BuiltinTool]:
     return [tool for tool in BUILTIN_TOOLS if tool.group in groups]
+
+
+def served_builtin_tools(tools: list[BuiltinTool], owner_permissions) -> list[BuiltinTool]:
+    return [tool for tool in tools if has_permission(owner_permissions, tool.permission)]
