@@ -102,17 +102,18 @@ class WorkflowScheduleService:
                 return True
         return False
 
-    async def _save_warnings(self, agent_id: UUID) -> List[str]:
-        """Warnings for the person saving a schedule for this agent.
+    async def _warnings(self, agent_id: UUID) -> List[str]:
+        """Warnings about a schedule for this agent, on every save and every read.
 
         A schedule runs the agent's current workflow outside an ML Model
         Pipeline. With the ML redesign switch on, a Train Model retrain there is
         kept as a candidate, so there is nothing to say. With it off, the retrain
         goes Active at once, so a workflow with a Train Model node, directly or
         in a workflow a Workflow Executor node runs, gets a warning. Which model
-        the node retrains is only known when it runs, and the workflows can
-        change later, so this is advice: the schedule is saved. A failed check
-        never fails the save.
+        the node retrains is only known when it runs, so this is advice: the
+        schedule is saved. The workflows and the switch can change after the
+        save, so reads check again and the Scheduling page shows it on the row.
+        A failed check never fails the save or the read.
         """
         try:
             if await self.feature_flags.is_enabled(ML_REDESIGN_FLAG):
@@ -136,18 +137,29 @@ class WorkflowScheduleService:
 
         schedule = await self.schedule_repository.create(data)
         read = await self._to_read(schedule)
-        read.warnings = await self._save_warnings(schedule.agent_id)
+        read.warnings = await self._warnings(schedule.agent_id)
         return read
 
     async def get_by_id(self, schedule_id: UUID) -> WorkflowScheduleRead:
         schedule = await self.schedule_repository.get_by_id(schedule_id)
-        return await self._to_read(schedule)
+        read = await self._to_read(schedule)
+        read.warnings = await self._warnings(schedule.agent_id)
+        return read
 
     async def list(
         self, is_active: Optional[bool] = None
     ) -> List[WorkflowScheduleRead]:
         schedules = await self.schedule_repository.list(is_active=is_active)
-        return [await self._to_read(s) for s in schedules]
+        # One check per agent: several schedules often run the same workflow.
+        by_agent: dict = {}
+        reads = []
+        for s in schedules:
+            read = await self._to_read(s)
+            if s.agent_id not in by_agent:
+                by_agent[s.agent_id] = await self._warnings(s.agent_id)
+            read.warnings = list(by_agent[s.agent_id])
+            reads.append(read)
+        return reads
 
     async def update(
         self, schedule_id: UUID, data: WorkflowScheduleUpdate
@@ -167,7 +179,7 @@ class WorkflowScheduleService:
 
         updated = await self.schedule_repository.apply_update(schedule, data)
         read = await self._to_read(updated)
-        read.warnings = await self._save_warnings(updated.agent_id)
+        read.warnings = await self._warnings(updated.agent_id)
         return read
 
     async def delete(self, schedule_id: UUID) -> None:

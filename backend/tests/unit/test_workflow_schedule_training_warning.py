@@ -1,8 +1,9 @@
-"""Saving a Workflow schedule warns when its training would go Active.
+"""A Workflow schedule warns when its training would go Active.
 
 With the ML redesign switch off, a Train Model retrain outside an ML Model
 Pipeline goes Active as soon as it finishes, so saving a schedule whose
 workflow has a Train Model node returns a warning. The schedule is still saved.
+Reads return it too, since the workflow and the switch can change after a save.
 With the switch on the run keeps a candidate, so there is nothing to say.
 Repositories and the switch are stubbed; ids are synthetic.
 """
@@ -132,8 +133,48 @@ async def test_a_failed_check_never_fails_the_save():
 
 
 @pytest.mark.asyncio
-async def test_reading_a_schedule_carries_no_warning():
+async def test_reading_a_schedule_carries_the_warning():
     service, _, _ = _service(TRAINING)
+
+    assert (await service.get_by_id(uuid.uuid4())).warnings == [TRAINING_GOES_ACTIVE_WARNING]
+
+
+@pytest.mark.asyncio
+async def test_a_workflow_that_gains_a_train_model_node_after_the_save_is_warned_about_on_read():
+    service, agent_id, _ = _service(NO_TRAINING)
+    assert (await service.create(_create(agent_id))).warnings == []
+
+    service.agent_repository.get_by_id_full.return_value.workflow.nodes = TRAINING
+
+    assert (await service.get_by_id(uuid.uuid4())).warnings == [TRAINING_GOES_ACTIVE_WARNING]
+
+
+@pytest.mark.asyncio
+async def test_a_schedule_saved_with_the_switch_on_is_warned_about_once_it_is_off():
+    service, agent_id, _ = _service(TRAINING, switch_on=True)
+    assert (await service.create(_create(agent_id))).warnings == []
+
+    service.feature_flags.is_enabled.return_value = False
+
+    assert (await service.get_by_id(uuid.uuid4())).warnings == [TRAINING_GOES_ACTIVE_WARNING]
+
+
+@pytest.mark.asyncio
+async def test_the_list_warns_on_each_row_and_checks_each_agent_once():
+    service, _, schedules = _service(TRAINING)
+    row = schedules.get_by_id.return_value
+    other = SimpleNamespace(**{**vars(row), "id": uuid.uuid4()})
+    schedules.list = AsyncMock(return_value=[row, other])
+
+    listed = await service.list()
+
+    assert [r.warnings for r in listed] == [[TRAINING_GOES_ACTIVE_WARNING]] * 2
+    service.agent_repository.get_by_id_full.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+async def test_a_failed_check_never_fails_a_read():
+    service, _, _ = _service(TRAINING, flag_error=RuntimeError("no database"))
 
     assert (await service.get_by_id(uuid.uuid4())).warnings == []
 
