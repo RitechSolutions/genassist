@@ -37,6 +37,12 @@ import { createSseParser } from "../utils/sse";
 const FINALIZED_CONVERSATION_STATUS = "finalized";
 const AVAILABILITY_CHECK_TIMEOUT_MS = 5000;
 
+/** Server times come as ISO strings or epoch seconds; the chat keeps seconds. */
+const toEpochSeconds = (value: unknown): number => {
+  const time = typeof value === "number" ? value : value ? +new Date(value as string) : Math.floor(Date.now() / 1000);
+  return time >= 1e12 ? Math.round(time / 1000) : time;
+};
+
 const httpError = (status: number, data: any) =>
   Object.assign(new Error(typeof data?.error === "string" ? data.error : `Request failed with status code ${status}`), {
     response: { status, data },
@@ -1025,49 +1031,7 @@ export class ChatService {
         }
       }
 
-      // If not using WebSocket, try to retrieve the response message from the update conversation response
-      if (!this.useWs && this.messageHandler && (!this.useWs || !this.usePoll)) { // usePoll is true when using heartbeat polling
-        try {
-          const responseData = responseBody || {};
-
-          if (responseData.messages && Array.isArray(responseData.messages)) {
-
-            // Look for the latest agent message in the response
-            for (let i = responseData.messages.length - 1; i >= 0; i--) {
-              const messageData = responseData.messages[i];
-
-              if (
-                messageData.speaker === "agent" &&
-                messageData.text &&
-                messageData.create_time !== undefined &&
-                messageData.start_time !== undefined &&
-                messageData.end_time !== undefined
-              ) {
-                const agentMessage: ChatMessage = {
-                  create_time: messageData.create_time,
-                  start_time: this.conversationCreateTime
-                    ? messageData.start_time - this.conversationCreateTime
-                    : messageData.start_time,
-                  end_time: this.conversationCreateTime
-                    ? messageData.end_time - this.conversationCreateTime
-                    : messageData.end_time,
-                  speaker: "agent",
-                  text: messageData.text,
-                  message_id: messageData.message_id || messageData.id,
-                  type: messageData.type,
-                };
-
-                // Only process if this is a new message we haven't seen before
-                // We can't easily check here, so we'll let the handler manage duplicates
-                this.messageHandler(agentMessage);
-                break;
-              }
-            }
-          }
-        } catch (parseError) {
-          console.error("Failed to parse update conversation response:", parseError);
-        }
-      }
+      this.showReplyFromResponse(responseBody, requestConversationId);
     } catch (error: any) {
       if (isConversationUnavailableError(error)) {
         this.resetIfRefusedForCurrent(error, requestConversationId);
@@ -1107,6 +1071,62 @@ export class ChatService {
       }
 
       throw error;
+    }
+  }
+
+  /** A socket only gets the frames sent after it joins its room, so the reply is read from the response as well. */
+  private showReplyFromResponse(responseBody: any, requestConversationId: string | null): void {
+    // The visitor may have started a new conversation while this one answered
+    if (!this.messageHandler || requestConversationId !== this.conversationId) return;
+    try {
+      const responseData = responseBody || {};
+
+      if (responseData.messages && Array.isArray(responseData.messages)) {
+        const newestCustomerSequence = responseData.messages.reduce(
+          (newest: number, m: any) =>
+            m?.speaker === "customer" && typeof m.sequence_number === "number"
+              ? Math.max(newest, m.sequence_number)
+              : newest,
+          -Infinity,
+        );
+
+        // Look for the latest agent message in the response
+        for (let i = responseData.messages.length - 1; i >= 0; i--) {
+          const messageData = responseData.messages[i];
+
+          if (
+            messageData.speaker === "agent" &&
+            messageData.text &&
+            messageData.create_time !== undefined &&
+            messageData.start_time !== undefined &&
+            messageData.end_time !== undefined
+          ) {
+            // Only this turn's reply: a turn the agent did not answer shows nothing
+            if (messageData.sequence_number < newestCustomerSequence) break;
+            const agentMessage: ChatMessage = {
+              create_time: toEpochSeconds(messageData.create_time),
+              start_time: this.conversationCreateTime
+                ? messageData.start_time - this.conversationCreateTime
+                : messageData.start_time,
+              end_time: this.conversationCreateTime
+                ? messageData.end_time - this.conversationCreateTime
+                : messageData.end_time,
+              speaker: "agent",
+              text: messageData.text,
+              message_id: messageData.message_id || messageData.id,
+              sequence_number: messageData.sequence_number,
+              type: messageData.type,
+            };
+
+            // Only process if this is a new message we haven't seen before
+            // We can't easily check here, so we'll let the handler manage duplicates
+            this.messageHandler(agentMessage);
+            break;
+          }
+        }
+      }
+    } catch (parseError) {
+      console.error("Failed to parse update conversation response:", parseError);
     }
   }
 
@@ -1211,6 +1231,8 @@ export class ChatService {
           // ignore — receipts are best-effort
         }
       }
+
+      this.showReplyFromResponse(response?.data, requestConversationId);
     } catch (error: any) {
       this.resetIfRefusedForCurrent(error, requestConversationId);
       if (error && typeof error === "object") error.clientId = chatMessage.client_id;
@@ -1525,6 +1547,24 @@ export class ChatService {
     };
   }
 
+  /** The agent's saved messages, for a socket that may have joined after some of them were sent. */
+  async fetchAgentMessages(): Promise<ChatMessage[]> {
+    const { pollMessages } = await this.pollInProgressConversation();
+    return pollMessages
+      .filter((m) => m.speaker === "agent")
+      .map((m): ChatMessage => ({
+        message_id: m.id,
+        create_time: Number(m.create_time),
+        start_time: m.start_time,
+        end_time: m.end_time,
+        speaker: "agent",
+        text: m.text,
+        type: m.type,
+        sequence_number: m.sequence_number,
+        feedback: m.feedback,
+      }));
+  }
+
   /************ Heartbeat polling ************/
   /**
    * Poll in-progress conversation (heartbeat when WebSocket is disabled).
@@ -1557,17 +1597,7 @@ export class ChatService {
   }
 
   private normalizePollMessageToChatMessage(m: InProgressPollMessage): InProgressPollMessage {
-    let createTime =
-      typeof m.create_time === "number"
-        ? m.create_time
-        : m.create_time
-          ? +new Date(m.create_time)
-          : Math.floor(Date.now() / 1000);
-
-    // Normalize to seconds: ISO string gives ms (>1e12); if so convert. Otherwise assume already seconds.
-    if (createTime >= 1e12) {
-      createTime = Math.round(createTime / 1000);
-    }
+    const createTime = toEpochSeconds(m.create_time);
     const startTime =
       this.conversationCreateTime != null
         ? createTime - this.conversationCreateTime

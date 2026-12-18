@@ -1,6 +1,6 @@
 import { useState, useEffect, useCallback, useRef, useMemo } from "react";
 import { ChatService } from "../services/chatService";
-import { useChatWebSocket } from "./useChatWebSocket";
+import { useChatWebSocket, type ConnectionState } from "./useChatWebSocket";
 import { useVisibilityReturn } from "./useVisibilityReturn";
 import {
   ChatMessage,
@@ -113,6 +113,25 @@ export function mergeRestoredMessages(stored: ChatMessage[], current: ChatMessag
         (Boolean(message.client_id) && storedMessage.client_id === message.client_id),
     );
   return [...stored, ...current.filter((message) => !isAlreadyStored(message))];
+}
+
+/** Adds the saved messages the chat does not show yet, matched by server id and placed by sequence number. */
+export function mergeMissingMessages(shown: ChatMessage[], saved: ChatMessage[]): ChatMessage[] {
+  const shownIds = new Set(shown.map((message) => message.message_id).filter(Boolean));
+  const missing = saved.filter((message) => message.message_id && !shownIds.has(message.message_id));
+  if (missing.length === 0) return shown;
+  const merged = [...shown];
+  for (const message of missing) {
+    // Before the first shown message saved after it, such as a visitor message sent meanwhile
+    const savedLater = merged.findIndex(
+      (other) =>
+        other.sequence_number !== undefined &&
+        message.sequence_number !== undefined &&
+        other.sequence_number > message.sequence_number,
+    );
+    merged.splice(savedLater === -1 ? merged.length : savedLater, 0, message);
+  }
+  return merged;
 }
 
 /**
@@ -285,6 +304,29 @@ export const useChat = ({
     chatServiceRef.current?.processWebSocketMessage(data);
   }, []);
 
+  // A socket only gets the frames sent after it joins its room
+  const addMissedAgentMessages = useCallback(async () => {
+    const service = chatServiceRef.current;
+    const joinedConversationId = service?.getConversationId();
+    if (!service || !joinedConversationId) return;
+    try {
+      const saved = await service.fetchAgentMessages();
+      const isSameConversation =
+        service === chatServiceRef.current && service.getConversationId() === joinedConversationId;
+      if (isSameConversation) setMessages((shown) => mergeMissingMessages(shown, saved));
+    } catch {
+      // Best effort: the socket still delivers what is sent from now on
+    }
+  }, []);
+
+  const onWsConnectionState = useCallback(
+    (state: ConnectionState) => {
+      setConnectionState(state);
+      if (state === "connected") void addMissedAgentMessages();
+    },
+    [addMissedAgentMessages],
+  );
+
   useChatWebSocket({
     baseUrl,
     websocketUrl,
@@ -295,7 +337,7 @@ export const useChat = ({
     useWs: useWs ?? true,
     language,
     onMessage: onWsMessage,
-    onConnectionState: setConnectionState,
+    onConnectionState: onWsConnectionState,
     reconnect: true,
     isGuestTokenExpired: () => chatServiceRef.current?.hasExpiredGuestToken() ?? false,
     onGuestTokenExpired: () =>
