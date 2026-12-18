@@ -7,6 +7,8 @@
 export interface RecipeRow {
   label: string;
   value: string;
+  /** The full value, shown on hover, when ``value`` is shortened. */
+  title?: string;
 }
 
 export interface RecipeSection {

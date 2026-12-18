@@ -418,6 +418,62 @@ async def test_target_type_check_ignores_lookup_failures(monkeypatch):
     assert await _make_node()._target_model_type_mismatch(str(uuid.uuid4()), "xgboost") is None
 
 
+# -- a workflow run never puts a version live past Promote (GEN-173) ----------
+
+
+async def _workflow_run_naming(existing, ml_redesign, monkeypatch):
+    """Runs the node's registration as a workflow (not pipeline) run given the model's id."""
+    ml_service = _ml_service(existing=existing)
+    _patch_dependencies(monkeypatch, ml_service, ml_redesign=ml_redesign)
+    node = _make_node(initial_values={"model_id": str(existing.id)})  # no pipeline_run_id
+    result = await node._register_trained_model(
+        name="Train Model", model_type="random_forest", feature_columns=["x"], target_column="y",
+        local_pkl_path="/tmp/model.pkl", target_model_id=str(existing.id),
+    )
+    return ml_service, result
+
+
+@pytest.mark.asyncio
+async def test_with_the_switch_on_a_workflow_retrain_is_a_candidate_and_the_live_version_stays(monkeypatch):
+    # A user without promote:ml_model can run the node; the run itself never
+    # changes what Inference serves, so it needs no permission check.
+    existing = _existing_model(DbModelType.RANDOM_FOREST)
+    existing.active_version_id = uuid.uuid4()
+
+    ml_service, (ml_model_id, _, error, warnings) = await _workflow_run_naming(existing, True, monkeypatch)
+
+    assert error is None and ml_model_id == str(existing.id)
+    ml_service.register_candidate.assert_awaited_once()
+    ml_service.update.assert_not_awaited()
+    assert warnings[-1].startswith("v2 is a candidate")
+
+
+@pytest.mark.asyncio
+async def test_with_the_switch_off_a_workflow_retrain_goes_live_as_before(monkeypatch):
+    existing = _existing_model(DbModelType.RANDOM_FOREST)
+    existing.active_version_id = uuid.uuid4()
+
+    ml_service, (ml_model_id, pkl_file_id, error, _) = await _workflow_run_naming(existing, False, monkeypatch)
+
+    assert error is None and ml_model_id == str(existing.id)
+    ml_service.register_candidate.assert_not_awaited()
+    ml_service.update.assert_awaited_once()
+    assert ml_service.update.await_args.args[1].pkl_file_id == pkl_file_id
+
+
+@pytest.mark.asyncio
+async def test_with_the_switch_on_a_model_with_no_active_version_gets_its_first_one(monkeypatch):
+    # Nothing is live to protect, so the first version goes Active, as for a new model.
+    existing = _existing_model(DbModelType.RANDOM_FOREST)
+    existing.active_version_id = None
+
+    ml_service, (_, _, error, _) = await _workflow_run_naming(existing, True, monkeypatch)
+
+    assert error is None
+    ml_service.register_candidate.assert_not_awaited()
+    ml_service.update.assert_awaited_once()
+
+
 @pytest.mark.asyncio
 async def test_pipeline_run_fails_before_training_on_type_mismatch(monkeypatch, tmp_path):
     existing = _existing_model(DbModelType.RANDOM_FOREST)

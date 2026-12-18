@@ -18,6 +18,8 @@ export interface WorkflowSchedule {
   fixed_thread_id?: string | null;
   last_run_at?: string | null;
   last_run_status?: WorkflowScheduleRunStatus | null;
+  /** Advice when the agent's workflow trains a model and a retrain would go Active. */
+  warnings?: string[];
   created_at?: string;
   updated_at?: string;
 }

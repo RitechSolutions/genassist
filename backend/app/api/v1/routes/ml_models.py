@@ -175,11 +175,17 @@ async def list_ml_model_versions(
     model = await _model_for_versions(service, ml_model_id)
     entries = await versions.list_promotions(model.id)
     history, were_active = _history_by_version(entries), _versions_seen_active(entries)
+    listed = await versions.list_versions(model.id)
+    file_names = await versions.file_names(listed)
     return [
         MLModelVersionRead.of(
-            v, model.active_version_id, *history.get(v.id, (None, None)), has_been_active=v.id in were_active
+            v,
+            model.active_version_id,
+            *history.get(v.id, (None, None)),
+            has_been_active=v.id in were_active,
+            file_name=file_names[v.id],
         )
-        for v in await versions.list_versions(model.id)
+        for v in listed
     ]
 
 
@@ -220,6 +226,7 @@ async def get_ml_model_version(
         model.active_version_id,
         *history.get(version.id, (None, None)),
         has_been_active=version.id in _versions_seen_active(entries),
+        file_name=(await versions.file_names([version]))[version.id],
     )
 
 

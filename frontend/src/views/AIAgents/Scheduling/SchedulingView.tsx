@@ -9,6 +9,7 @@ import {
   CalendarClock,
   MoreVertical,
   ArrowLeft,
+  AlertTriangle,
 } from "lucide-react";
 
 import { Button } from "@/components/button";
@@ -247,6 +248,15 @@ const SchedulingView: React.FC<SchedulingViewProps> = ({ agentId, onBack }) => {
                       </>
                     )}
                   </div>
+                  {schedule.warnings?.map((warning) => (
+                    <div
+                      key={warning}
+                      className="mt-1 flex items-start gap-1 text-xs text-amber-700 dark:text-amber-400"
+                    >
+                      <AlertTriangle className="mt-0.5 h-3 w-3 shrink-0" />
+                      <span>{warning}</span>
+                    </div>
+                  ))}
                 </div>
 
                 <div className="flex items-center gap-2 shrink-0">

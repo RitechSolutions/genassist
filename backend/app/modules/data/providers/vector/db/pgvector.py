@@ -405,15 +405,9 @@ class PgVectorDB(BaseVectorDB):
         params = {"query_vector": vector_str, "limit": limit}
 
         if filter_dict:
-            # Build JSONB filter conditions
-            filter_conditions = []
-            for i, (key, value) in enumerate(filter_dict.items()):
-                param_key = f"filter_{i}"
-                filter_conditions.append(f"metadata->>'{key}' = :{param_key}")
-                params[param_key] = str(value)
-
-            if filter_conditions:
-                where_clause = "WHERE " + " AND ".join(filter_conditions)
+            # Containment uses the metadata GIN index; filter values match metadata stored as strings
+            params["metadata_filter"] = json.dumps({key: str(value) for key, value in filter_dict.items()})
+            where_clause = "WHERE metadata @> CAST(:metadata_filter AS jsonb)"
 
         # Build query based on distance metric
         # Use CAST() instead of :: syntax to avoid asyncpg parameter binding issues
@@ -427,13 +421,7 @@ class PgVectorDB(BaseVectorDB):
             # Inner product (negative for similarity, since lower is better)
             distance_expr = "embedding <#> CAST(:query_vector AS vector)"
 
-        search_sql = text(f"""
-            SELECT id, content, metadata, {distance_expr} as distance
-            FROM {self.table_name}
-            {where_clause}
-            ORDER BY {distance_expr}
-            LIMIT :limit
-        """)
+        search_sql = text(self._search_statement(distance_expr, where_clause))
 
         async with self.engine.begin() as conn:
             db_result = await conn.execute(search_sql, params)
@@ -452,6 +440,28 @@ class PgVectorDB(BaseVectorDB):
             search_results.append(search_result)
 
         return search_results
+
+    def _search_statement(self, distance_expr: str, where_clause: str) -> str:
+        """The search query; a filtered search ranks every matching row exactly instead of going through the vector index."""
+        if not where_clause:
+            return f"""
+            SELECT id, content, metadata, {distance_expr} as distance
+            FROM {self.table_name}
+            ORDER BY {distance_expr}
+            LIMIT :limit
+        """
+        # OFFSET 0 keeps the inner query separate, so the outer ORDER BY cannot be served by the vector index
+        return f"""
+            SELECT id, content, metadata, distance
+            FROM (
+                SELECT id, content, metadata, {distance_expr} as distance
+                FROM {self.table_name}
+                {where_clause}
+                OFFSET 0
+            ) matching
+            ORDER BY distance
+            LIMIT :limit
+        """
 
     async def get_by_ids(self, ids: List[str]) -> List[SearchResult]:
         """Get vectors by their IDs"""

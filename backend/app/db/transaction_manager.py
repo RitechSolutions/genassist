@@ -17,13 +17,80 @@ SAVEPOINT (``begin_nested``) so it composes with the outer request boundary inst
 committing the whole request early.
 """
 
+import asyncio
 import logging
 from contextlib import asynccontextmanager
+from typing import Any, Awaitable, Callable
 
 from injector import inject
+from sqlalchemy import event
 from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.orm import Session
 
 logger = logging.getLogger(__name__)
+
+_AFTER_COMMIT = "run_after_commit"
+_running_after_commit: set = set()
+
+
+def run_after_commit(session: Any, func: Callable[[], Awaitable[Any]]) -> None:
+    """Run `func` once `session` commits, for work that can't be undone (removing a
+    stored file). Rolling back the transaction or savepoint it was queued in drops it."""
+    sync = getattr(session, "sync_session", session)
+    transaction = sync.get_nested_transaction() or sync.get_transaction()
+    sync.info.setdefault(_AFTER_COMMIT, []).append((transaction, func))
+
+
+async def _run_logged(func: Callable[[], Awaitable[Any]]) -> None:
+    try:
+        await func()
+    except Exception as e:
+        logger.error("Work queued until commit failed: %s", e)
+
+
+def _within(transaction: Any, rolled_back: Any) -> bool:
+    while transaction is not None:
+        if transaction is rolled_back:
+            return True
+        transaction = transaction.parent
+    return False
+
+
+@event.listens_for(Session, "after_commit")
+def _run_committed(session: Session) -> None:
+    if session.in_nested_transaction():
+        return
+    queued = session.info.pop(_AFTER_COMMIT, ())
+    if not queued:
+        return
+    try:
+        loop = asyncio.get_running_loop()
+    except RuntimeError:
+        for _transaction, func in queued:
+            asyncio.run(_run_logged(func))
+        return
+    for _transaction, func in queued:
+        task = loop.create_task(_run_logged(func))
+        _running_after_commit.add(task)
+        task.add_done_callback(_running_after_commit.discard)
+
+
+@event.listens_for(Session, "after_soft_rollback")
+def _drop_rolled_back(session: Session, previous_transaction: Any) -> None:
+    """Fires for every rollback, a savepoint's included: drop what was queued in the
+    rolled-back transaction or in savepoints inside it."""
+    queued = session.info.get(_AFTER_COMMIT)
+    if not queued:
+        return
+    kept = [
+        (t, f)
+        for t, f in queued
+        if not (_within(t, previous_transaction) or (t is None and not previous_transaction.nested))
+    ]
+    if kept:
+        session.info[_AFTER_COMMIT] = kept
+    else:
+        session.info.pop(_AFTER_COMMIT, None)
 
 
 @inject

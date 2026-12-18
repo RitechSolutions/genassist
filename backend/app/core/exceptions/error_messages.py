@@ -102,6 +102,7 @@ class ErrorKey(Enum):
     WORKFLOW_VERSION_IN_USE_BY_MCP_SERVER = "WORKFLOW_VERSION_IN_USE_BY_MCP_SERVER"
     WORKFLOW_VERSION_IN_USE_BY_ML_MODEL = "WORKFLOW_VERSION_IN_USE_BY_ML_MODEL"
     AGENT_IN_USE_BY_ML_MODEL = "AGENT_IN_USE_BY_ML_MODEL"
+    FILE_IN_USE_BY_ML_MODEL = "FILE_IN_USE_BY_ML_MODEL"
     SUB_AGENT_SESSION_STALE = "SUB_AGENT_SESSION_STALE"
     SUB_AGENT_INVALID_TOPOLOGY = "SUB_AGENT_INVALID_TOPOLOGY"
     SUB_AGENT_INVALID_CONFIG = "SUB_AGENT_INVALID_CONFIG"
@@ -227,6 +228,7 @@ class ErrorKey(Enum):
     PROMPT_EXECUTION_TIMEOUT = "PROMPT_EXECUTION_TIMEOUT"
     PROMPT_MODEL_CALL_FAILED = "PROMPT_MODEL_CALL_FAILED"
     PROMPT_GOLD_DATASET_INVALID = "PROMPT_GOLD_DATASET_INVALID"
+    METADATA_KEY_CONFLICT = "METADATA_KEY_CONFLICT"
 
 
 ERROR_MESSAGES = {
@@ -334,6 +336,10 @@ ERROR_MESSAGES = {
         ErrorKey.AGENT_IN_USE_BY_ML_MODEL: (
             "This agent cannot be deleted while an ML model's pipeline configuration uses one of its "
             "workflow versions ({0}). Remove those configurations first."
+        ),
+        ErrorKey.FILE_IN_USE_BY_ML_MODEL: (
+            "This file cannot be deleted while an ML model or model version uses it ({0}). "
+            "Delete those models first."
         ),
         ErrorKey.OPERATOR_ROLE_MISSING: "Operator role missing.",
         ErrorKey.CREATE_USER_TYPE_IN_MENU: "Operators and ai agents should be created in their specific menus.",
@@ -463,6 +469,7 @@ ERROR_MESSAGES = {
         ErrorKey.SUB_AGENT_INVALID_TOPOLOGY: "The sub-agent connections in this workflow are invalid: {0}",
         ErrorKey.SUB_AGENT_INVALID_CONFIG: "A sub-agent in this workflow is misconfigured: {0}",
         ErrorKey.LOOP_INVALID_TOPOLOGY: "A loop in this workflow is not connected correctly: {0}",
+        ErrorKey.METADATA_KEY_CONFLICT: "The metadata key '{1}' can't be set because '{0}' is not an object.",
         ErrorKey.PROMPT_CONTEXT_INVALID: "The prompt context is not valid for this workflow.",
         ErrorKey.PROMPT_FIELD_NOT_SUPPORTED: "This node has no editable prompt field with that name.",
         ErrorKey.PROMPT_VERSION_CONFLICT: "Another save completed first. Try again.",
@@ -527,6 +534,7 @@ ERROR_MESSAGES = {
         ErrorKey.SUB_AGENT_INVALID_CONFIG: "Un sous-agent de ce workflow est mal configuré : {0}",
         ErrorKey.LOOP_INVALID_TOPOLOGY: "Une boucle de ce workflow n'est pas connectée correctement : {0}",
         ErrorKey.RECAPTCHA_MISCONFIGURED: "Le chat est indisponible : reCAPTCHA est activé mais son compte de service n'est pas configuré correctement. Veuillez contacter l'administrateur.",
+        ErrorKey.METADATA_KEY_CONFLICT: "La clé de métadonnées '{1}' ne peut pas être définie, car '{0}' n'est pas un objet.",
     },
 }
 

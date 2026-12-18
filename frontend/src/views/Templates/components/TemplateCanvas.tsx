@@ -19,11 +19,12 @@ import { ReadOnlyCanvasContext } from "@/views/AIAgents/Workflows/context/ReadOn
 import { WorkflowProvider } from "@/views/AIAgents/Workflows/context/WorkflowContext";
 import { WorkflowExecutionProvider } from "@/views/AIAgents/Workflows/context/WorkflowExecutionContext";
 import { canvasPositions } from "../templateDetail";
+import { withBlockFallback } from "./BlockFallback";
 
 // The page can open before the builder, which registers the blocks too.
 registerAllNodeTypes();
 
-const NODE_TYPES = getNodeTypes();
+const NODE_TYPES = withBlockFallback(getNodeTypes());
 const EDGE_TYPES = getEdgeTypes();
 const PRO_OPTIONS = { hideAttribution: true };
 const FIT_VIEW_OPTIONS = { padding: 0.15, maxZoom: 1 };

@@ -9,6 +9,7 @@ import {
   isRunDefaultPipeline,
   isRunFullyPromoted,
   isRunPromoted,
+  isRunWaitingForPromote,
   isValidCron,
   runModelFileId,
   runModelFilePath,
@@ -274,5 +275,40 @@ describe("isForbidden (GEN-91)", () => {
     expect(isForbidden({ response: { status: 403 } })).toBe(true);
     expect(isForbidden({ response: { status: 400 } })).toBe(false);
     expect(isForbidden(new Error("network"))).toBe(false);
+  });
+});
+
+describe("isRunWaitingForPromote", () => {
+  const version = (stage: "active" | "candidate" | "retired", pipeline_run_id: string | null = "completed") => ({
+    stage,
+    pipeline_run_id,
+  });
+
+  it("is true while the completed run's candidate is open", () => {
+    expect(isRunWaitingForPromote(run("completed"), [version("active", null), version("candidate")])).toBe(true);
+  });
+
+  it("is false once the candidate is promoted or retired", () => {
+    expect(isRunWaitingForPromote(run("completed"), [version("active")])).toBe(false);
+    expect(isRunWaitingForPromote(run("completed"), [version("retired")])).toBe(false);
+  });
+
+  it("is false for a run that didn't complete, even if its candidate was left open", () => {
+    expect(isRunWaitingForPromote(run("failed"), [version("candidate", "failed")])).toBe(false);
+    expect(isRunWaitingForPromote(run("running"), [version("candidate", "running")])).toBe(false);
+  });
+
+  it("ignores candidates of other runs and of no run", () => {
+    expect(
+      isRunWaitingForPromote(run("completed"), [version("candidate", "other"), version("candidate", null)])
+    ).toBe(false);
+  });
+
+  it("is true when one of the run's two versions is still open", () => {
+    expect(isRunWaitingForPromote(run("completed"), [version("active"), version("candidate")])).toBe(true);
+  });
+
+  it("is false while the versions aren't loaded", () => {
+    expect(isRunWaitingForPromote(run("completed"), undefined)).toBe(false);
   });
 });
