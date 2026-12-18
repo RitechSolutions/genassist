@@ -288,10 +288,9 @@ export const deleteFileRecord = async (fileId: string): Promise<void> => {
     setServerUp();
   } catch (error) {
     const errObj = error as AxiosError;
-    const detail =
-      (errObj.response?.data as { detail?: string })?.detail ||
-      errObj.message ||
-      "Delete failed";
+    // App errors (for example a file an ML model still uses) carry their message in `error`.
+    const data = errObj.response?.data as { error?: string; detail?: string } | undefined;
+    const detail = data?.error || data?.detail || errObj.message || "Delete failed";
     throw new Error(typeof detail === "string" ? detail : JSON.stringify(detail));
   }
 };
