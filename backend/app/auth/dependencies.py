@@ -32,6 +32,9 @@ async def get_current_user(
     api_key: Optional[str] = Depends(api_key_header),
     auth_service: AuthService = Injected(AuthService),
 ):
+    # A guest token is no sign-in: conversation routes check it themselves (GEN-182)
+    if token is not None and auth_service.is_guest_token(token):
+        token = None
     if token is None:
         if api_key is None:
             return None
@@ -63,6 +66,17 @@ def _set_user_context(user, roles, granted_permissions=None) -> None:
     context["operator_id"] = user.operator.id if user and user.operator else None
     context["group_id"] = user.group_id if user and hasattr(user, "group_id") else None
     context["supervised_group_ids"] = authorized_supervised_group_ids(user)
+
+
+def _set_guest_context(user_id, permissions) -> None:
+    """A widget guest: the key user's id with the guest's own permissions, and none of its roles or groups."""
+    context["auth_mode"] = "guest_token"
+    context["user_id"] = user_id
+    context["user_roles"] = []
+    context["user_permissions"] = permissions
+    context["operator_id"] = None
+    context["group_id"] = None
+    context["supervised_group_ids"] = []
 
 
 async def auth(
@@ -131,7 +145,7 @@ async def require_user_session(request: Request):
         )
 
 
-def socket_auth(required_permissions: list[str]):
+def socket_auth(required_permissions: list[str], allow_guests: bool = False):
     """
     Returns a *dependency function* that:
       • authenticates via JWT or API key
@@ -192,7 +206,20 @@ def socket_auth(required_permissions: list[str]):
             set_tenant_context(resolved_tenant_id)
             logger.debug(f"WebSocket tenant context set: {resolved_tenant_id}")
 
+            guest = None
             if access_token:
+                try:
+                    guest = await auth_service.decode_guest_token(access_token)
+                except AppException:
+                    guest = None  # not a valid guest token: checked as a user token below
+            if guest is not None:
+                # A guest keeps only its own permissions, in its own tenant (GEN-182)
+                if guest.get("tenant_id") != resolved_tenant_id:
+                    raise WebSocketException(code=4403, reason="Token is not valid for this tenant")
+                user = await _guest_token_user(guest)
+                principal, user_id, perms = user, user.id, list(guest.get("permissions", []))
+                _set_guest_context(user.id, perms)
+            elif access_token:
                 user = await auth_service.decode_jwt(access_token)
                 principal, user_id, perms = user, user.id, user.permissions
                 _set_user_context(user, user.roles)
@@ -207,10 +234,12 @@ def socket_auth(required_permissions: list[str]):
             else:
                 raise WebSocketException(code=status.WS_1008_POLICY_VIOLATION, reason="Missing credentials")
 
-            if "*" not in perms and not set(required_permissions).issubset(set(perms)):
+            # A route widget visitors use lets any valid guest in, as the widget key would (GEN-182)
+            guest_let_in = guest is not None and allow_guests
+            if not guest_let_in and "*" not in perms and not set(required_permissions).issubset(set(perms)):
                 raise WebSocketException(code=4403, reason="Invalid permissions")
 
-            return SocketPrincipal(principal, user_id, perms, resolved_tenant_id)
+            return SocketPrincipal(principal, user_id, perms, resolved_tenant_id, guest)
 
         except ExpiredSignatureError:
             raise WebSocketException(code=4401, reason="Token expired")
@@ -218,6 +247,18 @@ def socket_auth(required_permissions: list[str]):
             raise WebSocketException(code=4401, reason="Invalid token")
 
     return Depends(_auth_dependency)
+
+
+async def _guest_token_user(guest: dict) -> UserReadAuth:
+    """The active user of the API key a guest token was issued through."""
+    from app.dependencies.injector import injector
+    from app.services.users import UserService
+
+    guest_user_id = guest.get("user_id")
+    user = await injector.get(UserService).get_by_id_for_auth(UUID(str(guest_user_id))) if guest_user_id else None
+    if user is None or not user.is_active:
+        raise WebSocketException(code=4401, reason="Invalid guest token")
+    return user
 
 
 async def _handle_guest_token(

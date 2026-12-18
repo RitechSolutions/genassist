@@ -99,6 +99,7 @@ class CreateWorkflowScheduleNode(BaseNode):
                 "cron_schedule": created.cron_schedule,
                 "is_active": created.is_active,
                 "message": f"Workflow schedule '{created.name}' created successfully.",
+                "warnings": created.warnings,
             }
         except Exception as e:
             error_msg = f"Error creating workflow schedule: {str(e)}"

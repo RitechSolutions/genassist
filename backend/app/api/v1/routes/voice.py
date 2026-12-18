@@ -73,7 +73,7 @@ async def get_openai_session_key(lang_code: str = Query(default=""), input_audio
 @router.websocket("/audio/tts")
 async def ws_tts(
         websocket: WebSocket,
-        principal: SocketPrincipal = socket_auth(["create:in_progress_conversation"]),
+        principal: SocketPrincipal = socket_auth(["create:in_progress_conversation"], allow_guests=True),
     ):
 
     logger.debug("WebSocket connection accepted, user is: %s", principal.user_id)

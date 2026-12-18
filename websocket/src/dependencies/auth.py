@@ -28,6 +28,8 @@ def require_authenticated_user(required_permissions: list[str]):
 
         verifier = websocket.app.state.verifier
         tenant_id = websocket.query_params.get("x-tenant-id") or "master"
+        # The backend holds a guest token to its own conversation (GEN-182); API keys keep their current check
+        conversation_id = websocket.path_params.get("conversation_id") if access_token else None
 
         try:
             return await verifier.verify(
@@ -35,6 +37,7 @@ def require_authenticated_user(required_permissions: list[str]):
                 api_key,
                 required_permissions,
                 tenant_id,
+                conversation_id,
             )
         except AuthenticationError as exc:
             # Close the WebSocket with an auth-specific code before route handler runs

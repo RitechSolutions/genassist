@@ -9,6 +9,7 @@ from fastapi import APIRouter, Body, Depends, File, Form, HTTPException, Request
 from fastapi_injector import Injected
 
 from app.auth.dependencies import auth, permissions
+from app.auth.dependencies_conversations import auth_for_chat_file
 from app.core.config.settings import file_storage_settings
 from app.core.config.settings import settings as project_settings
 from app.core.exceptions.error_messages import ErrorKey
@@ -470,7 +471,7 @@ async def kb_upload_session_status(
     "/upload-chat-file",
     response_model=FileUploadResponse,
     dependencies=[
-        Depends(auth),
+        Depends(auth_for_chat_file),
     ]
 )
 async def upload_file_to_chat(

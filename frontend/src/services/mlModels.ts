@@ -22,9 +22,16 @@ export interface MLModelVersion {
   model_id: string;
   version_number: number;
   stage: "active" | "candidate" | "retired";
+  pkl_file_id?: string | null;
+  pkl_file?: string | null;
+  // The model file's name; null when it isn't known.
+  file_name?: string | null;
+  file_sha256?: string | null;
   model_type: string;
+  // In the order the model was trained on.
   features: string[];
   target_variable: string;
+  inference_params?: Record<string, unknown> | null;
   training_metrics?: Record<string, unknown> | null;
   source: "migration" | "training" | "upload" | "edit";
   trained_by_workflow_id?: string | null;

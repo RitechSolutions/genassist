@@ -125,6 +125,25 @@ def _same_file(values: dict, active: Optional[MLModelVersion]) -> bool:
     return not active.pkl_file_id and bool(values["pkl_file"]) and active.pkl_file == values["pkl_file"]
 
 
+def _local_file_name(version: Any) -> Optional[str]:
+    """The name a version's local file was registered under. Its own copy has a
+    random name, so a copy whose original path wasn't recorded has none."""
+    if version.source_pkl_file:
+        return os.path.basename(version.source_pkl_file)
+    if not version.pkl_file:
+        return None
+    path = resolve_model_path(version.pkl_file) or version.pkl_file
+    copies = os.path.join(os.path.abspath(VERSION_FILES_DIR), "")
+    return None if os.path.abspath(path).startswith(copies) else os.path.basename(path)
+
+
+def _as_uuid(value: Any) -> Optional[UUID]:
+    try:
+        return UUID(str(value))
+    except ValueError:
+        return None
+
+
 def remove_version_files(model_id: UUID) -> None:
     """Remove the local copies kept for a model's versions."""
     folder = os.path.join(VERSION_FILES_DIR, str(model_id))
@@ -504,6 +523,12 @@ class MLModelVersionsService:
 
     async def list_versions(self, model_id: UUID) -> List[MLModelVersion]:
         return await self.repository.list_for_model(model_id)
+
+    async def file_names(self, versions: List[MLModelVersion]) -> dict[UUID, Optional[str]]:
+        """Each version's file name by version id; None when it isn't known."""
+        file_ids = {v.id: _as_uuid(v.pkl_file_id) for v in versions if v.pkl_file_id}
+        names = await self.repository.uploaded_file_names({i for i in file_ids.values() if i is not None})
+        return {v.id: names.get(file_ids[v.id]) if v.pkl_file_id else _local_file_name(v) for v in versions}
 
     async def get_version(self, model_id: UUID, version_id: UUID) -> MLModelVersion:
         return await self.repository.get_for_model(model_id, version_id)
