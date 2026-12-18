@@ -171,10 +171,15 @@ def _endpoint_of(url: Optional[str]) -> frozenset[tuple[str, int]]:
 @functools.cache
 def _storage_endpoints() -> frozenset[tuple[str, int]]:
     """Host and port of the S3 endpoint boto3 builds file links with, resolved once from boto3's own settings."""
-    # Own session and unsigned, so it shares no boto3 state and looks up no credentials
-    client = boto3.session.Session().client(
-        "s3", region_name=file_storage_settings.AWS_REGION or None, config=Config(signature_version=UNSIGNED)
-    )
+    try:
+        # Own session and unsigned, so it shares no boto3 state and looks up no credentials
+        client = boto3.session.Session().client(
+            "s3", region_name=file_storage_settings.AWS_REGION or None, config=Config(signature_version=UNSIGNED)
+        )
+    except Exception as e:
+        # No store is known then, so no link gets the store's exception
+        logger.warning(f"No S3 storage endpoint, boto3 settings are invalid: {e}")
+        return frozenset()
     return _endpoint_of(client.meta.endpoint_url)
 
 
@@ -551,7 +556,7 @@ class AgentRAGServiceManager:
             suffix = self._reading_suffix(location, is_web_link, name)
             # Only a link the server built for a stored file may use the configured store, which can be internal
             is_store_link = is_web_link and location in store_links
-            store = _endpoint_of(location) & _storage_endpoints() if is_store_link else frozenset()
+            store = await _internal_store(location) if is_store_link else frozenset()
             content = await self._file_text(location, is_web_link, extractor, suffix, store)
         except (FileTooLargeToReadError, FileLinkNotAllowedError) as e:
             logger.warning(f"File {_without_query(location)} not read: {e}")
@@ -715,14 +720,29 @@ class _CheckedAddressBackend(httpcore.AsyncNetworkBackend):
         await self._backend.sleep(seconds)
 
 
-async def _checked_addresses(host: str, port: int, check: bool = True) -> List[str]:
-    """The addresses a host resolves to; refused when any of them is internal or otherwise blocked."""
+async def _resolved_addresses(host: str, port: int) -> List[str]:
+    """The addresses a host resolves to, looked up off the event loop."""
     loop = asyncio.get_running_loop()
     try:
         results = await loop.run_in_executor(None, socket.getaddrinfo, host, port, 0, socket.SOCK_STREAM)
     except socket.gaierror as e:
         raise httpcore.ConnectError(f"DNS resolution failed for {host!r}: {e}") from e
-    addresses = list(dict.fromkeys(sockaddr[0] for *_, sockaddr in results))
+    return list(dict.fromkeys(sockaddr[0] for *_, sockaddr in results))
+
+
+async def _internal_store(link: str) -> frozenset[tuple[str, int]]:
+    """The store a server-built link is on, if that store is internal; a public one needs no exception."""
+    # The first call loads botocore's endpoint data, so it runs off the event loop
+    store = _endpoint_of(link) & await asyncio.to_thread(_storage_endpoints)
+    for host, port in store:
+        if any(_is_blocked_ip(address) for address in await _resolved_addresses(host, port)):
+            return store
+    return frozenset()
+
+
+async def _checked_addresses(host: str, port: int, check: bool = True) -> List[str]:
+    """The addresses a host resolves to; refused when any of them is internal or otherwise blocked."""
+    addresses = await _resolved_addresses(host, port)
     blocked = [address for address in addresses if check and _is_blocked_ip(address)]
     if blocked or not addresses:
         logger.warning(f"Refused to download a file link from {host!r}: resolves to blocked address {blocked}")

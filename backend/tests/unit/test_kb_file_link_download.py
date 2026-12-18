@@ -409,8 +409,84 @@ def test_the_store_endpoint_is_the_one_boto3_resolves(endpoint_settings, endpoin
     assert _storage_endpoints() == frozenset({endpoint})
 
 
+def test_the_store_endpoint_can_come_from_the_aws_config_file(aws_settings, monkeypatch, tmp_path):
+    config_file = tmp_path / "config"
+    config_file.write_text(f"[default]\nendpoint_url = {STORE_ENDPOINT}\n")
+    monkeypatch.setenv("AWS_CONFIG_FILE", str(config_file))
+
+    assert _storage_endpoints() == frozenset({("minio.internal", 9000)})
+
+
 def test_without_an_endpoint_setting_the_store_is_aws_s3(aws_settings):
     assert [host.endswith(".amazonaws.com") for host, _ in _storage_endpoints()] == [True]
+
+
+@pytest.mark.parametrize(
+    "broken_setting",
+    [
+        pytest.param({"AWS_PROFILE": "missing"}, id="missing profile"),
+        pytest.param({"AWS_ENDPOINT_URL": "not a url"}, id="malformed endpoint"),
+    ],
+)
+def test_a_broken_aws_setting_leaves_no_store_instead_of_failing(broken_setting, aws_settings, monkeypatch):
+    for name, value in broken_setting.items():
+        monkeypatch.setenv(name, value)
+
+    assert _storage_endpoints() == frozenset()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("address", "store"),
+    [
+        pytest.param(STORE_ADDRESS, {("minio.internal", 9000)}, id="internal"),
+        pytest.param(PUBLIC_ADDRESS, set(), id="public"),
+    ],
+)
+async def test_only_a_store_on_an_internal_address_is_exempt_from_the_address_check(
+    address, store, aws_settings, monkeypatch
+):
+    monkeypatch.setenv("AWS_ENDPOINT_URL", STORE_ENDPOINT)
+    monkeypatch.setattr(manager_module.socket, "getaddrinfo", _resolves_to(address))
+
+    assert await manager_module._internal_store(STORE_LINK) == frozenset(store)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("endpoint_settings", "host"),
+    [
+        pytest.param({}, "s3.amazonaws.com", id="aws s3"),
+        pytest.param({"AWS_ENDPOINT_URL_S3": "https://objects.example.com"}, "objects.example.com", id="public store"),
+    ],
+)
+async def test_a_path_style_link_on_a_public_store_still_follows_a_redirect(
+    endpoint_settings, host, aws_settings, monkeypatch
+):
+    for name, value in endpoint_settings.items():
+        monkeypatch.setenv(name, value)
+    monkeypatch.setattr(manager_module.socket, "getaddrinfo", _resolves_to(PUBLIC_ADDRESS))
+    provider = S3StorageProvider(
+        {"AWS_BUCKET_NAME": "kb.files", "AWS_ACCESS_KEY_ID": "key", "AWS_SECRET_ACCESS_KEY": "secret"}
+    )
+    link = await provider.get_file_url("kb.files", "kb/hours.txt")
+    assert link.startswith(f"https://{host}/kb.files/")
+    hosts, service = [], _store()
+
+    def answer(request):
+        hosts.append(request.url.host)
+        if request.url.host == host:
+            return httpx.Response(307, headers={"location": link.replace(host, f"regional.{host}")})
+        return httpx.Response(200, content=b"Open 9am to 5pm")
+
+    transport = httpx.MockTransport(answer)
+    stored = {"file_url": link, "storage_provider": "s3", "original_file_name": "hours.txt"}
+    with patch.object(manager_module, "_checked_address_transport", new=lambda *_: transport):
+        results = await _load([stored], service, store_links=frozenset({link}))
+
+    assert hosts == [host, f"regional.{host}"]
+    assert service.add_document.await_args.args[1] == "Open 9am to 5pm"
+    assert "error" not in results[0]
 
 
 @pytest.mark.parametrize(
