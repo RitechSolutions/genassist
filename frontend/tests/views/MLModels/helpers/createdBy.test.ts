@@ -41,17 +41,47 @@ describe("versionCreatorLabel", () => {
 });
 
 describe("modelUserLabel", () => {
-  const model = { created_at: "2026-11-20T10:00:00Z", updated_at: "2026-12-17T10:00:00Z" };
+  const model = (over: Partial<Parameters<typeof modelUserLabel>[0]> = {}) => ({
+    created_at: "2026-11-20T10:00:00Z",
+    updated_at: "2026-12-17T10:00:00Z",
+    created_by: null,
+    created_by_name: null,
+    updated_by: null,
+    updated_by_name: null,
+    ...over,
+  });
 
   it("shows the user's name", () => {
-    expect(modelUserLabel(model, USER, "ben", "updated")).toBe("ben");
+    expect(modelUserLabel(model({ updated_by: USER, updated_by_name: "ben" }), "updated")).toBe("ben");
   });
 
   it("marks a blank creator on a model made before recording", () => {
-    expect(modelUserLabel(model, null, null, "created")).toBe("Unknown (before Dec 2026)");
+    expect(modelUserLabel(model(), "created")).toBe("Unknown (before Dec 2026)");
   });
 
   it("says Unknown for a blank editor after recording started", () => {
-    expect(modelUserLabel(model, null, null, "updated")).toBe("Unknown");
+    expect(modelUserLabel(model({ created_by: USER, created_by_name: "ann" }), "updated")).toBe("Unknown");
+  });
+
+  it("names the creator as last editor of a model nobody has changed since", () => {
+    const fresh = model({
+      created_at: "2026-12-18T12:27:32.529068Z",
+      updated_at: "2026-12-18T12:27:32.529069Z",
+      created_by: USER,
+      created_by_name: "ann",
+    });
+    expect(modelUserLabel(fresh, "updated")).toBe("ann");
+  });
+
+  it("keeps a recorded last editor on a model nobody has changed since", () => {
+    const fresh = model({
+      created_at: "2026-12-18T12:27:32Z",
+      updated_at: "2026-12-18T12:27:32Z",
+      created_by: USER,
+      created_by_name: "ann",
+      updated_by: USER,
+      updated_by_name: "ben",
+    });
+    expect(modelUserLabel(fresh, "updated")).toBe("ben");
   });
 });

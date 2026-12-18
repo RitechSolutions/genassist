@@ -652,13 +652,13 @@ const MLModelDetail: React.FC = () => {
           <Field label="Created">
             <span className="text-muted-foreground">
               {formatDateTime(model.created_at)}
-              {showVersions && ` · by ${modelUserLabel(model, model.created_by, model.created_by_name, "created")}`}
+              {showVersions && ` · by ${modelUserLabel(model, "created")}`}
             </span>
           </Field>
           <Field label="Last updated">
             <span className="text-muted-foreground">
               {formatDateTime(model.updated_at)}
-              {showVersions && ` · by ${modelUserLabel(model, model.updated_by, model.updated_by_name, "updated")}`}
+              {showVersions && ` · by ${modelUserLabel(model, "updated")}`}
             </span>
           </Field>
         </div>

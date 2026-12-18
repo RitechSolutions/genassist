@@ -28,13 +28,28 @@ export function versionCreatorLabel(
   return UNKNOWN_CREATOR;
 }
 
-/** Who created, or last changed, a model, for Model information. */
+// A new row records only its creator; its first save stamps both times
+// within the same moment.
+const SAME_SAVE_MS = 1000;
+
+function neverChanged(model: Pick<MLModel, "created_at" | "updated_at">): boolean {
+  if (!model.created_at || !model.updated_at) return false;
+  return Math.abs(Date.parse(model.updated_at) - Date.parse(model.created_at)) < SAME_SAVE_MS;
+}
+
+/**
+ * Who created, or last changed, a model, for Model information.
+ * A model nobody has changed since it was created was last saved by its creator.
+ */
 export function modelUserLabel(
-  model: Pick<MLModel, "created_at" | "updated_at">,
-  userId: string | null | undefined,
-  name: string | null | undefined,
+  model: Pick<MLModel, "created_at" | "updated_at" | "created_by" | "created_by_name" | "updated_by" | "updated_by_name">,
   which: "created" | "updated",
 ): string {
+  if (which === "updated" && !model.updated_by && neverChanged(model)) {
+    return modelUserLabel(model, "created");
+  }
+  const userId = which === "created" ? model.created_by : model.updated_by;
+  const name = which === "created" ? model.created_by_name : model.updated_by_name;
   if (name) return name;
   if (userId) return UNKNOWN_CREATOR;
   const date = which === "created" ? model.created_at : model.updated_at;
