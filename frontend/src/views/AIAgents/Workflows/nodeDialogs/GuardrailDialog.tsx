@@ -8,6 +8,7 @@ import {
   DEFAULT_BLOCKED_MESSAGE,
   HARM_CATEGORIES,
   guardrailLimitError,
+  usesJudge,
 } from "@/helpers/guardrailChecks";
 import {
   GuardrailCheckSettings,
@@ -51,6 +52,7 @@ export const GuardrailDialog: React.FC<Props> = (props) => {
     (topic) => topic.name.trim() && topic.definition.trim()
   );
   const limitError = guardrailLimitError(values);
+  const judgeMissing = usesJudge(values) && !values.providerId;
 
   const saveIfValid = () => {
     if (!topicsComplete) {
@@ -69,6 +71,14 @@ export const GuardrailDialog: React.FC<Props> = (props) => {
       });
       return;
     }
+    if (judgeMissing) {
+      toast({
+        title: "Judge model missing",
+        description: "Pick a judge model to run these checks.",
+        variant: "destructive",
+      });
+      return;
+    }
     handleSave();
   };
 
@@ -81,7 +91,7 @@ export const GuardrailDialog: React.FC<Props> = (props) => {
           </Button>
           <Button
             onClick={saveIfValid}
-            disabled={!topicsComplete || !!limitError}
+            disabled={!topicsComplete || !!limitError || judgeMissing}
           >
             <Save className="h-4 w-4 mr-2" />
             Save Changes
