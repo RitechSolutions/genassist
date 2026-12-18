@@ -111,6 +111,21 @@ def _known_values(
     return known[known_dates.notna()]
 
 
+def _coverage_with_shared_timestamps(
+    target: pd.Series, row_dates: pd.Series, row_ids: np.ndarray, row_groups: Optional[pd.Series]
+) -> float:
+    """Share of row_ids with any row exactly a week earlier in their group,
+    counting timestamps several rows share, which same_time_last_week leaves
+    empty. Enough coverage here, but not there, means shared timestamps are
+    what cost "same time last week"."""
+    known = _known_values(target, row_dates, row_groups)
+    wanted_dates = pd.DatetimeIndex(row_dates.reindex(row_ids).to_numpy())
+    if known.empty or len(wanted_dates) == 0:
+        return 0.0
+    keys = _series_keys(_group_values(row_groups, row_ids), wanted_dates - SEASONAL_LAG)
+    return float(keys.isin(known.index).mean())
+
+
 _NO_GROUP = "__genassist_no_group__"
 
 
@@ -168,9 +183,11 @@ def score_baseline(
                 if found.mean() >= MIN_SEASONAL_COVERAGE:
                     predictions = np.where(found, last_week, average)
                     method = SAME_TIME_LAST_WEEK
-                elif _known_values(full_target, row_dates, row_groups).index.has_duplicates:
-                    # Too few rows found because timestamps repeat (e.g. one row
-                    # per location per hour): a group column can fix that.
+                elif _coverage_with_shared_timestamps(full_target, row_dates, val_row_ids, row_groups) >= MIN_SEASONAL_COVERAGE:
+                    # The rows a week back exist, but on timestamps several rows
+                    # share (e.g. one row per location per hour): a group column
+                    # can fix that. A few repeated hours in data that is short of
+                    # a week back anyway are not the reason.
                     reason = REASON_SHARED_TIMESTAMPS if row_groups is None else REASON_SHARED_TIMESTAMPS_IN_GROUP
                 else:
                     reason = REASON_LOW_COVERAGE

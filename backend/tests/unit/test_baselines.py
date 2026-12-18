@@ -211,6 +211,27 @@ class TestScoreBaseline:
         assert result["method"] == "average"
         assert result["reason"] == baselines.REASON_LOW_COVERAGE
 
+    @pytest.mark.parametrize("duplicated", ["last hour", "first hour"])
+    def test_one_duplicated_hour_does_not_hide_low_coverage(self, duplicated):
+        """8 days of hourly data, most validation rows with no week before them,
+        and one record written twice: the reason is still the low coverage, not
+        shared timestamps, which a group column could not fix."""
+        df = _hourly(weeks=2).iloc[: 8 * 24]  # 8 days
+        row = len(df) - 1 if duplicated == "last hour" else 0
+        repeated = pd.concat([df, df.iloc[[row]]], ignore_index=True)
+        val_ids = np.arange(len(df) - 48, len(df))  # the last 2 days: only the last day has a week before it
+        result = baselines.score_baseline(
+            is_classification=False,
+            y_train=repeated["target"].iloc[: len(df) - 48],
+            y_val=repeated["target"].iloc[val_ids],
+            model_metrics={"rmse": 1.0},
+            full_target=repeated["target"],
+            row_dates=repeated["date"],
+            val_row_ids=val_ids,
+        )
+        assert result["method"] == "average"
+        assert result["reason"] == baselines.REASON_LOW_COVERAGE
+
     def test_without_dates_the_average_needs_no_reason(self):
         result = baselines.score_baseline(
             is_classification=False,
