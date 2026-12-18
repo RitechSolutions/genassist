@@ -8,9 +8,10 @@ from app.schemas.feature_flag import (
     FeatureFlagCreate,
     FeatureFlagUpdate,
     FeatureFlagRead,
+    FeatureFlagState,
 )
 from app.services.feature_flag import FeatureFlagService
-from app.auth.dependencies import auth, permissions
+from app.auth.dependencies import auth, permissions, require_user_session
 from app.core.permissions.constants import Permissions as P
 
 router = APIRouter()
@@ -21,6 +22,14 @@ router = APIRouter()
 )
 async def list_feature_flags(svc: FeatureFlagService = Injected(FeatureFlagService)):
     return await svc.get_all()
+
+# Read-only for every signed-in user, since the screens depend on it (GEN-145); keep above /{flag_id}.
+@router.get(
+    "/states", response_model=List[FeatureFlagState],
+    dependencies=[Depends(auth), Depends(require_user_session)]
+)
+async def list_feature_flag_states(svc: FeatureFlagService = Injected(FeatureFlagService)):
+    return await svc.get_states()
 
 @router.get(
     "/{flag_id}", response_model=FeatureFlagRead,

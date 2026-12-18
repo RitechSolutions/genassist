@@ -3468,6 +3468,40 @@
         ]
       }
     },
+    "/api/feature-flags/states": {
+      "get": {
+        "tags": [
+          "v1",
+          "FeatureFlags"
+        ],
+        "summary": "List Feature Flag States",
+        "operationId": "list_feature_flag_states_api_feature_flags_states_get",
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "items": {
+                    "$ref": "#/components/schemas/FeatureFlagState"
+                  },
+                  "type": "array",
+                  "title": "Response List Feature Flag States Api Feature Flags States Get"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "APIKeyHeader": []
+          },
+          {
+            "OAuth2PasswordBearer": []
+          }
+        ]
+      }
+    },
     "/api/feature-flags/{flag_id}": {
       "get": {
         "tags": [
@@ -39193,6 +39227,29 @@
           "id"
         ],
         "title": "FeatureFlagRead"
+      },
+      "FeatureFlagState": {
+        "properties": {
+          "key": {
+            "type": "string",
+            "title": "Key"
+          },
+          "val": {
+            "type": "string",
+            "title": "Val"
+          },
+          "is_active": {
+            "type": "integer",
+            "title": "Is Active"
+          }
+        },
+        "type": "object",
+        "required": [
+          "key",
+          "val",
+          "is_active"
+        ],
+        "title": "FeatureFlagState"
       },
       "FeatureFlagUpdate": {
         "properties": {

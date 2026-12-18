@@ -13,7 +13,7 @@ vi.mock("@/config/api", () => ({
 import { apiRequest } from "@/config/api";
 import {
   getFeatureFlags,
-  getFeatureFlagsForCurrentUser,
+  getFeatureFlagStates,
   getFeatureFlag,
   createFeatureFlag,
   updateFeatureFlag,
@@ -23,33 +23,22 @@ import {
 const mockApiRequest = vi.mocked(apiRequest);
 beforeEach(() => vi.clearAllMocks());
 
-describe("getFeatureFlagsForCurrentUser", () => {
-  const grantPermissions = (permissions: string[]) =>
-    vi.stubGlobal("localStorage", {
-      getItem: (key: string) => (key === "permissions" ? JSON.stringify(permissions) : null),
-    });
-
+describe("getFeatureFlagStates", () => {
   afterEach(() => vi.unstubAllGlobals());
 
-  it("gives users without the permission no flags and sends no request", async () => {
-    grantPermissions(["read:conversation", "read:dashboard"]);
-    expect(await getFeatureFlagsForCurrentUser()).toEqual([]);
-    expect(mockApiRequest).not.toHaveBeenCalled();
+  it("loads the states for a user who can't read the admin flag list", async () => {
+    vi.stubGlobal("localStorage", {
+      getItem: (key: string) => (key === "permissions" ? JSON.stringify(["read:template"]) : null),
+    });
+    const states = [{ key: "feature.templateMarketplace", val: "true", is_active: 1 }];
+    mockApiRequest.mockResolvedValue(states as never);
+    expect(await getFeatureFlagStates()).toEqual(states);
+    expect(mockApiRequest).toHaveBeenCalledWith("GET", "feature-flags/states");
   });
 
-  it("loads the flags for users holding the permission", async () => {
-    grantPermissions(["read:feature_flag"]);
-    const flags = [{ id: "1", key: "beta" }];
-    mockApiRequest.mockResolvedValue(flags as never);
-    expect(await getFeatureFlagsForCurrentUser()).toEqual(flags);
-    expect(mockApiRequest).toHaveBeenCalledWith("GET", "feature-flags/");
-  });
-
-  it("loads the flags for users with full access", async () => {
-    grantPermissions(["*"]);
-    mockApiRequest.mockResolvedValue([] as never);
-    await getFeatureFlagsForCurrentUser();
-    expect(mockApiRequest).toHaveBeenCalledTimes(1);
+  it("returns [] when the response is falsy", async () => {
+    mockApiRequest.mockResolvedValue(null as never);
+    expect(await getFeatureFlagStates()).toEqual([]);
   });
 });
 
