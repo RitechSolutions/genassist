@@ -7,6 +7,7 @@ from unittest.mock import AsyncMock, MagicMock, patch
 import pytest
 
 from app.core.utils.transcript_utils import VOICE_MESSAGE_PLACEHOLDER
+from app.modules.workflow.agents.sub_agents.graph import delegation_tool_name
 from app.modules.workflow.agents.sub_agents.models import SUB_AGENT_RESUME_KEY
 from app.modules.workflow.engine.nodes.agent_node import AgentNode
 from app.modules.workflow.engine.pii_anonymizer import PIIAnonymizer
@@ -129,16 +130,60 @@ async def test_a_tool_that_returns_its_result_directly_is_skipped_with_a_warning
     assert "ends the agent's turn" in annotate.call_args.kwargs["warnings"][0]
 
 
-@pytest.mark.asyncio
-async def test_a_sub_agent_hand_off_is_skipped_with_a_warning():
-    delegation = ([_Tool("request_task_child")], {"request_task_child": {"child_node_id": "child"}})
+def _sub_agent_attached(name: str):
+    """What the agent step builds for one attached sub-agent with this name"""
+    hand_over_tool = delegation_tool_name(name)
+    return [_Tool(hand_over_tool)], {hand_over_tool: {"child_node_id": "child"}}
 
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "written",
+    ["Order helper", "order helper", "order_helper", "request_task_order_helper"],
+    ids=["display name", "lower case", "snake case", "hand-over tool name"],
+)
+async def test_a_sub_agent_hand_off_is_skipped_with_a_warning(written):
     first_tool, annotate = await _process(
-        {"type": "ReActAgentLC", "firstTool": "request_task_child"}, delegation=delegation
+        {"type": "ReActAgentLC", "firstTool": written}, delegation=_sub_agent_attached("Order helper")
     )
 
     assert first_tool is None
-    assert "ends the agent's turn" in annotate.call_args.kwargs["warnings"][0]
+    warning = annotate.call_args.kwargs["warnings"][0]
+    assert f"'{written}'" in warning and "ends the agent's turn" in warning
+
+
+@pytest.mark.asyncio
+async def test_a_name_that_is_no_tool_and_no_sub_agent_is_still_reported_as_not_connected():
+    first_tool, annotate = await _process(
+        {"type": "ReActAgentLC", "firstTool": "Order lookup"}, delegation=_sub_agent_attached("Order helper")
+    )
+
+    assert first_tool is None
+    assert "not a tool connected to this agent" in annotate.call_args.kwargs["warnings"][0]
+
+
+@pytest.mark.asyncio
+async def test_a_tool_that_shares_a_sub_agents_name_is_still_called_first():
+    tools = [*TOOLS, _Tool("order_helper")]
+
+    first_tool, annotate = await _process(
+        {"type": "ReActAgentLC", "firstTool": "Order helper"},
+        tools=tools,
+        delegation=_sub_agent_attached("Order helper"),
+    )
+
+    assert first_tool == "order_helper"
+    annotate.assert_not_called()
+
+
+@pytest.mark.asyncio
+async def test_a_tool_named_like_a_hand_over_is_not_found_by_the_shorter_name():
+    tools = [*TOOLS, _Tool("request_task_order_helper")]
+
+    first_tool, annotate = await _process({"type": "ReActAgentLC", "firstTool": "Order helper"}, tools=tools)
+
+    assert first_tool is None
+    assert "not a tool connected to this agent" in annotate.call_args.kwargs["warnings"][0]
 
 
 @pytest.mark.asyncio

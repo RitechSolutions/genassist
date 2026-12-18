@@ -30,7 +30,7 @@ from app.modules.data.utils import FileTextExtractor
 from app.modules.data.utils.file_extractor import reads_extension
 from app.schemas.agent_knowledge import KBBase, KBRead
 
-from .load_result import FileLinkNotAllowedError, FileTooLargeToReadError, has_text
+from .load_result import EmbeddingFailedError, FileLinkNotAllowedError, FileTooLargeToReadError, has_text
 from .providers import KnowledgeSearchError, SearchResult
 from .providers.models import StoredDocument
 from .service import AgentRAGService, search_failure_reason
@@ -181,6 +181,16 @@ def _storage_endpoints() -> frozenset[tuple[str, int]]:
         logger.warning(f"No S3 storage endpoint, boto3 settings are invalid: {e}")
         return frozenset()
     return _endpoint_of(client.meta.endpoint_url)
+
+
+def _file_key(file_item: Any, location: Optional[str], is_web_link: bool) -> str:
+    """The part of a file's article id that names the file; an uploaded file kept behind a download link is named by its record, not the link."""
+    is_uploaded_link = isinstance(file_item, dict) and is_web_link
+    if not is_uploaded_link:
+        return location or ""
+    # Split by hand: a malformed link must fail only when it is read, not while its id is built
+    stored_name = (location or "").split("?", 1)[0].rsplit("/", 1)[-1]
+    return str(file_item.get("file_id") or stored_name)
 
 
 def _file_name(file_item: Any, location: Optional[str]) -> Optional[str]:
@@ -548,7 +558,7 @@ class AgentRAGServiceManager:
         """A file as a document to store, or as a not-indexed entry when it cannot be read."""
         location, is_web_link = _stored_location(file_item)
         name = _file_name(file_item, location)
-        document_id = f"KB:{kb_id}#file_{position}:{location or ''}"
+        document_id = f"KB:{kb_id}#file_{position}:{_file_key(file_item, location, is_web_link)}"
         if not location:
             logger.warning(f"File item {position} missing file_path or url: {file_item}")
             return _not_indexed(document_id, FILE_NOT_STORED_ERROR, name)
@@ -609,9 +619,12 @@ class AgentRAGServiceManager:
             "id": document_id,
             "kb_id": kb_id,
         }
-        result = await service.add_document(
-            document_id, document["content"], metadata, legra_finalize=getattr(item, "legra_finalize", False)
-        )
+        try:
+            result = await service.add_document(
+                document_id, document["content"], metadata, legra_finalize=getattr(item, "legra_finalize", False)
+            )
+        except EmbeddingFailedError as e:
+            return _not_indexed(document_id, str(e), name)
         return _named({"id": document_id, "result": result}, name)
 
     async def _remove_service(self, kb_id: str):

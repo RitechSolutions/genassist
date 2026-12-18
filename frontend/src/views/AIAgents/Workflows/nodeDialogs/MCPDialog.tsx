@@ -20,6 +20,7 @@ import {
 } from "@/components/select";
 import toast from "react-hot-toast";
 import { discoverMCPTools } from "@/services/mcp";
+import { isConnectionConfig } from "../utils/mcpConnection";
 
 type MCPDialogProps = BaseNodeDialogProps<MCPNodeData, MCPNodeData>;
 
@@ -32,7 +33,8 @@ export const MCPDialog: React.FC<MCPDialogProps> = (props) => {
   };
 
   const getInitialConnectionConfig = (): STDIOConnectionConfig | HTTPConnectionConfig => {
-    if (data.connectionConfig) {
+    // A block from a template or an imported file may have no connection, or a malformed one (GEN-146)
+    if (isConnectionConfig(data.connectionConfig)) {
       return data.connectionConfig;
     }
 
@@ -53,10 +55,10 @@ export const MCPDialog: React.FC<MCPDialogProps> = (props) => {
   );
 
   const [availableTools, setAvailableTools] = useState<MCPTool[]>(
-    data.availableTools || []
+    Array.isArray(data.availableTools) ? data.availableTools : []
   );
   const [whitelistedTools, setWhitelistedTools] = useState<string[]>(
-    data.whitelistedTools || []
+    Array.isArray(data.whitelistedTools) ? data.whitelistedTools : []
   );
   const [isLoadingTools, setIsLoadingTools] = useState(false);
 
@@ -157,7 +159,7 @@ export const MCPDialog: React.FC<MCPDialogProps> = (props) => {
     if (isOpen) {
       setConnectionType(data.connectionType || "http");
 
-      if (data.connectionConfig) {
+      if (isConnectionConfig(data.connectionConfig)) {
         setConnectionConfig(data.connectionConfig);
 
         if ("command" in data.connectionConfig) {
@@ -197,8 +199,8 @@ export const MCPDialog: React.FC<MCPDialogProps> = (props) => {
         }
       }
 
-      setAvailableTools(data.availableTools || []);
-      setWhitelistedTools(data.whitelistedTools || []);
+      setAvailableTools(Array.isArray(data.availableTools) ? data.availableTools : []);
+      setWhitelistedTools(Array.isArray(data.whitelistedTools) ? data.whitelistedTools : []);
     }
   }, [isOpen, data]);
 

@@ -7,20 +7,19 @@ import BaseNodeContainer from "../BaseNodeContainer";
 import nodeRegistry from "../../registry/nodeRegistry";
 import { NodeContentRow } from "../nodeContent";
 import { extractDynamicVariablesAsRecord } from "../../utils/helpers";
-
-export const MCP_NODE_TYPE = "mcpNode";
+import { MCP_NODE_TYPE, mcpConnectionSummary, trimmedText } from "../../utils/mcpConnection";
 
 function httpAuthSummary(cfg: HTTPConnectionConfig): string {
   const at = cfg.auth_type || "api_key";
   if (at === "none") return "None";
   if (at === "api_key") {
-    return cfg.api_key?.trim() ? "API key" : "API key (not set)";
+    return trimmedText(cfg.api_key) ? "API key" : "API key (not set)";
   }
-  const disc = cfg.oauth2_issuer_url?.trim() || "";
+  const disc = trimmedText(cfg.oauth2_issuer_url);
   if (disc) {
     return disc.length > 52 ? `${disc.slice(0, 50)}…` : disc;
   }
-  if (cfg.oauth2_token_url?.trim()) return "OAuth 2.0 (direct token URL)";
+  if (trimmedText(cfg.oauth2_token_url)) return "OAuth 2.0 (direct token URL)";
   return "OAuth 2.0 (incomplete)";
 }
 
@@ -51,31 +50,10 @@ const MCPNode: React.FC<NodeProps<MCPNodeData>> = ({
     }
   };
 
-  // Get connection info for display
-  const getConnectionInfo = () => {
-    if (data.connectionType === "stdio" && "command" in data.connectionConfig) {
-      return {
-        type: "STDIO",
-        value: data.connectionConfig.command + (data.connectionConfig.args ? ` ${data.connectionConfig.args.join(" ")}` : ""),
-      };
-    } else if ((data.connectionType === "http" || data.connectionType === "sse") && "url" in data.connectionConfig) {
-      return {
-        type: data.connectionType.toUpperCase(),
-        value: data.connectionConfig.url,
-      };
-    }
-    return {
-      type: "Not configured",
-      value: "",
-    };
-  };
-
-  const connectionInfo = getConnectionInfo();
-  const httpCfg =
-    (data.connectionType === "http" || data.connectionType === "sse") &&
-    "url" in data.connectionConfig
-      ? (data.connectionConfig as HTTPConnectionConfig)
-      : null;
+  // A block from a template has no connection or tool lists until it is set up
+  const connectionInfo = mcpConnectionSummary(data);
+  const httpCfg = connectionInfo.http;
+  const whitelistedCount = Array.isArray(data.whitelistedTools) ? data.whitelistedTools.length : 0;
 
   const nodeContent: NodeContentRow[] = [
     { label: "Description", value: data.description },
@@ -85,7 +63,7 @@ const MCPNode: React.FC<NodeProps<MCPNodeData>> = ({
       placeholder: "Not configured",
     },
     {
-      label: connectionInfo.type === "STDIO" ? "Command" : "Server URL",
+      label: data.connectionType === "stdio" ? "Command" : "Server URL",
       value: connectionInfo.value,
       placeholder: "Not configured",
     },
@@ -100,10 +78,7 @@ const MCPNode: React.FC<NodeProps<MCPNodeData>> = ({
       : []),
     {
       label: "Whitelisted Tools",
-      value:
-        data.whitelistedTools.length === 0
-          ? ""
-          : `${data.whitelistedTools.length} tool${data.whitelistedTools.length === 1 ? "" : "s"}`,
+      value: whitelistedCount === 0 ? "" : `${whitelistedCount} tool${whitelistedCount === 1 ? "" : "s"}`,
       placeholder: "None selected",
     },
     {
