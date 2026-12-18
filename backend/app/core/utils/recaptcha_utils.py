@@ -18,14 +18,17 @@ GLOBAL_SVC_ACCOUNT_SETTING = "GCP_SVC_ACCOUNT"
 AGENT_SVC_ACCOUNT_SETTING = "the agent's security setting gcp_svc_account"
 
 
-def _service_account_credentials(value: str, setting: str):
+def _service_account_credentials(value: Optional[str], setting: str):
     """
     Credentials from a base64-encoded service account JSON.
 
-    Raises AppException (RECAPTCHA_MISCONFIGURED, 503) when the value isn't
-    base64, isn't a JSON object, or isn't a service account. The log names the
-    setting to fix, never its value.
+    Raises AppException (RECAPTCHA_MISCONFIGURED, 503) when the value is unset
+    or empty, isn't base64, isn't a JSON object, or isn't a service account.
+    The log names the setting to fix, never its value.
     """
+    if not value or not value.strip():
+        logger.error("reCAPTCHA is enabled but %s is not set", setting)
+        raise AppException(error_key=ErrorKey.RECAPTCHA_MISCONFIGURED, status_code=503)
     try:
         info = json.loads(base64.b64decode(value.strip().encode("ascii")).decode("utf-8"))
         if not isinstance(info, dict):
@@ -111,20 +114,14 @@ def verify_recaptcha_token(
             "reCAPTCHA enabled but PROJECT_ID or SITE_KEY not configured")
         return True, 1.0, "reCAPTCHA not configured"
 
-    # A set but broken service account stops here with a clear error. An unset
-    # one keeps failing open in the try below, as before.
-    credentials = (
-        _service_account_credentials(gcp_svc_account_base64, svc_account_setting)
-        if gcp_svc_account_base64 and gcp_svc_account_base64.strip()
-        else None
-    )
+    # A missing or broken service account stops here with a clear error. It
+    # must not reach the fail-open try below, or any made-up token would pass.
+    credentials = _service_account_credentials(gcp_svc_account_base64, svc_account_setting)
 
     if not token:
         return False, 0.0, "No reCAPTCHA token provided"
 
     try:
-        if credentials is None:
-            raise ValueError(f"{svc_account_setting} is not set")
         client = recaptchaenterprise_v1.RecaptchaEnterpriseServiceClient(
             credentials=credentials)
 

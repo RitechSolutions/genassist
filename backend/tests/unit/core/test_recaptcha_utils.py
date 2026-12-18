@@ -1,5 +1,5 @@
 """verify_recaptcha_token: the service account is read only when reCAPTCHA is on,
-and a broken one gives a handled error that names the setting."""
+and a missing or broken one gives a handled error that names the setting."""
 import base64
 import json
 import logging
@@ -134,11 +134,27 @@ def test_enabled_without_project_or_site_key_still_fails_open(monkeypatch):
 
 
 @pytest.mark.parametrize("svc_account", [None, "", "  "])
-def test_enabled_with_unset_account_fails_open_as_before(monkeypatch, svc_account):
+@pytest.mark.parametrize("token", [None, "made-up-token"])
+def test_enabled_with_unset_account_fails_closed(monkeypatch, caplog, svc_account, token):
+    # Unset or empty (the .env.example default) must not let a made-up token
+    # through the fail-open path: it is a misconfiguration, like a broken one.
     _enable(monkeypatch, svc_account)
-    is_valid, score, reason = verify_recaptcha_token("tok")
-    assert (is_valid, score) == (True, 0.5)
-    assert "GCP_SVC_ACCOUNT is not set" in reason
+    with patch.object(recaptcha_utils.recaptchaenterprise_v1, "RecaptchaEnterpriseServiceClient") as client_cls:
+        with caplog.at_level(logging.ERROR, logger=recaptcha_utils.__name__):
+            with pytest.raises(AppException) as exc:
+                verify_recaptcha_token(token)
+    assert exc.value.error_key == ErrorKey.RECAPTCHA_MISCONFIGURED
+    assert exc.value.status_code == 503
+    assert "GCP_SVC_ACCOUNT is not set" in caplog.text
+    client_cls.assert_not_called()
+
+
+def test_enabled_with_unset_agent_and_global_account_fails_closed(monkeypatch):
+    _enable(monkeypatch, "")
+    agent = _agent(recaptcha_project_id="proj", recaptcha_site_key="site")
+    with pytest.raises(AppException) as exc:
+        verify_recaptcha_token("made-up-token", agent=agent)
+    assert exc.value.error_key == ErrorKey.RECAPTCHA_MISCONFIGURED
 
 
 # --- reCAPTCHA on, valid service account: unchanged --------------------------
