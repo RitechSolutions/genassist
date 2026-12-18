@@ -1,9 +1,11 @@
 """A knowledge base file link is downloaded only from an allowed address (GEN-128)."""
 
+import os
 import socket
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock, patch
 
+import boto3
 import httpcore
 import httpx
 import pytest
@@ -15,8 +17,10 @@ from app.modules.data.manager import (
     FILE_UNREADABLE_ERROR,
     AgentRAGServiceManager,
     _CheckedAddressBackend,
+    _endpoint_of,
     _storage_endpoints,
 )
+from app.modules.filemanager.providers.s3.provider import S3StorageProvider
 
 KB_ID = "4b1f0c3e-2d9a-4e57-9c11-8a6f2b7d5e10"
 PUBLIC_LINK = "https://files.example.com/9f3a-guide.txt?sig=abc"
@@ -230,12 +234,76 @@ STORE_LINK = "http://minio.internal:9000/genassist-bucket/kb/hours.txt?X-Amz-Sig
 
 
 @pytest.fixture
-def internal_store(monkeypatch):
-    """A self-hosted S3-compatible store on an internal address, set up as the backend's storage endpoint."""
-    monkeypatch.delenv("AWS_ENDPOINT_URL_S3", raising=False)
-    monkeypatch.delenv("AWS_ENDPOINT_URL", raising=False)
-    monkeypatch.setattr(manager_module.file_storage_settings, "AWS_S3_ENDPOINT_URL", STORE_ENDPOINT)
+def aws_settings(monkeypatch):
+    """boto3 sees only the endpoint settings a test sets, not this machine's environment or AWS config files."""
+    for name in [name for name in os.environ if name.startswith("AWS_")]:
+        monkeypatch.delenv(name)
+    monkeypatch.setenv("AWS_CONFIG_FILE", os.devnull)
+    monkeypatch.setenv("AWS_SHARED_CREDENTIALS_FILE", os.devnull)
+    monkeypatch.setattr(manager_module.file_storage_settings, "AWS_REGION", None)
+    # The default session keeps the config files it first read
+    monkeypatch.setattr(boto3, "DEFAULT_SESSION", None)
+    _storage_endpoints.cache_clear()
+    yield
+    _storage_endpoints.cache_clear()
+
+
+@pytest.fixture
+def internal_store(aws_settings, monkeypatch):
+    """A self-hosted S3-compatible store on an internal address, set up through AWS_ENDPOINT_URL only."""
+    monkeypatch.setenv("AWS_ENDPOINT_URL", STORE_ENDPOINT)
     monkeypatch.setattr(manager_module.socket, "getaddrinfo", _resolves_to(STORE_ADDRESS))
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "endpoint_settings",
+    [
+        pytest.param({"AWS_ENDPOINT_URL": STORE_ENDPOINT}, id="AWS_ENDPOINT_URL"),
+        pytest.param({"AWS_ENDPOINT_URL_S3": STORE_ENDPOINT}, id="AWS_ENDPOINT_URL_S3"),
+        pytest.param(
+            {"AWS_ENDPOINT_URL": "http://emulator.internal:4566", "AWS_ENDPOINT_URL_S3": STORE_ENDPOINT}, id="both"
+        ),
+    ],
+)
+async def test_a_file_on_an_internal_store_indexes_whichever_variable_points_boto3_at_it(
+    endpoint_settings, aws_settings, monkeypatch
+):
+    for name, value in endpoint_settings.items():
+        monkeypatch.setenv(name, value)
+    monkeypatch.setattr(manager_module.socket, "getaddrinfo", _resolves_to(STORE_ADDRESS))
+    provider = S3StorageProvider(
+        {"AWS_BUCKET_NAME": "genassist-bucket", "AWS_ACCESS_KEY_ID": "key", "AWS_SECRET_ACCESS_KEY": "secret"}
+    )
+    link = await provider.get_file_url("genassist-bucket", "kb/hours.txt")
+    store = httpcore.AsyncMockBackend([b"HTTP/1.1 200 OK\r\n", b"Content-Length: 15\r\n", b"\r\n", b"Open 9am to 5pm"])
+
+    async def store_answers(host, port, **kwargs):
+        return await store.connect_tcp(host, port)
+
+    connect = AsyncMock(side_effect=store_answers)
+    service = _store()
+    stored = {"file_url": link, "storage_provider": "s3", "original_file_name": "hours.txt"}
+
+    with patch.object(httpcore.AnyIOBackend, "connect_tcp", new=connect):
+        results = await _load([stored], service, store_links=frozenset({link}))
+
+    assert connect.await_args.args[:2] == (STORE_ADDRESS, 9000)
+    assert service.add_document.await_args.args[1] == "Open 9am to 5pm"
+    assert "error" not in results[0]
+
+
+@pytest.mark.asyncio
+async def test_a_server_built_link_that_is_not_on_the_store_endpoint_is_refused(internal_store):
+    connect = AsyncMock()
+    elsewhere = "http://files.minio.internal:9000/kb/hours.txt?X-Amz-Signature=abc"
+    stored = {"file_url": elsewhere, "storage_provider": "s3", "original_file_name": "hours.txt"}
+
+    with patch.object(httpcore.AnyIOBackend, "connect_tcp", new=connect):
+        results = await _load([stored], _store(), store_links=frozenset({elsewhere}))
+
+    connect.assert_not_awaited()
+    assert results[0]["error"] == FILE_LINK_NOT_ALLOWED
 
 
 @pytest.mark.asyncio
@@ -323,28 +391,38 @@ async def test_a_plain_link_to_the_configured_store_is_refused(internal_store):
     assert results[0]["error"] == FILE_LINK_NOT_ALLOWED
 
 
-def test_the_endpoint_for_every_aws_service_is_not_treated_as_the_store(monkeypatch):
-    monkeypatch.setattr(manager_module.file_storage_settings, "AWS_S3_ENDPOINT_URL", None)
-    monkeypatch.delenv("AWS_ENDPOINT_URL_S3", raising=False)
-    monkeypatch.setenv("AWS_ENDPOINT_URL", "http://emulator.internal:4566")
+@pytest.mark.parametrize(
+    ("endpoint_settings", "endpoint"),
+    [
+        ({"AWS_ENDPOINT_URL": "http://emulator.internal:4566"}, ("emulator.internal", 4566)),
+        ({"AWS_ENDPOINT_URL_S3": "https://Store.Internal"}, ("store.internal", 443)),
+        (
+            {"AWS_ENDPOINT_URL": "http://emulator.internal:4566", "AWS_ENDPOINT_URL_S3": "https://Store.Internal"},
+            ("store.internal", 443),
+        ),
+    ],
+)
+def test_the_store_endpoint_is_the_one_boto3_resolves(endpoint_settings, endpoint, aws_settings, monkeypatch):
+    for name, value in endpoint_settings.items():
+        monkeypatch.setenv(name, value)
 
-    assert _storage_endpoints() == frozenset()
+    assert _storage_endpoints() == frozenset({endpoint})
 
 
-def test_the_store_endpoint_is_read_from_boto3s_endpoint_variable(monkeypatch):
-    monkeypatch.setattr(manager_module.file_storage_settings, "AWS_S3_ENDPOINT_URL", None)
-    monkeypatch.delenv("AWS_ENDPOINT_URL", raising=False)
-    monkeypatch.setenv("AWS_ENDPOINT_URL_S3", "https://Store.Internal")
-
-    assert _storage_endpoints() == frozenset({("store.internal", 443)})
+def test_without_an_endpoint_setting_the_store_is_aws_s3(aws_settings):
+    assert [host.endswith(".amazonaws.com") for host, _ in _storage_endpoints()] == [True]
 
 
-def test_no_store_endpoint_is_allowed_when_none_is_set(monkeypatch):
-    monkeypatch.setattr(manager_module.file_storage_settings, "AWS_S3_ENDPOINT_URL", None)
-    monkeypatch.delenv("AWS_ENDPOINT_URL_S3", raising=False)
-    monkeypatch.delenv("AWS_ENDPOINT_URL", raising=False)
-
-    assert _storage_endpoints() == frozenset()
+@pytest.mark.parametrize(
+    ("link", "endpoint"),
+    [
+        ("https://Store.Internal/genassist-bucket/kb/hours.txt", {("store.internal", 443)}),
+        ("http://[fd00::7]:9000/genassist-bucket/kb/hours.txt", {("fd00::7", 9000)}),
+        ("http://minio.internal:99999/genassist-bucket/kb/hours.txt", set()),
+    ],
+)
+def test_a_link_names_the_host_and_port_it_connects_to(link, endpoint):
+    assert _endpoint_of(link) == endpoint
 
 
 @pytest.mark.parametrize(
