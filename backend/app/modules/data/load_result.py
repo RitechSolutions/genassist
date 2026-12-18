@@ -35,6 +35,16 @@ class FileLinkNotAllowedError(DocumentNotLoadedError):
         super().__init__(message)
 
 
+EMBEDDING_FAILED = "the embedding step failed"
+
+
+class EmbeddingFailedError(DocumentNotLoadedError):
+    """The embedding service gave no embeddings for the document's text, so it could not be stored for search."""
+
+    def __init__(self, message: str = EMBEDDING_FAILED):
+        super().__init__(message)
+
+
 class KnowledgeBaseUnavailableError(Exception):
     """The stores of the knowledge base could not be reached."""
 

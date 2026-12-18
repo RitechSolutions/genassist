@@ -40,6 +40,7 @@ from app.schemas.files_upload_direct import (
 )
 from app.services.app_settings import AppSettingsService
 from app.services.file_manager import FileManagerService
+from app.services.ml_models import MLModelsService
 from app.services.file_upload_session import FileUploadSessionService
 
 router = APIRouter()
@@ -277,8 +278,14 @@ async def delete_file(
     file_id: UUID,
     delete_from_storage: bool = True,
     service: FileManagerService = Injected(FileManagerService),
+    ml_models: MLModelsService = Injected(MLModelsService),
 ):
-    """Delete a file."""
+    """Delete a file. Refused (409) while an ML model or model version uses it."""
+    try:
+        file = await service.get_file_by_id(file_id)
+    except Exception as e:
+        raise AppException(ErrorKey.FILE_NOT_FOUND,404,f"File not found: {str(e)}")
+    await ml_models.ensure_file_not_used(file)
     try:
         await service.delete_file(file_id, delete_from_storage=delete_from_storage)
         return Response(status_code=status.HTTP_204_NO_CONTENT)

@@ -78,11 +78,9 @@ class AuthService:
             payload = jwt.decode(token, self.secret_key, algorithms=[self.algorithm])
 
             # --- typ enforcement ---------------------------------------------------
-            # Tokens minted before the typ claim was added will not have it.
-            # Accept those for backward compatibility, but reject tokens whose typ
-            # is present but does not match (e.g. an access token used on /refresh).
+            # Access and refresh tokens always carry typ; anything else (guest tokens too) is refused
             token_typ = payload.get("typ")
-            if token_typ is not None and token_typ != expected_typ:
+            if token_typ != expected_typ:
                 raise AppException(
                     status_code=401,
                     error_key=ErrorKey.COULD_NOT_VALIDATE_CREDENTIALS,
@@ -241,6 +239,7 @@ class AuthService:
                 "sub": f"guest:{conversation_id}",
                 "user_id": user_id,  # User ID from the API key used to start conversation
                 "type": "guest",
+                "typ": "guest",  # never accepted where an access or refresh token is expected
                 "tenant_id": tenant_id,
                 "agent_id": agent_id,
                 "conversation_id": conversation_id,
@@ -260,6 +259,14 @@ class AuthService:
                 error_obj=error,
                 status_code=401,
             )
+
+    def is_guest_token(self, token: str) -> bool:
+        """True for a valid, unexpired guest token; any other token answers False."""
+        try:
+            payload = jwt.decode(token, self.secret_key, algorithms=[self.algorithm])
+        except InvalidTokenError:
+            return False
+        return payload.get("type") == "guest"
 
     async def decode_guest_token(self, token: str) -> dict:
         """

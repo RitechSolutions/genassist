@@ -30,6 +30,8 @@ export interface NodeExecutionResult {
   nodeName: string;
   /** Settings of the Train Data Sources the output came from - see upstreamSourcesKey. */
   settingsKey?: string;
+  /** The values typed in the Test dialog for this output - see testInputToKeep. */
+  testInput?: Record<string, string>;
 }
 
 export interface WorkflowExecutionState {
@@ -70,7 +72,8 @@ export interface WorkflowExecutionContextType {
     output: Record<string, unknown> | string,
     nodeType: string,
     nodeName: string,
-    settingsKey?: string
+    settingsKey?: string,
+    testInput?: Record<string, string>
   ) => void;
   /** Record the node outputs of a whole-workflow run, replacing the previous run's. */
   recordRunOutputs: (outputs: Record<string, NodeExecutionResult>) => void;
@@ -131,7 +134,8 @@ export const WorkflowExecutionProvider: React.FC<
       output: Record<string, unknown>,
       nodeType: string,
       nodeName: string,
-      settingsKey?: string
+      settingsKey?: string,
+      testInput?: Record<string, string>
     ) => {
       setState((prevState) => {
         const newState = { ...prevState };
@@ -143,6 +147,7 @@ export const WorkflowExecutionProvider: React.FC<
           nodeType,
           nodeName,
           ...(settingsKey !== undefined && { settingsKey }),
+          ...(testInput !== undefined && { testInput }),
         };
 
         // Update session data for entry nodes (Chat Input / Webhook Trigger)

@@ -509,3 +509,108 @@ describe("sendMessage over a streamed response", () => {
     expect((error as { response?: unknown }).response).toBeUndefined();
   });
 });
+
+describe("a chat whose socket joined its room after the reply went out", () => {
+  const reply = {
+    id: "m-4",
+    speaker: "agent",
+    text: "Hi there",
+    type: "message",
+    create_time: NOW_MS / 1000,
+    start_time: NOW_MS / 1000 - 1,
+    end_time: NOW_MS / 1000,
+    sequence_number: 4,
+  };
+  const savedTurn = {
+    id: CONVERSATION_ID,
+    messages: [{ id: "m-3", speaker: "customer", text: "Hello again", sequence_number: 3 }, reply],
+  };
+
+  const createSocketService = () => {
+    const service = new ChatService(BASE_URL, "wss://ws.example.test", API_KEY, undefined, undefined, undefined, true, false);
+    const shown: ChatMessage[] = [];
+    service.setMessageHandler((message) => shown.push(message));
+    return { service, agentReplies: () => shown.filter((message) => message.speaker === "agent") };
+  };
+
+  beforeEach(() => {
+    saveConversation({ welcomeData: { imageUrl: "https://cdn.example.test/welcome.png" } });
+  });
+
+  it("shows the reply from the update response", async () => {
+    const { service, agentReplies } = createSocketService();
+    fetchMock.mockResolvedValueOnce(
+      new Response(JSON.stringify(savedTurn), { status: 200, headers: { "content-type": "application/json" } }),
+    );
+
+    await service.sendMessage("Hello again");
+
+    expect(agentReplies()).toEqual([expect.objectContaining({ message_id: "m-4", text: "Hi there" })]);
+  });
+
+  it("shows the reply to a voice message from the update response", async () => {
+    const { service, agentReplies } = createSocketService();
+    mockedAxios.patch.mockResolvedValueOnce({ data: savedTurn });
+
+    await service.sendAudioMessage(new Blob(["voice"]), "webm");
+
+    expect(agentReplies()).toEqual([expect.objectContaining({ message_id: "m-4", text: "Hi there" })]);
+  });
+
+  it("keeps the server's time on a reply read from the response", async () => {
+    const { service, agentReplies } = createSocketService();
+    const isoReply = { ...reply, create_time: "2026-01-15T11:59:58Z" };
+    mockedAxios.patch.mockResolvedValueOnce({ data: { ...savedTurn, messages: [savedTurn.messages[0], isoReply] } });
+
+    await service.sendAudioMessage(new Blob(["voice"]), "webm");
+
+    expect(agentReplies()[0].create_time).toBe(Date.parse("2026-01-15T11:59:58Z") / 1000);
+  });
+
+  it("shows nothing again on a turn the agent did not answer", async () => {
+    const { service, agentReplies } = createSocketService();
+    const unansweredTurn = { ...savedTurn, messages: [{ ...reply, sequence_number: 2 }, savedTurn.messages[0]] };
+    fetchMock.mockResolvedValueOnce(
+      new Response(JSON.stringify(unansweredTurn), { status: 200, headers: { "content-type": "application/json" } }),
+    );
+
+    await service.sendMessage("Hello again");
+
+    expect(agentReplies()).toEqual([]);
+  });
+
+  it("does not show a reply after the visitor resets the chat while waiting for it", async () => {
+    const { service, agentReplies } = createSocketService();
+    let respond!: (response: Response) => void;
+    fetchMock.mockReturnValueOnce(new Promise<Response>((resolve) => (respond = resolve)));
+
+    const sending = service.sendMessage("Hello again");
+    service.resetChatConversation();
+    respond(new Response(JSON.stringify(savedTurn), { status: 200, headers: { "content-type": "application/json" } }));
+    await sending;
+
+    expect(agentReplies()).toEqual([]);
+  });
+
+  it("reads the agent's saved messages with their server ids", async () => {
+    const { service } = createSocketService();
+    mockedAxios.get.mockResolvedValueOnce({
+      data: {
+        status: "takeover",
+        messages: [
+          { ...reply, id: "m-2", create_time: "2026-01-15T11:59:00Z" },
+          { id: "m-5", speaker: "", text: "", type: "takeover", start_time: 0, end_time: 0 },
+          { ...reply, id: "m-6", text: "A supervisor here" },
+        ],
+      },
+    });
+
+    const saved = await service.fetchAgentMessages();
+
+    expect(saved.map(({ message_id, speaker, text }) => ({ message_id, speaker, text }))).toEqual([
+      { message_id: "m-2", speaker: "agent", text: "Hi there" },
+      { message_id: "m-6", speaker: "agent", text: "A supervisor here" },
+    ]);
+    expect(saved[0].create_time).toBe(Date.parse("2026-01-15T11:59:00Z") / 1000);
+  });
+});

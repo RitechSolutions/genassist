@@ -38,7 +38,9 @@ def describe_exception(e: Exception) -> str:
     actual cause.
     """
     if isinstance(e, AppException):
-        return e.error_detail.strip() if e.error_detail and e.error_detail.strip() else get_error_message(e.error_key)
+        return e.error_detail.strip() if e.error_detail and e.error_detail.strip() else get_error_message(
+            e.error_key, error_variables=e.error_variables
+        )
     return str(e)
 
 
