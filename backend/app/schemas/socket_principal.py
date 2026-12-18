@@ -11,3 +11,4 @@ class SocketPrincipal:
     user_id: UUID
     permissions: list[str]
     tenant_id: str | None = None  # Tenant identifier for multi-tenant support
+    guest: dict | None = None  # the decoded guest token, when a widget guest connected
