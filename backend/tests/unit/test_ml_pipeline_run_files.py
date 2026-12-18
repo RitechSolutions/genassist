@@ -13,6 +13,8 @@ from uuid import uuid4
 
 import pytest
 
+from app.core.exceptions.error_messages import ErrorKey
+from app.core.exceptions.exception_classes import AppException
 from app.db.models.ml_model_pipeline import ArtifactType, PipelineRunStatus
 from app.services import ml_pipeline_run_files as run_files
 from app.services.ml_model_pipeline import MLModelPipelineArtifactService
@@ -95,12 +97,19 @@ def _repository(records=()):
     return repository
 
 
-def _service(run, records):
+def _flags(on=True):
+    """A fake feature switch service: workflow.mlRedesign on or off."""
+    flags = MagicMock()
+    flags.is_enabled = AsyncMock(return_value=on)
+    return flags
+
+
+def _service(run, records, switch_on=True):
     artifacts = MagicMock()
     artifacts.get_by_run_id = AsyncMock(side_effect=records)
     runs = MagicMock()
     runs.get_by_id = AsyncMock(return_value=run)
-    return MLModelPipelineArtifactService(artifacts, runs)
+    return MLModelPipelineArtifactService(artifacts, runs, _flags(switch_on))
 
 
 def _record():
@@ -505,3 +514,74 @@ async def test_a_runs_file_downloads_when_train_is_a_linked_volume(volume, tmp_p
     with pytest.raises(HTTPException) as exc_info:
         await routes.download_artifact(model_id, run_id, uuid4(), service=service)
     assert exc_info.value.status_code == 404
+
+
+class TestBehindTheMlSwitch:
+    """GEN-172: the run files list is part of the ML redesign. With
+    workflow.mlRedesign off a run lists no files and none download, as before
+    the release; with it on they list and download as before."""
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("scan_missing", [False, True])
+    async def test_with_the_switch_off_a_run_lists_no_files_and_is_not_scanned(self, scan_missing):
+        model_id = uuid4()
+        run = SimpleNamespace(model_id=model_id, status=PipelineRunStatus.COMPLETED)
+        service = _service(run, [[_record()]], switch_on=False)
+        with patch.object(run_files, "record_run_files", AsyncMock()) as record:
+            assert await service.get_by_run_id(model_id, uuid4(), scan_missing=scan_missing) == []
+        record.assert_not_awaited()
+        service.artifact_repository.get_by_run_id.assert_not_awaited()
+        service.flags.is_enabled.assert_awaited_once_with("workflow.mlRedesign")
+
+    @pytest.mark.asyncio
+    async def test_with_the_switch_on_a_runs_recorded_files_list(self):
+        model_id = uuid4()
+        run = SimpleNamespace(model_id=model_id, status=PipelineRunStatus.COMPLETED)
+        service = _service(run, [[_record()]])
+        assert [a.artifact_name for a in await service.get_by_run_id(model_id, uuid4())] == ["model.pkl"]
+
+    @pytest.mark.asyncio
+    async def test_another_models_run_is_still_not_found_with_the_switch_off(self):
+        run = SimpleNamespace(model_id=uuid4(), status=PipelineRunStatus.COMPLETED)
+        service = _service(run, [[_record()]], switch_on=False)
+        with pytest.raises(AppException) as exc_info:
+            await service.get_by_run_id(uuid4(), uuid4())
+        assert exc_info.value.error_key == ErrorKey.NOT_FOUND
+
+    @pytest.mark.asyncio
+    async def test_a_switch_that_cant_be_read_hides_the_files(self):
+        model_id = uuid4()
+        run = SimpleNamespace(model_id=model_id, status=PipelineRunStatus.COMPLETED)
+        service = _service(run, [[_record()]])
+        service.flags.is_enabled = AsyncMock(side_effect=RuntimeError("database down"))
+        assert await service.get_by_run_id(model_id, uuid4()) == []
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("switch_on", [False, True])
+    async def test_a_runs_file_downloads_only_with_the_switch_on(self, volume, switch_on):
+        from fastapi import HTTPException
+
+        from app.api.v1.routes import ml_model_pipeline as routes
+
+        run_id, model_id = uuid4(), uuid4()
+        csv = _write(volume / "train" / f"pipeline_run_{run_id}" / "data.csv", b"a,b\n1,2\n")
+        record = SimpleNamespace(
+            id=uuid4(), pipeline_run_id=run_id, artifact_type=ArtifactType.DATA,
+            artifact_path=str(csv), artifact_name="data.csv", file_size=8,
+            created_at=datetime(2026, 12, 10, tzinfo=timezone.utc), updated_at=datetime(2026, 12, 10, tzinfo=timezone.utc),
+        )
+        artifacts = MagicMock()
+        artifacts.get_by_id = AsyncMock(return_value=record)
+        runs = MagicMock()
+        runs.get_by_id = AsyncMock(return_value=SimpleNamespace(model_id=model_id, status=PipelineRunStatus.COMPLETED))
+        service = MLModelPipelineArtifactService(artifacts, runs, _flags(switch_on))
+
+        if switch_on:
+            response = await routes.download_artifact(model_id, run_id, record.id, service=service)
+            assert response.status_code == 200
+            assert os.path.realpath(response.path) == os.path.realpath(csv)
+        else:
+            with pytest.raises(HTTPException) as exc_info:
+                await routes.download_artifact(model_id, run_id, record.id, service=service)
+            assert exc_info.value.status_code == 404
+            artifacts.get_by_id.assert_not_awaited()

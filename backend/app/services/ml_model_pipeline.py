@@ -25,6 +25,7 @@ from app.schemas.ml_model_pipeline import (
 from app.core.exceptions.error_messages import ErrorKey
 from app.core.exceptions.exception_classes import AppException
 from app.db.models.ml_model_pipeline import PipelineRunStatus as PipelineRunStatusEnum
+from app.services.feature_flag import ML_REDESIGN_FLAG, FeatureFlagService
 from app.services.ml_model_versions import VersionOrigin
 from app.services.ml_models import (
     MLModelsService,
@@ -506,9 +507,22 @@ class MLModelPipelineArtifactService:
         self,
         artifact_repository: MLModelPipelineArtifactRepository,
         run_repository: MLModelPipelineRunRepository,
+        flags: FeatureFlagService,
     ):
         self.artifact_repository = artifact_repository
         self.run_repository = run_repository
+        self.flags = flags
+
+    async def _files_shown(self) -> bool:
+        """The run files list (GEN-88) is part of the ML redesign (GEN-172):
+        with the switch off a run lists no files and none download, as before
+        the release. Runs still record their files when they finish, so they
+        show once the switch is turned on. A switch that can't be read is off."""
+        try:
+            return await self.flags.is_enabled(ML_REDESIGN_FLAG)
+        except Exception:
+            logger.warning("Could not read the %s switch; hiding the run's files", ML_REDESIGN_FLAG, exc_info=True)
+            return False
 
     async def get_by_run_id(
         self, model_id: UUID, run_id: UUID, scan_missing: bool = False
@@ -524,6 +538,8 @@ class MLModelPipelineArtifactService:
         run = await self.run_repository.get_by_id(run_id)
         if run.model_id != model_id:
             raise AppException(error_key=ErrorKey.NOT_FOUND)
+        if not await self._files_shown():
+            return []
 
         artifacts = await self.artifact_repository.get_by_run_id(run_id)
         if scan_missing and not artifacts and run.status in _FINISHED_RUN_STATUSES:
@@ -546,6 +562,9 @@ class MLModelPipelineArtifactService:
         # Validate run exists and belongs to model
         run = await self.run_repository.get_by_id(run_id)
         if run.model_id != model_id:
+            raise AppException(error_key=ErrorKey.NOT_FOUND)
+        # Not listed with the switch off, so not served either (GEN-172).
+        if not await self._files_shown():
             raise AppException(error_key=ErrorKey.NOT_FOUND)
 
         artifact = await self.artifact_repository.get_by_id(artifact_id)
