@@ -421,3 +421,35 @@ async def test_the_model_and_its_versions_name_who_created_them(sessions):
     assert (read.created_by, read.created_by_name) == (user, name)
     assert (read.updated_by, read.updated_by_name) == (user, name)
     assert [(v.created_by, v.created_by_name) for v in listed] == [(user, name), (user, name)]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("removal", ["is_active = 0", "is_deleted = 1"], ids=["deactivated", "deleted"])
+async def test_a_removed_creator_keeps_their_name(sessions, removal):
+    import sqlalchemy as sa
+    from app.auth.utils import run_as_user
+
+    user, user_type = uuid.uuid4(), uuid.uuid4()
+    name = f"gone-{user.hex[:8]}"
+    async with sessions() as session:
+        await session.execute(
+            sa.text("INSERT INTO user_types (id, name, is_deleted) VALUES (:id, :name, 0)"),
+            {"id": user_type, "name": f"type-{user_type.hex[:8]}"},
+        )
+        await session.execute(
+            sa.text(
+                "INSERT INTO users (id, username, email, hashed_password, user_type_id, is_active, is_deleted) "
+                "VALUES (:id, :name, :email, 'x', :type, 1, 0)"
+            ),
+            {"id": user, "name": name, "email": f"{name}@example.com", "type": user_type},
+        )
+        await session.commit()
+        with run_as_user(user):
+            service, versions, model = await _model_with_two_versions(session)
+        await session.execute(sa.text(f"UPDATE users SET {removal} WHERE id = :id"), {"id": user})
+        await session.commit()
+        read = await get_ml_model(model.id, service=service)
+        listed = await list_ml_model_versions(model.id, service=service, versions=versions)
+
+    assert (read.created_by_name, read.updated_by_name) == (name, name)
+    assert [v.created_by_name for v in listed] == [name, name]

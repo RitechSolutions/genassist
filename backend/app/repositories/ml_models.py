@@ -189,5 +189,9 @@ class MLModelsRepository(DbRepository[MLModel]):
         ids = list({u for u in user_ids if u is not None})
         if not ids:
             return {}
-        result = await self.db.execute(select(UserModel.id, UserModel.username).where(UserModel.id.in_(ids)))
+        result = await self.db.execute(
+            select(UserModel.id, UserModel.username)
+            .where(UserModel.id.in_(ids))
+            .execution_options(include_deleted=True)
+        )
         return {row.id: row.username for row in result.all()}
