@@ -27,6 +27,7 @@ import {
   buildReadStateStorageKey,
   removeStoredConversationData,
 } from "../utils/conversationStorage";
+import { readUuidV7TimeMs } from "../utils/serverClock";
 
 /**
  * Merge two read-state snapshots, keeping the furthest (monotonic) marker per role
@@ -115,23 +116,27 @@ export function mergeRestoredMessages(stored: ChatMessage[], current: ChatMessag
   return [...stored, ...current.filter((message) => !isAlreadyStored(message))];
 }
 
-/** Adds the saved messages the chat does not show yet, matched by server id and placed by sequence number. */
-export function mergeMissingMessages(shown: ChatMessage[], saved: ChatMessage[]): ChatMessage[] {
+/** When the server created a message: the time in its id, else its time on this device moved to the server clock. */
+const serverTimeMs = (message: ChatMessage, clockOffsetMs: number): number =>
+  (message.message_id ? readUuidV7TimeMs(message.message_id) : null) ?? message.create_time * 1000 + clockOffsetMs;
+
+/** Appends the saved messages that are newer than every message the chat shows. */
+export function mergeMissingMessages(shown: ChatMessage[], saved: ChatMessage[], clockOffsetMs = 0): ChatMessage[] {
+  const newestShownMs = shown.reduce((newest, message) => {
+    const time = serverTimeMs(message, clockOffsetMs);
+    return Number.isFinite(time) ? Math.max(newest, time) : newest;
+  }, -Infinity);
+  // Nothing to compare with, as when the stored history is lost
+  if (newestShownMs === -Infinity) return shown;
   const shownIds = new Set(shown.map((message) => message.message_id).filter(Boolean));
-  const missing = saved.filter((message) => message.message_id && !shownIds.has(message.message_id));
-  if (missing.length === 0) return shown;
-  const merged = [...shown];
-  for (const message of missing) {
-    // Before the first shown message saved after it, such as a visitor message sent meanwhile
-    const savedLater = merged.findIndex(
-      (other) =>
-        other.sequence_number !== undefined &&
-        message.sequence_number !== undefined &&
-        other.sequence_number > message.sequence_number,
-    );
-    merged.splice(savedLater === -1 ? merged.length : savedLater, 0, message);
-  }
-  return merged;
+  // Older ones are left out: without the stored history they would show without the visitor's messages
+  const missing = saved.filter(
+    (message) =>
+      message.message_id &&
+      !shownIds.has(message.message_id) &&
+      serverTimeMs(message, clockOffsetMs) > newestShownMs,
+  );
+  return missing.length > 0 ? [...shown, ...missing] : shown;
 }
 
 /**
@@ -313,7 +318,7 @@ export const useChat = ({
       const saved = await service.fetchAgentMessages();
       const isSameConversation =
         service === chatServiceRef.current && service.getConversationId() === joinedConversationId;
-      if (isSameConversation) setMessages((shown) => mergeMissingMessages(shown, saved));
+      if (isSameConversation) setMessages((shown) => mergeMissingMessages(shown, saved, service.getClockOffsetMs()));
     } catch {
       // Best effort: the socket still delivers what is sent from now on
     }

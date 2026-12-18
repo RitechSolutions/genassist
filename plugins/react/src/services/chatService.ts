@@ -753,6 +753,10 @@ export class ChatService {
     return this.isFinalized;
   }
 
+  getClockOffsetMs(): number {
+    return this.clockOffsetMs;
+  }
+
   hasExpiredGuestToken(): boolean {
     return this.guestToken !== null && isGuestTokenExpired(this.guestToken, this.serverNowMs());
   }
@@ -1114,7 +1118,6 @@ export class ChatService {
               speaker: "agent",
               text: messageData.text,
               message_id: messageData.message_id || messageData.id,
-              sequence_number: messageData.sequence_number,
               type: messageData.type,
             };
 
@@ -1560,7 +1563,6 @@ export class ChatService {
         speaker: "agent",
         text: m.text,
         type: m.type,
-        sequence_number: m.sequence_number,
         feedback: m.feedback,
       }));
   }
