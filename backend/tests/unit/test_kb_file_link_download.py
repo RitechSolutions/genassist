@@ -95,6 +95,9 @@ def _resolves_to(address):
         "http://[64:ff9b::7f00:1]/notes.txt",
         "http://[64:ff9b::a9fe:a9fe]/latest/meta-data/",
         "http://[2002:7f00:1::]/notes.txt",
+        "http://[::ffff:0:7f00:1]/notes.txt",
+        "http://[::ffff:0:a9fe:a9fe]/latest/meta-data/",
+        "http://[::ffff:0:a00:1]/notes.txt",
     ],
 )
 async def test_a_link_to_an_internal_address_is_not_downloaded_and_the_save_reports_it(link):
@@ -503,14 +506,24 @@ def test_a_link_names_the_host_and_port_it_connects_to(link, endpoint):
 
 @pytest.mark.parametrize(
     "address",
-    ["64:ff9b::7f00:1", "64:ff9b::a9fe:a9fe", "64:ff9b::a00:5", "64:ff9b:1::808:808", "::7f00:1", "2002:a9fe:a9fe::"],
+    [
+        "64:ff9b::7f00:1",
+        "64:ff9b::a9fe:a9fe",
+        "64:ff9b::a00:5",
+        "64:ff9b:1::808:808",
+        "::7f00:1",
+        "2002:a9fe:a9fe::",
+        "::ffff:0:7f00:1",
+        "::ffff:0:a9fe:a9fe",
+        "::ffff:0:a00:1",
+    ],
 )
 def test_an_internal_ipv4_address_inside_ipv6_is_blocked(address):
     assert _is_blocked_ip(address)
 
 
 # 6to4 (2002::/16) is left out: from Python 3.12.4 on it is never global, so it is always blocked
-@pytest.mark.parametrize("address", ["64:ff9b::808:808", "2606:4700::1111", "8.8.8.8"])
+@pytest.mark.parametrize("address", ["64:ff9b::808:808", "::ffff:0:808:808", "2606:4700::1111", "8.8.8.8"])
 def test_a_public_address_is_not_blocked(address):
     assert not _is_blocked_ip(address)
 

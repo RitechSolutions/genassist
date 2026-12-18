@@ -43,6 +43,7 @@ class FetchResult:
 # IPv6 ranges that carry an IPv4 address in their last 32 bits and can reach it through a translator
 _EMBEDDED_IPV4_NETWORKS = (
     ipaddress.ip_network("64:ff9b::/96"),  # NAT64 well-known prefix
+    ipaddress.ip_network("::ffff:0:0:0/96"),  # SIIT IPv4-translated; Python counts it as global
     ipaddress.ip_network("::/96"),  # IPv4-compatible (deprecated)
 )
 # NAT64 local-use prefix: translated by the operator's own network, so never treated as public
@@ -50,7 +51,7 @@ _NAT64_LOCAL_USE = ipaddress.ip_network("64:ff9b:1::/48")
 
 
 def _embedded_ipv4(ip: ipaddress.IPv4Address | ipaddress.IPv6Address) -> ipaddress.IPv4Address | None:
-    """The IPv4 address an IPv6 address reaches through mapping, 6to4 or NAT64; None when it carries none."""
+    """The IPv4 address an IPv6 address reaches through mapping, 6to4, NAT64 or SIIT; None when it carries none."""
     if ip.version != 6:
         return None
     if ip.ipv4_mapped or ip.sixtofour:
