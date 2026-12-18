@@ -61,7 +61,12 @@ export function FormFieldRenderer({
         return (
           <Select
             value={(value ?? "") as string}
-            onValueChange={(val) => onChange(field.name, val)}
+            // An option can never be "": Radix sends "" from its hidden native
+            // select when the value isn't one of the options it has yet (e.g.
+            // right after the options change), which would clear the field.
+            onValueChange={(val) => {
+              if (val !== "") onChange(field.name, val);
+            }}
             disabled={disabled}
           >
             <SelectTrigger className="w-full">

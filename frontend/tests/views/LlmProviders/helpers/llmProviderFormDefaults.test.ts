@@ -177,9 +177,24 @@ describe('connectionDefaults', () => {
     );
     expect(defaults).toEqual({});
   });
+
+  // An empty select reports "" right after a Type switch: it was never picked.
+  it('fills a select that holds an empty string', () => {
+    expect(connectionDefaults(OPENAI_FIELDS, { model: '' }).model).toBe('gpt-3.5-turbo');
+  });
+
+  it('leaves an emptied text field alone', () => {
+    expect(connectionDefaults(OLLAMA_FIELDS, { base_url: '', model: '' })).toEqual({});
+  });
 });
 
 describe('fillConnectionData', () => {
+  it('fills the new type\'s default model after a Type switch reported an empty model', () => {
+    const filled = fillConnectionData({ model: '' }, OPENAI_FIELDS);
+    expect(filled.connectionData.model).toBe('gpt-3.5-turbo');
+    expect(filled.model).toBe('gpt-3.5-turbo');
+  });
+
   it('returns the same object when nothing is missing', () => {
     const current = { api_key: 'enc', model: 'gpt-4o', temperature: 0.2, max_tokens: 100 };
     const filled = fillConnectionData(current, OPENAI_FIELDS, 'gpt-4o');

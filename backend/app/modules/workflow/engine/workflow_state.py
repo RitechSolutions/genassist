@@ -15,6 +15,8 @@ from typing import Any, Dict, Optional, Union
 import pandas as pd
 
 from app.core.config.llm_pricing import canonical_prompt_tokens
+from app.core.exceptions.error_messages import ErrorKey
+from app.core.exceptions.exception_classes import AppException
 from app.core.utils.llm_usage_utils import BUILDER_TEST_RUN_PURPOSE, extract_cache_tokens, is_usage_metadata_missing
 from app.modules.workflow.agents.memory import (
     BaseConversationMemory,
@@ -248,7 +250,7 @@ class WorkflowState:
             initial_values: Dictionary with dot notation keys
         """
         # Create a copy of items to avoid "dictionary changed size during iteration" error
-        for key_path, value in list(initial_values.items()):
+        for key_path, value in sorted(initial_values.items(), key=lambda item: item[0].count(".")):
             self._set_nested_value(key_path, value)
 
     def _set_nested_value(self, key_path: str, value: Any) -> None:
@@ -260,28 +262,35 @@ class WorkflowState:
         """
         keys = key_path.split(".")
         current: Union[Dict, Any] = self
+        walked = 0
 
-        # Navigate to the parent of the target attribute
-        for key in keys[:-1]:
+        try:
+            # Navigate to the parent of the target attribute
+            for key in keys[:-1]:
+                if isinstance(current, dict):
+                    # Working with a dictionary
+                    current_dict = current  # Type narrowing for linter
+                    if key not in current_dict:
+                        current_dict[key] = {}
+                    current = current_dict[key]
+                else:
+                    # Working with an object
+                    if not hasattr(current, key):
+                        setattr(current, key, {})
+                    current = getattr(current, key)
+                walked += 1
+
+            # Set the final value
+            final_key = keys[-1]
             if isinstance(current, dict):
-                # Working with a dictionary
                 current_dict = current  # Type narrowing for linter
-                if key not in current_dict:
-                    current_dict[key] = {}
-                current = current_dict[key]
+                current_dict[final_key] = value
             else:
-                # Working with an object
-                if not hasattr(current, key):
-                    setattr(current, key, {})
-                current = getattr(current, key)
-
-        # Set the final value
-        final_key = keys[-1]
-        if isinstance(current, dict):
-            current_dict = current  # Type narrowing for linter
-            current_dict[final_key] = value
-        else:
-            setattr(current, final_key, value)
+                setattr(current, final_key, value)
+        except AttributeError as error:
+            raise AppException(
+                ErrorKey.METADATA_KEY_CONFLICT, error_variables=[".".join(keys[:walked]), key_path]
+            ) from error
 
     def set_value(self, key_path: str, value: Any) -> None:
         """Set a value using dot notation
