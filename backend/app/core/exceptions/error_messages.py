@@ -191,6 +191,7 @@ class ErrorKey(Enum):
     CUSTOMER_NOT_FOUND = "CUSTOMER_NOT_FOUND"
     CUSTOMER_ALREADY_EXISTS = "CUSTOMER_ALREADY_EXISTS"
     RECAPTCHA_VERIFICATION_FAILED = "RECAPTCHA_VERIFICATION_FAILED"
+    RECAPTCHA_MISCONFIGURED = "RECAPTCHA_MISCONFIGURED"
     INVALID_FILE_PATH = "INVALID_FILE_PATH"
     NO_LLM_PROVIDER_CONFIGURATION_FOUND = "NO_LLM_PROVIDER_CONFIGURATION_FOUND"
     LLM_CONTEXT_LENGTH_EXCEEDED = "LLM_CONTEXT_LENGTH_EXCEEDED"
@@ -432,6 +433,7 @@ ERROR_MESSAGES = {
         ErrorKey.CUSTOMER_NOT_FOUND: "Customer not found.",
         ErrorKey.CUSTOMER_ALREADY_EXISTS: "A customer with this external ID already exists.",
         ErrorKey.RECAPTCHA_VERIFICATION_FAILED: "reCAPTCHA verification failed. Please try again.",
+        ErrorKey.RECAPTCHA_MISCONFIGURED: "Chat is unavailable: reCAPTCHA is enabled but its service account is not set up correctly. Please contact the administrator.",
         ErrorKey.INVALID_FILE_PATH: "Invalid file path.",
         ErrorKey.NO_LLM_PROVIDER_CONFIGURATION_FOUND: "No LLM provider configuration found.",
         ErrorKey.LLM_CONTEXT_LENGTH_EXCEEDED: "The input is too long for the model's context window. Please reduce the message length.",
@@ -531,6 +533,7 @@ ERROR_MESSAGES = {
         ErrorKey.SUB_AGENT_INVALID_TOPOLOGY: "Les connexions de sous-agents de ce workflow sont invalides : {0}",
         ErrorKey.SUB_AGENT_INVALID_CONFIG: "Un sous-agent de ce workflow est mal configuré : {0}",
         ErrorKey.LOOP_INVALID_TOPOLOGY: "Une boucle de ce workflow n'est pas connectée correctement : {0}",
+        ErrorKey.RECAPTCHA_MISCONFIGURED: "Le chat est indisponible : reCAPTCHA est activé mais son compte de service n'est pas configuré correctement. Veuillez contacter l'administrateur.",
         ErrorKey.METADATA_KEY_CONFLICT: "La clé de métadonnées '{1}' ne peut pas être définie, car '{0}' n'est pas un objet.",
     },
 }
