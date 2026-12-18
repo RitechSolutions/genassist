@@ -49,6 +49,14 @@ private func message(_ text: String, speaker: String = "customer", at seconds: I
     return Message(createTime: time, startTime: 0, endTime: 0.01, speaker: speaker, text: text)
 }
 
+/// Stands in for the chat screen (GenassistChat): its list grows through the message handler
+/// and is replaced through the history reload handler.
+@MainActor final class ChatScreen {
+    var texts: [String] = []
+    var received: [String] = []
+    var reloads = 0
+}
+
 /// ChatService keeps the chat history in the protected store, not in UserDefaults.
 /// `.serialized`: the stub server's newer messages are shared between tests.
 @MainActor
@@ -82,6 +90,27 @@ private func message(_ text: String, speaker: String = "customer", at seconds: I
         let service = makeService()
         service.setMessageHandler { _ in }
         return service
+    }
+
+    /// A service with a chat screen open on it, the way GenassistChat sets one up.
+    func openChat(on screen: ChatScreen) -> ChatService {
+        let service = makeService()
+        service.setMessageHandler { message in
+            screen.texts.append(message.text)
+            screen.received.append(message.text)
+        }
+        service.setHistoryReloadHandler { history in
+            screen.texts = history.map(\.text)
+            screen.reloads += 1
+        }
+        screen.texts = service.getMessages().map(\.text)
+        return service
+    }
+
+    /// A started conversation whose saved history is `earlier`.
+    func saveConversationWithEarlierHistory() async throws {
+        _ = try await openChat().startConversation()
+        history.write(try JSONEncoder().encode(earlier), forKey: messagesKey)
     }
 
     func saveLegacyHistory(_ messages: [Message]) throws {
@@ -195,6 +224,21 @@ private func message(_ text: String, speaker: String = "customer", at seconds: I
         #expect(try await eventually { (try? history.savedMessages(forKey: messagesKey))?.count == 3 })
     }
 
+    @Test func aRelaunchWithTheChatOpenAddsEachNewerMessageOnce() async throws {
+        defer { cleanUp() }
+        try await saveConversationWithEarlierHistory()
+        StubChatAPI.newerMessages = [message("Your order has shipped.", speaker: "agent", at: 60)]
+        let screen = ChatScreen()
+
+        let relaunched = openChat(on: screen)
+
+        #expect(try await eventually { relaunched.getMessages().count > 2 })
+        let expected = texts(earlier) + ["Your order has shipped."]
+        #expect(texts(relaunched.getMessages()) == expected)
+        #expect(screen.texts == expected)
+        #expect(try await eventually { texts(try? history.savedMessages(forKey: messagesKey)) == expected })
+    }
+
     // MARK: New conversation
 
     @Test func resetRemovesTheSavedHistory() async throws {
@@ -234,6 +278,77 @@ private func message(_ text: String, speaker: String = "customer", at seconds: I
         try await service.sendMessage("After unlocking")
         #expect(texts(try history.savedMessages(forKey: messagesKey))
                 == ["Saved before the restart", "Sent while locked", "After unlocking"])
+    }
+
+    @Test func unlockingWithTheChatOpenAddsEachNewerMessageOnce() async throws {
+        defer { cleanUp() }
+        try await saveConversationWithEarlierHistory()
+        StubChatAPI.newerMessages = [message("Your order has shipped.", speaker: "agent", at: 60)]
+        history.locked = true
+        let screen = ChatScreen()
+        let service = openChat(on: screen)
+        #expect(screen.texts.isEmpty)
+
+        history.locked = false
+        _ = service.getMessages()
+
+        #expect(try await eventually { service.getMessages().count > 2 })
+        let expected = texts(earlier) + ["Your order has shipped."]
+        #expect(texts(service.getMessages()) == expected)
+        #expect(try await eventually { texts(try? history.savedMessages(forKey: messagesKey)) == expected })
+        #expect(try await eventually { screen.texts == expected })
+    }
+
+    @Test func unlockingFetchesAReplySentWhileTheAppWasClosed() async throws {
+        defer { cleanUp() }
+        try await saveConversationWithEarlierHistory()
+        history.locked = true
+        let screen = ChatScreen()
+        let service = openChat(on: screen)
+        try await service.sendMessage("Sent while locked")
+        // The server has the reply sent while the app was closed, and its own copy of the
+        // message sent now, with the time written in its own format.
+        let sent = try #require(service.getMessages().last)
+        let sentAt = try #require(ISO8601DateFormatter().date(from: sent.createTime))
+        let serverFormat = DateFormatter()
+        serverFormat.locale = Locale(identifier: "en_US_POSIX")
+        serverFormat.timeZone = TimeZone(identifier: "UTC")
+        serverFormat.dateFormat = "yyyy-MM-dd HH:mm:ss.SSSSSSxxx"
+        StubChatAPI.newerMessages = [
+            message("Answered while closed", speaker: "agent", at: 60),
+            Message(createTime: serverFormat.string(from: sentAt), startTime: 0, endTime: 0.01,
+                    speaker: "customer", text: "Sent while locked"),
+        ]
+
+        history.locked = false
+        _ = service.getMessages()
+
+        let expected = texts(earlier) + ["Answered while closed", "Sent while locked"]
+        #expect(try await eventually { texts(service.getMessages()) == expected })
+        #expect(texts(service.getMessages()) == expected)
+        #expect(try await eventually { texts(try? history.savedMessages(forKey: messagesKey)) == expected })
+        #expect(try await eventually { screen.texts == expected })
+        // Asked from the last saved message (5 s), not from the message sent while locked.
+        let lastRead = try #require(StubChatAPI.conversationReads.last)
+        #expect(lastRead.query?.contains("22:00:06") == true)
+    }
+
+    @Test func historyReadAfterUnlockingReachesTheOpenChatScreen() async throws {
+        defer { cleanUp() }
+        try await saveConversationWithEarlierHistory()
+        history.locked = true
+        let screen = ChatScreen()
+        let service = openChat(on: screen)
+        try await service.sendMessage("Sent while locked")
+        #expect(screen.texts == ["Sent while locked"])
+
+        history.locked = false
+        try await service.sendMessage("After unlocking")
+
+        let expected = texts(earlier) + ["Sent while locked", "After unlocking"]
+        #expect(texts(service.getMessages()) == expected)
+        #expect(try await eventually { screen.texts == expected })
+        #expect(screen.received == ["Sent while locked", "After unlocking"])
     }
 
     #if canImport(UIKit)
@@ -304,6 +419,21 @@ private func message(_ text: String, speaker: String = "customer", at seconds: I
         #if os(iOS) && !targetEnvironment(simulator)
         let protection = try FileManager.default.attributesOfItem(atPath: file.path)[.protectionKey] as? FileProtectionType
         #expect(protection == .complete)
+        #endif
+    }
+
+    @Test func onlyItsOwnFolderGetsCompleteProtection() throws {
+        // The app's Application Support folder doesn't exist yet on a fresh install.
+        let root = directory
+        let appSupport = root.appendingPathComponent("Application Support", isDirectory: true)
+        let store = ProtectedFileStore(directory: appSupport.appendingPathComponent("GenassistChatIOS", isDirectory: true))
+        defer { try? FileManager.default.removeItem(at: root) }
+
+        #expect(store.write(Data("[]".utf8), forKey: key))
+        #expect(store.read(forKey: key) == .data(Data("[]".utf8)))
+        #if os(iOS) && !targetEnvironment(simulator)
+        let protection = try FileManager.default.attributesOfItem(atPath: appSupport.path)[.protectionKey] as? FileProtectionType
+        #expect(protection != .complete)
         #endif
     }
 

@@ -84,8 +84,20 @@ struct ProtectedFileStore: ProtectedDataStore {
     }
 
     /// Creates the folder if needed and keeps it (and so every file in it) out of backups.
+    ///
+    /// Only the SDK's own folder gets complete protection. `createDirectory` gives its
+    /// attributes to every folder it creates, so the folders above it (the app's own
+    /// Application Support folder, on a fresh install) are created first, without them:
+    /// files the app later puts there would otherwise inherit complete protection and
+    /// could not be opened in the background while the device is locked.
     private func prepareDirectory() throws {
-        try FileManager.default.createDirectory(
+        let fileManager = FileManager.default
+        try fileManager.createDirectory(
+            at: directory.deletingLastPathComponent(),
+            withIntermediateDirectories: true,
+            attributes: nil
+        )
+        try fileManager.createDirectory(
             at: directory,
             withIntermediateDirectories: true,
             attributes: [.protectionKey: FileProtectionType.complete]
