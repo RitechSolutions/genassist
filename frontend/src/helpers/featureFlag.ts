@@ -1,4 +1,4 @@
-import { FeatureFlag, ParsedFeatureFlag, FeatureToggleAttribute } from "@/interfaces/featureFlag.interface";
+import { FeatureFlagState, ParsedFeatureFlag, FeatureToggleAttribute } from "@/interfaces/featureFlag.interface";
 
 /**
  * Parse feature flags with attribute and hierarchical structure
@@ -6,7 +6,7 @@ import { FeatureFlag, ParsedFeatureFlag, FeatureToggleAttribute } from "@/interf
  * @param prefix Optional prefix to filter flags by (e.g., 'ui.menu')
  * @returns Array of parsed feature flags
  */
-export const parseFeatureFlags = (featureFlags: FeatureFlag[], prefix: string = ''): ParsedFeatureFlag[] => {
+export const parseFeatureFlags = (featureFlags: FeatureFlagState[], prefix: string = ''): ParsedFeatureFlag[] => {
   // Filter flags that start with the prefix
   const filteredFlags = featureFlags.filter(flag => 
     !prefix || flag.key.startsWith(prefix)
@@ -70,7 +70,7 @@ export const parseFeatureFlags = (featureFlags: FeatureFlag[], prefix: string = 
  * @param key The feature flag key to check
  * @returns boolean indicating if the feature is enabled
  */
-export const isFeatureEnabled = (featureFlags: FeatureFlag[], key: string): boolean => {
+export const isFeatureEnabled = (featureFlags: FeatureFlagState[], key: string): boolean => {
   const parts = key.split('.');
   
   // Try exact match first
@@ -112,7 +112,7 @@ export const isFeatureEnabled = (featureFlags: FeatureFlag[], key: string): bool
  * @param key The feature flag key to check
  * @returns The value of the feature flag or null
  */
-export const getFeatureValue = (featureFlags: FeatureFlag[], key: string): string | null => {
+export const getFeatureValue = (featureFlags: FeatureFlagState[], key: string): string | null => {
   const parts = key.split('.');
   
   // Try exact match first
