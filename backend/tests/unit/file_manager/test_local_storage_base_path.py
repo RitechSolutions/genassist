@@ -34,6 +34,19 @@ def folders(tmp_path, monkeypatch, settings_folder):
     return default, custom
 
 
+class _FakeSession:
+    """Just enough of a session for run_after_commit: its info and no open transaction."""
+
+    def __init__(self):
+        self.info = {}
+
+    def get_nested_transaction(self):
+        return None
+
+    def get_transaction(self):
+        return None
+
+
 def _service() -> FileManagerService:
     repository = AsyncMock()
     repository.create_file.side_effect = lambda file_data: file_data
@@ -197,6 +210,43 @@ async def test_delete_removes_file_from_custom_base_path(folders):
     await deleter.delete_file("file-id")
 
     assert not stored.exists()
+
+
+@pytest.mark.asyncio
+async def test_storage_after_commit_keeps_the_file_until_the_session_commits(folders):
+    from app.db.transaction_manager import _AFTER_COMMIT
+
+    _default, custom = folders
+    record = await _save(await _service_at(str(custom)), b"custom-bytes")
+    stored = custom / record.path
+    deleter = _service()
+    deleter.repository.db = _FakeSession()
+    deleter.repository.get_file_by_id = AsyncMock(return_value=record)
+    deleter.repository.delete_file = AsyncMock()
+
+    await deleter.delete_file("file-id", storage_after_commit=True)
+
+    deleter.repository.delete_file.assert_awaited_once_with("file-id")
+    assert stored.exists()  # still there: a rollback would keep it
+    ((_transaction, remove),) = deleter.repository.db.info[_AFTER_COMMIT]
+    await remove()  # what the commit runs
+    assert not stored.exists()
+
+
+@pytest.mark.asyncio
+async def test_storage_after_commit_queues_nothing_when_the_record_delete_fails(folders):
+    _default, custom = folders
+    record = await _save(await _service_at(str(custom)), b"custom-bytes")
+    deleter = _service()
+    deleter.repository.db = _FakeSession()
+    deleter.repository.get_file_by_id = AsyncMock(return_value=record)
+    deleter.repository.delete_file = AsyncMock(side_effect=RuntimeError("db down"))
+
+    with pytest.raises(RuntimeError):
+        await deleter.delete_file("file-id", storage_after_commit=True)
+
+    assert deleter.repository.db.info == {}
+    assert (custom / record.path).exists()
 
 
 @pytest.mark.asyncio
