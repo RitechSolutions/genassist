@@ -13,6 +13,7 @@ from mcp.types import Tool, TextContent
 from mcp.server import Server
 
 from app.core.utils.uuid_utils import coerce_uuid
+from app.modules.workflow.mcp.builtin_tools import allowed_builtin_tools, call_builtin_tool
 from app.modules.workflow.engine.workflow_engine import WorkflowEngine
 from app.modules.workflow.usage_context import WorkflowUsageContext
 
@@ -76,6 +77,19 @@ class WorkflowMCPServerAdapter:
             )
             tools.append(tool)
 
+        taken = {wf.tool_name for wf in self.mcp_server.workflows}
+        for builtin in await allowed_builtin_tools(self.mcp_server):
+            if builtin.name in taken:
+                logger.warning(
+                    "MCP server '%s': built-in tool '%s' is hidden by a workflow tool with the same name",
+                    self.mcp_server.name,
+                    builtin.name,
+                )
+                continue
+            tools.append(
+                Tool(name=builtin.name, description=builtin.description, inputSchema=builtin.args.model_json_schema())
+            )
+
         return tools
 
     async def call_tool(
@@ -102,9 +116,12 @@ class WorkflowMCPServerAdapter:
                 break
 
         if not workflow_mapping:
-            raise ValueError(
-                f"Tool '{tool_name}' not found or not exposed by this server"
-            )
+            result = await call_builtin_tool(self.mcp_server, tool_name, arguments)
+            if result is None:
+                raise ValueError(
+                    f"Tool '{tool_name}' not found or not exposed by this server"
+                )
+            return [TextContent(type="text", text=json.dumps(result, indent=2, ensure_ascii=False))]
 
         # Get workflow
         workflow_model = await self.workflow_repo.get_by_id(

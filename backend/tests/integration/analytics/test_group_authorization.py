@@ -1,6 +1,7 @@
 """Integration tests for cross-group authorization of the analytics and LLM-usage reads"""
 
-from contextlib import contextmanager
+import json
+from contextlib import asynccontextmanager, contextmanager
 from datetime import date, datetime, timedelta, timezone
 from decimal import Decimal
 from types import SimpleNamespace
@@ -17,21 +18,30 @@ from app.core.config.settings import settings
 from app.db.models.agent import AgentModel
 from app.db.models.agent_execution_daily_stats import AgentExecutionDailyStatsModel
 from app.db.models.agent_response_log import AgentResponseLogModel
-from app.db.models.conversation import ConversationModel
+from app.db.models.conversation import ConversationAnalysisModel, ConversationModel
 from app.db.models.llm_usage import LlmUsageEventModel
-from app.db.models.message_model import TranscriptMessageModel
+from app.db.models.message_model import MessageFeedbackModel, TranscriptMessageModel
 from app.db.models.node_execution_daily_stats import NodeExecutionDailyStatsModel
 from app.db.models.operator import OperatorModel, OperatorStatisticsModel
 from app.db.models.user import UserModel
 from app.db.models.user_group import UserGroupModel
 from app.db.models.workflow import WorkflowModel
+from app.modules.workflow.mcp import builtin_tools
+from app.modules.workflow.mcp.builtin_tools import BuiltinToolError
+from app.modules.workflow.mcp.mcp_server_adapter import WorkflowMCPServerAdapter
 from app.repositories.agent import AgentRepository
 from app.repositories.analytics_read import AnalyticsReadRepository
 from app.repositories.dashboard import DashboardRepository
 from app.repositories.llm_usage_read import LlmUsageReadRepository
+from app.repositories.recordings import RecordingsRepository
+from app.repositories.transcript_message import TranscriptMessageRepository
 from app.repositories.workflow import WorkflowRepository
 from app.schemas.llm_usage import LlmUsageQueryParams
+from app.services.analytics_read import AnalyticsReadService
+from app.services.audio import AudioService
 from app.services.llm_usage_read import LlmUsageReadService
+from app.services.transcript_message_service import TranscriptMessageService
+from app.services.users import UserService
 
 COST = {"a1": Decimal("0.11"), "a2": Decimal("0.22"), "a1_deleted": Decimal("0.33"), "unattributed": Decimal("0.44")}
 TOTAL_COST = float(sum(COST.values()))
@@ -150,7 +160,9 @@ class World:
         self.statistics_ids: list = []
         self.event_ids: list = []
         self.conversation_id = None
+        self.analysis_id = None
         self.message_id = None
+        self.feedback_id = None
         self.response_log_id = None
         self.day: date = PROBE_START
 
@@ -233,6 +245,7 @@ async def world(app_def):
                     operator_id=operator.id,
                     welcome_message="Welcome",
                     workflow_id=workflow.id,
+                    escalation_node_type=NODE_TYPE.get(agent_key),
                     is_deleted=is_deleted,
                 )
                 built.agents[agent_key] = agent
@@ -289,6 +302,16 @@ async def world(app_def):
             )
         )
         await session.flush()
+        built.analysis_id = uuid4()
+        session.add(
+            ConversationAnalysisModel(
+                id=built.analysis_id,
+                conversation_id=built.conversation_id,
+                topic="billing",
+                customer_satisfaction=8,
+                is_deleted=0,
+            )
+        )
         built.message_id = uuid4()
         session.add(
             TranscriptMessageModel(
@@ -304,6 +327,18 @@ async def world(app_def):
             )
         )
         await session.flush()
+        built.feedback_id = uuid4()
+        session.add(
+            MessageFeedbackModel(
+                id=built.feedback_id,
+                message_id=built.message_id,
+                feedback="bad",
+                feedback_timestamp=noon,
+                feedback_user_id=built.user_id("u2"),
+                feedback_message="authz fixture comment",
+                is_deleted=0,
+            )
+        )
         built.response_log_id = uuid4()
         session.add(
             AgentResponseLogModel(
@@ -324,7 +359,11 @@ async def world(app_def):
         async with maker() as session:
             await session.execute(delete(LlmUsageEventModel).where(LlmUsageEventModel.id.in_(built.event_ids)))
             await session.execute(delete(AgentResponseLogModel).where(AgentResponseLogModel.id == built.response_log_id))
+            await session.execute(delete(MessageFeedbackModel).where(MessageFeedbackModel.id == built.feedback_id))
             await session.execute(delete(TranscriptMessageModel).where(TranscriptMessageModel.id == built.message_id))
+            await session.execute(
+                delete(ConversationAnalysisModel).where(ConversationAnalysisModel.id == built.analysis_id)
+            )
             await session.execute(delete(ConversationModel).where(ConversationModel.id == built.conversation_id))
             await session.execute(
                 delete(AgentExecutionDailyStatsModel).where(AgentExecutionDailyStatsModel.agent_id.in_(agent_ids))
@@ -496,11 +535,19 @@ async def test_missing_context_fails_closed_for_every_scoped_read(world):
         breakdown = await analytics.get_node_type_breakdown(world.agent_id("a1"), world.day, world.day)
         keys = await analytics.get_custom_attribute_keys()
         summary = await analytics.get_agent_stats_summary(from_date=world.day, to_date=world.day)
+        agents = await analytics.get_agents()
+        topics = await analytics.get_topic_counts(from_date=world.window[0], to_date=world.window[1])
+        busy = await analytics.get_busy_hours(
+            from_datetime=world.window[0], to_datetime=world.window[0] + timedelta(days=1), zone="UTC"
+        )
+        escalation_node = await analytics.get_escalation_node_type(world.agent_id("a1"))
         ledger_scope = await LlmUsageReadRepository(session).resolve_scope(world.params)
         dashboard_scope = await DashboardRepository(session).resolve_visible_agent_ids()
 
     assert (daily, nodes, breakdown, keys) == ([], [], [], [])
     assert summary["total_executions"] == 0
+    assert agents == [] and topics == [] and escalation_node is None
+    assert busy == []
     assert ledger_scope == [] and dashboard_scope == []
 
 
@@ -568,3 +615,98 @@ async def test_dashboard_cost_and_response_time_follow_the_visible_scope(world):
     assert user_cost == pytest.approx(float(COST["a1"])) and user_ms == int(RESPONSE["a1"][0])
     assert admin_explorer == pytest.approx(admin_cost)
     assert user_explorer == pytest.approx(user_cost)
+
+
+class _Services:
+
+    def __init__(self, session, owner):
+        self.services = {
+            AnalyticsReadService: AnalyticsReadService(AnalyticsReadRepository(session)),
+            AudioService: AudioService(None, RecordingsRepository(session), None, None, None, None, None, None, None),
+            TranscriptMessageService: TranscriptMessageService(TranscriptMessageRepository(session)),
+            UserService: SimpleNamespace(get_by_id_for_auth=self._owner_lookup),
+        }
+        self.owner = owner
+
+    async def _owner_lookup(self, user_id):
+        return self.owner
+
+    def get(self, cls):
+        return self.services[cls]
+
+
+@asynccontextmanager
+async def _no_scope():
+    yield
+
+
+@pytest.mark.asyncio(loop_scope="module")
+async def test_built_in_tools_answer_with_the_server_owners_scope(world, monkeypatch):
+    monkeypatch.setattr(builtin_tools, "create_tenant_request_scope", _no_scope)
+    day = {"from_date": world.day.isoformat(), "to_date": world.day.isoformat()}
+    group_owner = SimpleNamespace(
+        id=world.user_id("u1"),
+        is_active=True,
+        roles=[SimpleNamespace(name="operator")],
+        permissions=["read:dashboard", "read:conversation"],
+        operator=None,
+        group_id=world.group_id("g1"),
+        supervised_group_ids=[],
+    )
+    admin_owner = SimpleNamespace(
+        id=uuid4(),
+        is_active=True,
+        roles=[SimpleNamespace(name="admin")],
+        permissions=["*"],
+        operator=None,
+        group_id=None,
+        supervised_group_ids=[],
+    )
+
+    async def call(adapter, name, arguments):
+        return json.loads((await adapter.call_tool(name, arguments))[0].text)
+
+    async with world.maker() as session:
+        with request_cycle_context({}):
+            services = _Services(session, group_owner)
+            monkeypatch.setattr(builtin_tools, "injector", services)
+            server = SimpleNamespace(
+                name="authz", user_id=group_owner.id, builtin_tools=["analytics"], workflows=[]
+            )
+            adapter = WorkflowMCPServerAdapter(server, WorkflowRepository(session))
+            group_agents = await call(adapter, "list_agents", {})
+            group_stats = await call(adapter, "get_conversation_stats", day)
+            group_topics = await call(adapter, "get_topics", day)
+            group_busy = await call(adapter, "get_busy_hours", day)
+            group_issues = await call(adapter, "get_reported_issues", day)
+            with pytest.raises(BuiltinToolError) as foreign:
+                await adapter.call_tool("get_conversation_stats", {**day, "agent": str(world.agent_id("a2"))})
+
+            services.owner = admin_owner
+            server.user_id = admin_owner.id
+            a2 = {**day, "agent": str(world.agent_id("a2"))}
+            admin_stats = await call(adapter, "get_conversation_stats", a2)
+            admin_topics = await call(adapter, "get_topics", a2)
+            admin_quality = await call(adapter, "get_quality_metrics", a2)
+            admin_busy = await call(adapter, "get_busy_hours", a2)
+            admin_issues = await call(adapter, "get_reported_issues", a2)
+            leaked_user = context.get("user_id")
+
+    assert group_agents == {"agents": [{"id": str(world.agent_id("a1")), "name": "authz-a1", "active": True}]}
+    assert group_stats["conversations"]["total"] == 0
+    assert group_topics["topics"] == []
+    assert group_busy["conversations"] == 0
+    assert group_issues["total"] == 0
+    assert str(foreign.value).startswith(f"Unknown agent '{world.agent_id('a2')}'")
+    assert admin_stats["conversations"]["total"] == 1
+    assert admin_stats["escalation_node"] == NODE_TYPE["a2"]
+    assert admin_stats["escalated_conversations"] == 0
+    assert admin_stats["containment_pct"] == 100.0
+    assert admin_topics["topics"] == [{"topic": "Billing", "count": 1, "share_pct": 100.0}]
+    assert admin_quality["conversations_analyzed"] == 1
+    assert admin_quality["customer_satisfaction"] == 80
+    assert admin_busy["conversations"] == 1
+    assert admin_busy["weekdays"][world.day.weekday()]["by_hour"][12] == 1
+    assert admin_issues["total"] == 1
+    assert [s["count"] for s in admin_issues["statuses"] if s["key"] == "open"] == [1]
+    assert leaked_user is None

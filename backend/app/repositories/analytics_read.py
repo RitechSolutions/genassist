@@ -2,6 +2,7 @@ import logging
 from datetime import date, datetime, time, timezone
 
 from app.core.utils.analytics_agent_scope import (
+    get_authorized_agents,
     get_authorized_agents_for_group,
     resolve_authorized_agent_ids,
     resolve_scoped_agent_ids,
@@ -11,7 +12,7 @@ from app.core.utils.enums.conversation_status_enum import ConversationStatus
 from uuid import UUID
 
 from injector import inject
-from sqlalchemy import case, false, func, or_, select
+from sqlalchemy import Integer, case, cast, extract, false, func, or_, select
 
 from app.db.models.agent import AgentModel
 from app.db.models.agent_execution_daily_stats import AgentExecutionDailyStatsModel
@@ -41,6 +42,9 @@ class AnalyticsReadRepository:
 
     async def get_agents_for_group(self, group_id: UUID) -> list[dict]:
         return await get_authorized_agents_for_group(self.db, group_id)
+
+    async def get_agents(self) -> list[dict]:
+        return await get_authorized_agents(self.db)
 
     async def get_agent_daily_stats(
         self,
@@ -371,6 +375,67 @@ class AnalyticsReadRepository:
         result = await self.db.execute(stmt)
         rows = result.mappings().all()
         return [dict(r) for r in rows]
+
+    async def get_escalation_node_type(self, agent_id: UUID) -> str | None:
+        agent_ids = await resolve_authorized_agent_ids(self.db, agent_id=agent_id)
+        if not agent_ids:
+            return None
+        stmt = select(AgentModel.escalation_node_type).where(AgentModel.id == agent_id, AgentModel.is_deleted == 0)
+        return (await self.db.execute(stmt)).scalar_one_or_none()
+
+    async def get_topic_counts(
+        self,
+        agent_id: UUID | None = None,
+        from_date: datetime | None = None,
+        to_date: datetime | None = None,
+    ) -> list[dict]:
+        agent_ids = await resolve_authorized_agent_ids(self.db, agent_id=agent_id)
+        if agent_ids is not None and not agent_ids:
+            return []
+
+        topic = func.initcap(func.trim(ConversationAnalysisModel.topic)).label("topic")
+        stmt = select(topic, func.count(ConversationAnalysisModel.id).label("count")).join(
+            ConversationModel, ConversationAnalysisModel.conversation_id == ConversationModel.id
+        )
+        if agent_id is not None:
+            stmt = stmt.join(AgentModel, AgentModel.operator_id == ConversationModel.operator_id).where(
+                AgentModel.id == agent_id
+            )
+        if from_date is not None:
+            stmt = stmt.where(ConversationModel.conversation_date >= from_date)
+        if to_date is not None:
+            stmt = stmt.where(ConversationModel.conversation_date <= to_date)
+        result = await self.db.execute(stmt.group_by(topic))
+        return [dict(r) for r in result.mappings().all()]
+
+    async def get_busy_hours(
+        self,
+        from_datetime: datetime,
+        to_datetime: datetime,
+        zone: str,
+        agent_id: UUID | None = None,
+    ) -> list[dict]:
+        agent_ids = await resolve_authorized_agent_ids(self.db, agent_id=agent_id)
+        if agent_ids is not None and not agent_ids:
+            return []
+
+        started = func.timezone(zone, ConversationModel.conversation_date)
+        weekday = cast(extract("isodow", started), Integer).label("weekday")
+        hour = cast(extract("hour", started), Integer).label("hour")
+        stmt = (
+            select(weekday, hour, func.count().label("count"))
+            .select_from(ConversationModel)
+            .where(
+                ConversationModel.conversation_date >= from_datetime,
+                ConversationModel.conversation_date < to_datetime,
+            )
+        )
+        if agent_id is not None:
+            stmt = stmt.join(AgentModel, AgentModel.operator_id == ConversationModel.operator_id).where(
+                AgentModel.id == agent_id
+            )
+        result = await self.db.execute(stmt.group_by(weekday, hour))
+        return [dict(r) for r in result.mappings().all()]
 
     async def get_custom_attribute_keys(
         self,

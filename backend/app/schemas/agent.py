@@ -61,6 +61,7 @@ class AgentUpdate(BaseModel):
     input_disclaimer_html: Optional[str] = None
     greet_on_start: Optional[bool] = None
     greeting_prompt: Optional[str] = None
+    escalation_node_type: Optional[str] = Field(None, max_length=100)
     possible_queries: Optional[list[str]] = None
     thinking_phrases: Optional[list[str]] = None
     thinking_phrase_delay: Optional[int] = None
@@ -85,6 +86,7 @@ class AgentRead(AgentBase):
     # Flag to indicate if agent has a welcome image (avoids unnecessary fetch)
     has_welcome_image: bool = False
     is_system: bool = False
+    escalation_node_type: Optional[str] = None
 
     model_config = ConfigDict(extra='ignore')  # shared rules
 

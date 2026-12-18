@@ -14,6 +14,7 @@ import { MCPServer } from "@/interfaces/mcp-server.interface";
 import { getMCPServer } from "@/services/mcpServer";
 import { toast } from "react-hot-toast";
 import { formatDate } from "@/helpers/utils";
+import { builtinToolGroupName } from "../constants";
 
 interface Props {
   isOpen: boolean;
@@ -285,6 +286,21 @@ export function MCPServerDetailsDialog({
                       </div>
                     </div>
                   </div>
+                ))
+              )}
+            </div>
+          </div>
+
+          <div>
+            <Label className="text-xs text-muted-foreground">Built-in tools</Label>
+            <div className="mt-2 flex flex-wrap gap-1">
+              {server.builtin_tools.length === 0 ? (
+                <p className="text-sm text-muted-foreground">No built-in tools</p>
+              ) : (
+                server.builtin_tools.map((group) => (
+                  <Badge key={group} variant="outline" className="font-normal">
+                    {builtinToolGroupName(group)}
+                  </Badge>
                 ))
               )}
             </div>

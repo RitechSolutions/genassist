@@ -11,7 +11,7 @@ from mcp.server import Server
 from mcp.server.sse import SseServerTransport
 from mcp.shared.exceptions import McpError
 from mcp.types import TextContent
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, SerializerFunctionWrapHandler, model_serializer
 from starlette.responses import Response as StarletteResponse
 from starlette.types import Receive, Scope, Send
 
@@ -19,6 +19,7 @@ from app.auth.dependencies import auth, permissions
 from app.core.config.settings import settings
 from app.core.permissions.constants import Permissions as P
 from app.dependencies.injector import injector
+from app.modules.workflow.mcp.builtin_tools import BuiltinToolError
 from app.modules.workflow.mcp.mcp_client import MCPClientV2
 from app.modules.workflow.mcp.mcp_server_adapter import WorkflowMCPServerAdapter
 from app.repositories.workflow import WorkflowRepository
@@ -247,6 +248,15 @@ class JSONRPCResponse(BaseModel):
 
     model_config = ConfigDict(extra="forbid")
 
+    # MCP clients such as Claude Code reject a reply that carries result or error as null.
+    @model_serializer(mode="wrap")
+    def _omit_null_outcome(self, handler: SerializerFunctionWrapHandler):
+        data = handler(self)
+        for key in ("result", "error"):
+            if data.get(key) is None:
+                data.pop(key, None)
+        return data
+
 
 class MCPToolCallRequest(BaseModel):
     """Request model for calling an MCP tool"""
@@ -418,6 +428,13 @@ async def _handle_jsonrpc_internal(
                     error=None
                 )
 
+            except BuiltinToolError as e:
+                return JSONRPCResponse(
+                    jsonrpc="2.0",
+                    id=request.id,
+                    result={"content": [{"type": "text", "text": str(e)}], "isError": True},
+                    error=None
+                )
             except ValueError as e:
                 # Tool not found or validation error
                 return JSONRPCResponse(
@@ -836,6 +853,11 @@ async def execute_mcp_tool(
 
     except HTTPException:
         raise
+    except BuiltinToolError as e:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail=str(e)
+        )
     except ValueError as e:
         # Tool not found
         raise HTTPException(

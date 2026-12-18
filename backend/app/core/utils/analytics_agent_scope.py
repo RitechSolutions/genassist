@@ -149,3 +149,15 @@ async def get_authorized_agents_for_group(db: AsyncSession, group_id: UUID) -> l
     )
     result = await db.execute(stmt)
     return [{"id": row.id, "name": row.name} for row in result.all()]
+
+
+async def get_authorized_agents(db: AsyncSession) -> list[dict]:
+    is_admin, visibility = _caller_scope()
+    if not is_admin and visibility is None:
+        return []
+
+    stmt = select(AgentModel.id, AgentModel.name, AgentModel.is_active).where(AgentModel.is_deleted == 0)
+    if visibility is not None:
+        stmt = stmt.where(visibility)
+    result = await db.execute(stmt.order_by(AgentModel.name, AgentModel.id))
+    return [{"id": row.id, "name": row.name, "is_active": bool(row.is_active)} for row in result.all()]

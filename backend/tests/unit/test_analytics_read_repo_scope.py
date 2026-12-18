@@ -308,3 +308,66 @@ async def test_denied_caller_keeps_hard_zero_totals_without_conversation_counts(
     assert summary["total_finalized_conversations"] == 0
     assert summary["total_in_progress_conversations"] == 0
     assert db.statements == []
+
+
+@pytest.mark.asyncio
+async def test_topic_counts_denied_scope_returns_nothing_without_querying(monkeypatch):
+    repo, db = _repo_with_scope(monkeypatch, [])
+    assert await repo.get_topic_counts() == []
+    assert db.statements == []
+
+
+@pytest.mark.asyncio
+async def test_topic_counts_filter_by_agent_and_both_date_bounds(monkeypatch):
+    agent_id = uuid4()
+    repo, db = _repo_with_scope(monkeypatch, [agent_id])
+    await repo.get_topic_counts(
+        agent_id=agent_id,
+        from_date=datetime(2026, 11, 1, tzinfo=timezone.utc),
+        to_date=datetime(2026, 11, 30, 23, 59, 59, 999999, tzinfo=timezone.utc),
+    )
+    sql = _sql(db.statements[0])
+    assert "initcap(trim(conversation_analysis.topic))" in sql
+    assert f"agents.id = '{agent_id}'" in sql
+    assert "conversations.conversation_date >= '2026-11-01 00:00:00+00:00'" in sql
+    assert "conversations.conversation_date <= '2026-11-30 23:59:59.999999+00:00'" in sql
+
+
+@pytest.mark.asyncio
+async def test_busy_hours_denied_scope_returns_nothing_without_querying(monkeypatch):
+    repo, db = _repo_with_scope(monkeypatch, [])
+    assert (
+        await repo.get_busy_hours(
+            from_datetime=datetime(2026, 11, 2, 5, tzinfo=timezone.utc),
+            to_datetime=datetime(2026, 11, 16, 5, tzinfo=timezone.utc),
+            zone="America/New_York",
+        )
+        == []
+    )
+    assert db.statements == []
+
+
+@pytest.mark.asyncio
+async def test_busy_hours_bucket_starts_by_weekday_and_hour_in_the_zone(monkeypatch):
+    agent_id = uuid4()
+    repo, db = _repo_with_scope(monkeypatch, [agent_id])
+    await repo.get_busy_hours(
+        from_datetime=datetime(2026, 11, 2, 5, tzinfo=timezone.utc),
+        to_datetime=datetime(2026, 11, 16, 5, tzinfo=timezone.utc),
+        zone="America/New_York",
+        agent_id=agent_id,
+    )
+    sql = _sql(db.statements[0])
+    started = "timezone('America/New_York', conversations.conversation_date)"
+    assert f"CAST(EXTRACT(isodow FROM {started}) AS INTEGER)" in sql
+    assert f"CAST(EXTRACT(hour FROM {started}) AS INTEGER)" in sql
+    assert "conversations.conversation_date >= '2026-11-02 05:00:00+00:00'" in sql
+    assert "conversations.conversation_date < '2026-11-16 05:00:00+00:00'" in sql
+    assert f"agents.id = '{agent_id}'" in sql
+
+
+@pytest.mark.asyncio
+async def test_escalation_node_denied_scope_is_none_without_querying(monkeypatch):
+    repo, db = _repo_with_scope(monkeypatch, [])
+    assert await repo.get_escalation_node_type(uuid4()) is None
+    assert db.statements == []

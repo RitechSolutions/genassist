@@ -37,6 +37,7 @@ export interface AgentConfig {
   workflow_id: string;
   user_id: string;
   llm_analyst_id?: string | null;
+  escalation_node_type?: string | null;
   security_settings?: AgentSecuritySettings | null;
   has_welcome_image?: boolean;
   is_system?: boolean;

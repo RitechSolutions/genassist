@@ -198,6 +198,54 @@ class TranscriptMessageRepository(DbRepository[TranscriptMessageModel]):
         ``workflow_id``) are applied server-side. The query is group-scoped to
         the requesting user via the conversation.
         """
+        status_col, base_filters, _core_joins = self._issue_query_parts(
+                status, from_date, to_date, workflow_id
+                )
+
+        rows_query = (
+                _core_joins(
+                        select(
+                                MessageFeedbackModel,
+                                TranscriptMessageModel,
+                                ConversationModel,
+                                UserModel.username,
+                                WorkflowModel.name,
+                                AgentModel.id,
+                                status_col,
+                                )
+                        )
+                .outerjoin(
+                        UserModel, UserModel.id == MessageFeedbackModel.feedback_user_id
+                        )
+                .outerjoin(
+                        WorkflowModel, WorkflowModel.id == AgentModel.workflow_id
+                        )
+                .where(*base_filters)
+                .order_by(MessageFeedbackModel.feedback_timestamp.desc())
+                .offset(skip)
+                .limit(limit)
+                .execution_options(**{GROUP_SCOPE_BYPASS_FLAG: True})
+                )
+        rows = (await self.db.execute(rows_query)).all()
+
+        count_query = (
+                _core_joins(select(func.count()).select_from(MessageFeedbackModel))
+                .where(*base_filters)
+                .execution_options(**{GROUP_SCOPE_BYPASS_FLAG: True})
+                )
+        total = (await self.db.execute(count_query)).scalar_one()
+
+        return list(rows), total
+
+
+    @staticmethod
+    def _issue_query_parts(
+            status: Optional[str] = None,
+            from_date: Optional[date] = None,
+            to_date: Optional[datetime] = None,
+            workflow_id: Optional[UUID] = None,
+            agent_id: Optional[UUID] = None,
+            ):
         status_col = func.coalesce(
                 MessageIssueModel.status, IssueStatus.OPEN.value
                 )
@@ -216,6 +264,8 @@ class TranscriptMessageRepository(DbRepository[TranscriptMessageModel]):
             base_filters.append(MessageFeedbackModel.feedback_timestamp <= to_date)
         if workflow_id:
             base_filters.append(AgentModel.workflow_id == workflow_id)
+        if agent_id:
+            base_filters.append(AgentModel.id == agent_id)
 
         # Apply conversation group-scoping explicitly and bypass the implicit
         # do_orm_execute listener (see app/db/events/group_scope.py) so the joins
@@ -252,40 +302,25 @@ class TranscriptMessageRepository(DbRepository[TranscriptMessageModel]):
                     .outerjoin(AgentModel, AgentModel.operator_id == OperatorModel.id)
                     )
 
-        rows_query = (
-                _core_joins(
-                        select(
-                                MessageFeedbackModel,
-                                TranscriptMessageModel,
-                                ConversationModel,
-                                UserModel.username,
-                                WorkflowModel.name,
-                                AgentModel.id,
-                                status_col,
-                                )
-                        )
-                .outerjoin(
-                        UserModel, UserModel.id == MessageFeedbackModel.feedback_user_id
-                        )
-                .outerjoin(
-                        WorkflowModel, WorkflowModel.id == AgentModel.workflow_id
-                        )
+        return status_col, base_filters, _core_joins
+
+
+    async def count_message_issues_by_status(
+            self,
+            from_date: Optional[date] = None,
+            to_date: Optional[datetime] = None,
+            agent_id: Optional[UUID] = None,
+            ) -> list[tuple[str, int]]:
+        status_col, base_filters, _core_joins = self._issue_query_parts(
+                from_date=from_date, to_date=to_date, agent_id=agent_id
+                )
+        query = (
+                _core_joins(select(status_col, func.count()).select_from(MessageFeedbackModel))
                 .where(*base_filters)
-                .order_by(MessageFeedbackModel.feedback_timestamp.desc())
-                .offset(skip)
-                .limit(limit)
+                .group_by(status_col)
                 .execution_options(**{GROUP_SCOPE_BYPASS_FLAG: True})
                 )
-        rows = (await self.db.execute(rows_query)).all()
-
-        count_query = (
-                _core_joins(select(func.count()).select_from(MessageFeedbackModel))
-                .where(*base_filters)
-                .execution_options(**{GROUP_SCOPE_BYPASS_FLAG: True})
-                )
-        total = (await self.db.execute(count_query)).scalar_one()
-
-        return list(rows), total
+        return [(row_status, count) for row_status, count in (await self.db.execute(query)).all()]
 
 
     async def set_issue_status(

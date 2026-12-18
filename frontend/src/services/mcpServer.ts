@@ -13,6 +13,7 @@ function normalizeMCPServer(s: MCPServer): MCPServer {
     ...raw,
     auth_values: raw.auth_values ?? {},
     auth_type: raw.auth_type === "oauth2" ? "oauth2" : "api_key",
+    builtin_tools: raw.builtin_tools ?? [],
   };
 }
 
@@ -44,7 +45,9 @@ export const createMCPServer = async (
     const response = await apiRequest<MCPServer>(
       "POST",
       `${BASE}`,
-      serverData as unknown as Record<string, unknown>
+      serverData as unknown as Record<string, unknown>,
+      {},
+      { rethrowForbidden: true }
     );
     if (!response) throw new Error("Failed to create MCP server");
     return normalizeMCPServer(response);
@@ -61,7 +64,9 @@ export const updateMCPServer = async (
     const response = await apiRequest<MCPServer>(
       "PUT",
       `${BASE}/${id}`,
-      serverData as unknown as Record<string, unknown>
+      serverData as unknown as Record<string, unknown>,
+      {},
+      { rethrowForbidden: true }
     );
     if (!response) throw new Error("Failed to update MCP server");
     return normalizeMCPServer(response);
