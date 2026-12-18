@@ -1,4 +1,5 @@
 import { PipelineRun } from "@/interfaces/ml-model-pipeline.interface";
+import type { MLModelVersion } from "@/services/mlModels";
 
 export type PipelineRunStatus = PipelineRun["status"];
 
@@ -276,6 +277,21 @@ export function isRunPromoted(
   if (fileId) return !!model.pkl_file_id && fileId === String(model.pkl_file_id);
   const produced = runModelFilePath(run);
   return !!produced && !!model.pkl_file && produced === model.pkl_file;
+}
+
+/**
+ * Whether a completed run's result is still a candidate nobody has promoted.
+ * A candidate that was retired no longer waits, though its run can
+ * still be promoted. False while the versions aren't loaded.
+ */
+export function isRunWaitingForPromote(
+  run: Pick<PipelineRun, "id" | "status">,
+  versions: Pick<MLModelVersion, "pipeline_run_id" | "stage">[] | null | undefined
+): boolean {
+  return (
+    run.status === "completed" &&
+    (versions ?? []).some((v) => v.stage === "candidate" && v.pipeline_run_id === run.id)
+  );
 }
 
 /** Whether this run used the pipeline configuration that is the model's default. */

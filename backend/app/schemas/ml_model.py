@@ -174,6 +174,10 @@ class MLModelVersionRead(BaseModel):
     )
     pkl_file_id: Optional[str] = None
     pkl_file: Optional[str] = None
+    file_name: Optional[str] = Field(
+        default=None,
+        description="The model file's name, without its folder. None when it isn't known.",
+    )
     file_sha256: Optional[str] = None
     model_type: ModelType
     features: list[str]
@@ -229,14 +233,19 @@ class MLModelVersionRead(BaseModel):
         promotion=None,
         first_entry=None,
         has_been_active: bool = False,
+        file_name: Optional[str] = None,
     ) -> "MLModelVersionRead":
         """``promotion``: the latest history entry that made this version Active;
         ``first_entry``: the first one, which for an edit names the version it edited;
         ``has_been_active``: the history shows it Active at some point (see
-        MLModelVersionsService.has_been_active)."""
-        derived = ("stage", "promoted_by", "promoted_at", "based_on_version_number", "has_been_active")
+        MLModelVersionsService.has_been_active); ``file_name``: see
+        MLModelVersionsService.file_names."""
+        derived = (
+            "stage", "promoted_by", "promoted_at", "based_on_version_number", "has_been_active", "file_name",
+        )
         data = {field: getattr(version, field) for field in cls.model_fields if field not in derived}
         data["stage"] = "active" if version.id == active_version_id else version.stage
+        data["file_name"] = file_name
         data["has_been_active"] = bool(
             has_been_active or version.id == active_version_id or version.source == "migration"
         )
