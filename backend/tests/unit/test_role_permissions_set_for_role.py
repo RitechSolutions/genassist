@@ -23,6 +23,7 @@ def _permission(permission_id, name):
 def _make_service(role_name="supervisor", current_ids=(), catalog=None):
     """Wire a service whose role holds `current_ids` and whose catalog is `catalog`."""
     repo = AsyncMock()
+    repo.db = types.SimpleNamespace(sync_session=types.SimpleNamespace(info={}))
     roles_repo = AsyncMock()
     permissions_repo = AsyncMock()
 

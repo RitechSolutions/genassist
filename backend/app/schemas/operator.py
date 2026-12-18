@@ -11,14 +11,21 @@ from app.schemas.user_minimal import UserCreateMinimal, UserReadMinimal
 
 class OperatorBase(BaseModel):
     """Shared attributes for Operators"""
-    first_name: str = Field(..., min_length=2, alias="firstName", description="First name of the agent")
-    last_name: str = Field(..., min_length=2, alias="lastName", description="Last name of the agent")
+    first_name: str = Field(..., alias="firstName", description="First name of the agent")
+    last_name: str = Field(..., alias="lastName", description="Last name of the agent")
     avatar: Optional[bytes] = None
     user: UserCreateMinimal
 
 
 class OperatorCreate(OperatorBase):
-    """Used when creating a new Operator with statistics"""
+    """Used when creating a new Operator with statistics.
+
+    The 2-character minimum is checked only here, on input. Reads take stored
+    names as they are: an agent's operator is named after the agent, and an
+    agent name can be a single character.
+    """
+    first_name: str = Field(..., min_length=2, alias="firstName", description="First name of the agent")
+    last_name: str = Field(..., min_length=2, alias="lastName", description="Last name of the agent")
     operator_statistics: OperatorStatisticsCreate  # Embedded in request
 
 class OperatorRead(OperatorBase):

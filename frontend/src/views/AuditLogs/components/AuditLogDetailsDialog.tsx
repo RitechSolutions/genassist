@@ -16,6 +16,7 @@ import { formatDate, getTimeFromDatetime } from "@/helpers/utils";
 import { AuditLog, AuditLogDetailsDialogProps } from "@/interfaces/audit-log.interface";
 import { fetchAuditLogDetails } from "@/services/auditLogs";
 import { AuditActionBadge } from "./AuditActionBadge";
+import { auditUserLabel } from "../helpers/auditUser";
 import JsonViewer, { type JsonValue } from "@/components/JsonViewer";
 
 type ChangeRow = { field: string; before: unknown; after: unknown };
@@ -316,9 +317,7 @@ export function AuditLogDetailsDialog({
     };
   }, [isOpen, auditLogId, reloadKey]);
 
-  const username = log
-    ? users.find((user) => user.id === log.modified_by)?.username || "Unknown User"
-    : "";
+  const username = log ? auditUserLabel(log.modified_by, users) : "";
 
   const changesLabel =
     changes?.kind === "update" ? "Changes" : changes?.kind === "snapshot" ? "Record" : "Details";

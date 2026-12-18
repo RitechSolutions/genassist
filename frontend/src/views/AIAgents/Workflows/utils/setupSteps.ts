@@ -2,6 +2,7 @@ import type { Node } from "reactflow";
 import type { NodeSchemas } from "@/services/workflows";
 import nodeRegistry from "../registry/nodeRegistry";
 import { getEmptyRequiredFields } from "./nodeValidation";
+import { MCP_NODE_TYPE, mcpMissingFields } from "./mcpConnection";
 
 export interface SetupStep {
   nodeId: string;
@@ -11,15 +12,23 @@ export interface SetupStep {
   completed: boolean;
 }
 
-// The Setup Wizard lists every block whose form has required fields.
+// Blocks without a form that still need a connection before they can run (GEN-146)
+const FORMLESS_SETUP: Record<string, (data: object) => string[]> = {
+  [MCP_NODE_TYPE]: mcpMissingFields,
+};
+
+// The Setup Wizard lists every block whose form has required fields, and the formless ones above.
 export const buildSetupSteps = (nodes: Node[], nodeSchemas: NodeSchemas): SetupStep[] => {
   const steps: SetupStep[] = [];
   for (const node of nodes) {
     const nodeType = node.type ?? "";
+    const data = (node.data ?? {}) as object;
     const schema = nodeSchemas[nodeType];
-    if (!schema || !schema.some((field) => field.required)) continue;
+    const hasForm = !!schema && schema.some((field) => field.required);
+    const formless = FORMLESS_SETUP[nodeType];
+    if (!hasForm && !formless) continue;
 
-    const missingFields = getEmptyRequiredFields((node.data ?? {}) as object, schema);
+    const missingFields = hasForm ? getEmptyRequiredFields(data, schema) : formless(data);
     steps.push({
       nodeId: node.id,
       nodeType,

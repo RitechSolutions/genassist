@@ -3468,6 +3468,40 @@
         ]
       }
     },
+    "/api/feature-flags/states": {
+      "get": {
+        "tags": [
+          "v1",
+          "FeatureFlags"
+        ],
+        "summary": "List Feature Flag States",
+        "operationId": "list_feature_flag_states_api_feature_flags_states_get",
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "items": {
+                    "$ref": "#/components/schemas/FeatureFlagState"
+                  },
+                  "type": "array",
+                  "title": "Response List Feature Flag States Api Feature Flags States Get"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "APIKeyHeader": []
+          },
+          {
+            "OAuth2PasswordBearer": []
+          }
+        ]
+      }
+    },
     "/api/feature-flags/{flag_id}": {
       "get": {
         "tags": [
@@ -23879,7 +23913,7 @@
           "ML Models"
         ],
         "summary": "Get Ml Model",
-        "description": "Get a single ML model by ID.",
+        "description": "Get a single ML model by ID, with who created and last changed it.",
         "operationId": "get_ml_model_api_ml_models__ml_model_id__get",
         "security": [
           {
@@ -25607,6 +25641,18 @@
               "format": "uuid",
               "title": "Run Id"
             }
+          },
+          {
+            "name": "scan_missing",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "boolean",
+              "description": "Scan a finished run's folders and record its files when it has none recorded (runs from before the run files fix, GEN-88).",
+              "default": false,
+              "title": "Scan Missing"
+            },
+            "description": "Scan a finished run's folders and record its files when it has none recorded (runs from before the run files fix, GEN-88)."
           }
         ],
         "responses": {
@@ -39182,6 +39228,29 @@
         ],
         "title": "FeatureFlagRead"
       },
+      "FeatureFlagState": {
+        "properties": {
+          "key": {
+            "type": "string",
+            "title": "Key"
+          },
+          "val": {
+            "type": "string",
+            "title": "Val"
+          },
+          "is_active": {
+            "type": "integer",
+            "title": "Is Active"
+          }
+        },
+        "type": "object",
+        "required": [
+          "key",
+          "val",
+          "is_active"
+        ],
+        "title": "FeatureFlagState"
+      },
       "FeatureFlagUpdate": {
         "properties": {
           "key": {
@@ -46003,6 +46072,56 @@
             "format": "date-time",
             "title": "Updated At"
           },
+          "created_by": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "uuid"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Created By",
+            "description": "Who created the model: the signed-in user, or the user a background job ran as. None when not recorded."
+          },
+          "updated_by": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "uuid"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Updated By",
+            "description": "Who last changed the model. None when not recorded."
+          },
+          "created_by_name": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Created By Name",
+            "description": "The creator's username. None when there is no creator or the user can't be found."
+          },
+          "updated_by_name": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Updated By Name",
+            "description": "The last editor's username. None when there is none or the user can't be found."
+          },
           "registration_notices": {
             "items": {
               "type": "string"
@@ -46204,6 +46323,18 @@
             ],
             "title": "Pkl File"
           },
+          "file_name": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "File Name",
+            "description": "The model file's name, without its folder. None when it isn't known."
+          },
           "file_sha256": {
             "anyOf": [
               {
@@ -46329,6 +46460,19 @@
             ],
             "title": "Pipeline Run Id"
           },
+          "recipe": {
+            "anyOf": [
+              {
+                "additionalProperties": true,
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Recipe",
+            "description": "How the version was trained (GEN-87): data rows, dates and fingerprint, steps, parameters given and used, tuning, library versions and random seed. None for versions not made by training, or made before recipes were recorded."
+          },
           "created_at": {
             "type": "string",
             "format": "date-time",
@@ -46345,6 +46489,18 @@
               }
             ],
             "title": "Created By"
+          },
+          "created_by_name": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Created By Name",
+            "description": "The creator's username. None when there is no creator or the user can't be found."
           },
           "promoted_by": {
             "anyOf": [
@@ -46371,6 +46527,12 @@
             ],
             "title": "Promoted At",
             "description": "When that was."
+          },
+          "has_been_active": {
+            "type": "boolean",
+            "title": "Has Been Active",
+            "description": "Whether the version was ever the Active version. A retired version that was can be rolled back to; one retired without going live (an older candidate) is promoted instead.",
+            "default": false
           },
           "based_on_version_number": {
             "anyOf": [
@@ -55053,6 +55215,13 @@
                 "type": "null"
               }
             ]
+          },
+          "warnings": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Warnings"
           },
           "created_at": {
             "type": "string",

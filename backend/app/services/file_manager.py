@@ -26,6 +26,7 @@ from app.core.utils.storage_path import configured_base_path, tenant_scoped_stor
 from app.core.utils.upload_streaming import async_stream_uploadfile_to_path
 from app.core.utils.web_scraping_utils import _validate_url
 from app.db.models.file import FileModel
+from app.db.transaction_manager import run_after_commit
 from app.modules.filemanager.providers import init_by_name
 from app.modules.filemanager.providers.base import BaseStorageProvider
 from app.modules.filemanager.providers.local.provider import LocalFileSystemProvider
@@ -567,13 +568,17 @@ class FileManagerService:
         file = await self.repository.update_file(file_id, file, **file_base)
         return file_base
 
-    async def delete_file(self, file_id: UUID, delete_from_storage: bool = True) -> None:
+    async def delete_file(
+        self, file_id: UUID, delete_from_storage: bool = True, storage_after_commit: bool = False
+    ) -> None:
         """
         Delete a file (soft delete in DB, optionally delete from storage).
 
         Args:
             file_id: File ID to delete
             delete_from_storage: Whether to delete from storage provider as well
+            storage_after_commit: Remove the stored object only once the session
+                commits, so a delete that rolls back keeps the file whole
         """
         file = await self.repository.get_file_by_id(file_id)
         # Before uuid names, uploads with the same folder and name shared one stored
@@ -581,23 +586,43 @@ class FileManagerService:
         if delete_from_storage and await self._path_is_shared(file_id, file):
             logger.info(f"Keeping stored object for file {file_id}: its path is shared by another file")
             delete_from_storage = False
-        if delete_from_storage:
-            # The folder is found before the try below, so a failed File Manager
-            # Settings lookup stops the delete; storage errors are still logged.
-            local_folder = await self._local_folder(file) if file.storage_provider == "local" else None
+        remove = await self._storage_removal(file) if delete_from_storage else None
+        if remove is not None and not storage_after_commit:
+            await remove()
+
+        await self.repository.delete_file(file_id)
+        # Queued only once the record is deleted, so a failed delete removes nothing.
+        if remove is not None and storage_after_commit:
+            run_after_commit(self.repository.db, remove)
+
+    async def _storage_removal(self, file: FileModel):
+        """The call that removes `file`'s stored object, with its provider resolved now.
+
+        The folder is found outside the try below, so a failed File Manager Settings
+        lookup stops the delete; provider and storage errors are logged.
+        """
+        local_folder = await self._local_folder(file) if file.storage_provider == "local" else None
+        try:
+            if local_folder is not None:
+                provider = await self._local_provider_at(local_folder)
+            else:
+                await self._initialize_storage_provider(file.storage_provider)
+                provider = self.storage_provider
+        except Exception as e:
+            logger.warning(f"Failed to delete file from storage: {e}")
+            return None
+        if not provider or not provider.is_initialized():
+            return None
+        # storage_path is the provider's base folder; path is the file's key inside it
+        key = self._storage_key(file)
+
+        async def remove() -> None:
             try:
-                if local_folder is not None:
-                    provider = await self._local_provider_at(local_folder)
-                else:
-                    await self._initialize_storage_provider(file.storage_provider)
-                    provider = self.storage_provider
-                if provider and provider.is_initialized():
-                    # storage_path is the provider's base folder; path is the file's key inside it
-                    await provider.delete_file(self._storage_key(file))
+                await provider.delete_file(key)
             except Exception as e:
                 logger.warning(f"Failed to delete file from storage: {e}")
 
-        await self.repository.delete_file(file_id)
+        return remove
 
     # ==================== File URL Methods ====================
     async def get_file_url(self, file: FileModel, base_url: Optional[str] = None) -> str:

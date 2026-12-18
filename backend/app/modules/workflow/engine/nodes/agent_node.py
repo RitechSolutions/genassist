@@ -744,10 +744,10 @@ class AgentNode(PIIAnonymizerMixin, BaseNode):
                 f"'Always call this tool first' works only with the ReActAgentLC agent type; "
                 f"'{wanted}' was not called first."
             )
-        chosen_tool = next((tool for tool in tools if tool.name == tool_name), None)
+        chosen_tool = AgentNode._tool_the_setting_names(wanted, tool_name, tools, delegation_names)
         if chosen_tool is None:
             return f"'Always call this tool first' names '{wanted}', which is not a tool connected to this agent."
-        hands_over_to_sub_agent = tool_name in delegation_names
+        hands_over_to_sub_agent = chosen_tool.name in delegation_names
         returns_result_directly = bool(getattr(chosen_tool, "return_direct", False))
         if hands_over_to_sub_agent or returns_result_directly:
             return (
@@ -755,6 +755,21 @@ class AgentNode(PIIAnonymizerMixin, BaseNode):
                 "(it returns its result directly or hands over to a sub-agent), so it was not called first."
             )
         return None
+
+    @staticmethod
+    def _tool_the_setting_names(wanted: str, tool_name: str, tools: list, delegation_names) -> Optional[Any]:
+        """The connected tool with this name, or else the hand-over tool of the sub-agent with this name"""
+        from app.modules.workflow.agents.sub_agents.graph import delegation_tool_name
+
+        def connected_tool(name: str) -> Optional[Any]:
+            return next((tool for tool in tools if tool.name == name), None)
+
+        tool_with_this_name = connected_tool(tool_name)
+        if tool_with_this_name is not None:
+            return tool_with_this_name
+        hand_over_name = delegation_tool_name(wanted)
+        names_a_sub_agent = hand_over_name in delegation_names
+        return connected_tool(hand_over_name) if names_a_sub_agent else None
 
     def _user_message_for_first_tool(self, config: Dict[str, Any], prompt: str) -> Optional[str]:
         """What the user typed, as the prompt holds it; None when the prompt was not built from it"""

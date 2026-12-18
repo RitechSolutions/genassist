@@ -855,10 +855,10 @@ def _read_error(cause):
     return error
 
 
-def _s3_error(code):
+def _s3_error(code, operation="ListObjectsV2"):
     from botocore.exceptions import ClientError
 
-    return ClientError({"Error": {"Code": code, "Message": code}}, "ListObjectsV2")
+    return ClientError({"Error": {"Code": code, "Message": code}}, operation)
 
 
 def _folder_with_three_files(**extra_metadata):
@@ -884,6 +884,18 @@ async def test_file_that_cannot_be_read_is_reported_and_the_other_files_still_lo
     assert result["message"] == (
         "1 of 3 file(s) were not synced. docs/b.txt: transcription took longer than 200 seconds."
     )
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("code", ["403", "AccessDenied"], ids=["403 with no error name", "named AccessDenied"])
+async def test_file_s3_refuses_is_reported_as_access_denied_and_the_other_files_still_load(code):
+    folder = _folder_with_three_files()
+    folder.read_errors["docs/b.txt"] = _read_error(_s3_error(code, "HeadObject"))
+
+    result = await folder.sync_now()
+
+    assert folder.added() == [folder.id_of("docs/a.txt"), folder.id_of("docs/c.txt")]
+    assert result["message"] == "1 of 3 file(s) were not synced. docs/b.txt: access denied by S3."
 
 
 @pytest.mark.asyncio

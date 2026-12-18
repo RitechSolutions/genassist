@@ -16,6 +16,7 @@ TRANSCRIPTION_REASONS = {
 }
 S3_REASONS = {
     "AccessDenied": "access denied by S3",
+    "403": "access denied by S3",
     "NoSuchKey": "the file is no longer in the bucket",
     "404": "the file is no longer in the bucket",
     "NoSuchBucket": "the bucket does not exist",

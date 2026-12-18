@@ -7,6 +7,7 @@ from app.schemas.feature_flag import (
     FeatureFlagCreate,
     FeatureFlagUpdate,
     FeatureFlagRead,
+    FeatureFlagState,
 )
 from app.core.exceptions.exception_classes import AppException
 from app.core.exceptions.error_messages import ErrorKey
@@ -30,6 +31,12 @@ class FeatureFlagService:
         rows = await self.repo.get_all()
         return [
             FeatureFlagRead.model_validate(r, from_attributes=True) for r in rows
+        ]
+
+    async def get_states(self) -> List[FeatureFlagState]:
+        rows = await self.repo.get_all()
+        return [
+            FeatureFlagState.model_validate(r, from_attributes=True) for r in rows
         ]
 
     async def get_by_id(self, id: UUID) -> FeatureFlagRead:
