@@ -8,6 +8,14 @@ import type { MLTaskType, ModelMetrics } from "./mlModelEvaluation";
 export interface BaselineMetrics extends ModelMetrics {
   method?: string; // same_time_last_week | average | most_common_class
   label?: string; // e.g. "Same time last week"
+  reason?: string; // why a time split's baseline is the average (GEN-165)
+}
+
+/** The baseline's name, with why it is the average when it fell back to it,
+ * e.g. "Average of the training rows, because several rows share a timestamp". */
+export function describeBaseline(baseline: BaselineMetrics): string {
+  const label = baseline.label ?? "Baseline";
+  return baseline.reason ? `${label}, because ${baseline.reason}` : label;
 }
 
 export type BaselineGradeLabel =
@@ -22,7 +30,8 @@ export interface BaselineComparison {
   // accuracy points added. Positive is better; comparable across models.
   improvement: number;
   text: string; // e.g. "RMSE 35% lower than baseline"
-  baselineLabel: string;
+  baselineLabel: string; // with the reason, when the average was used
+  reason?: string; // why the baseline is the average (GEN-165)
 }
 
 // Regression: share of the baseline's RMSE the model removes.
@@ -44,7 +53,7 @@ export function compareToBaseline(
   baseline: BaselineMetrics | undefined
 ): BaselineComparison | null {
   if (!baseline) return null;
-  const baselineLabel = baseline.label ?? "Baseline";
+  const baselineLabel = describeBaseline(baseline);
   if (taskType === "regression") {
     const model = metrics.rmse;
     const naive = baseline.rmse;
@@ -56,6 +65,7 @@ export function compareToBaseline(
       improvement,
       text: `RMSE ${Math.abs(improvement * 100).toFixed(0)}% ${direction} than baseline`,
       baselineLabel,
+      ...(baseline.reason ? { reason: baseline.reason } : {}),
     };
   }
   if (taskType === "classification") {
@@ -69,6 +79,7 @@ export function compareToBaseline(
       improvement,
       text: `${sign}${Math.abs(improvement * 100).toFixed(1)} accuracy points vs baseline`,
       baselineLabel,
+      ...(baseline.reason ? { reason: baseline.reason } : {}),
     };
   }
   return null;
@@ -87,5 +98,6 @@ export function extractBaseline(source: unknown): BaselineMetrics | undefined {
   }
   if (typeof source.method === "string") baseline.method = source.method;
   if (typeof source.label === "string") baseline.label = source.label;
+  if (typeof source.reason === "string") baseline.reason = source.reason;
   return Object.keys(baseline).length > 0 ? baseline : undefined;
 }

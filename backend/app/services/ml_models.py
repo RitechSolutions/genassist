@@ -230,8 +230,8 @@ def _finite_numbers(values: dict) -> dict:
 
 def normalize_training_metrics(metrics: Optional[dict]) -> Optional[dict]:
     """Keep only finite numeric metric values (numpy scalars included), plus
-    the baseline scored next to them (GEN-81): its numeric metrics and its
-    "method" and "label" text.
+    the baseline scored next to them (GEN-81): its numeric metrics, its
+    "method" and "label" text, and the "reason" an average was used (GEN-165).
 
     ``None`` stays ``None``; anything else that is not a dict becomes ``{}``.
     """
@@ -243,9 +243,9 @@ def normalize_training_metrics(metrics: Optional[dict]) -> Optional[dict]:
     baseline = metrics.get("baseline")
     if isinstance(baseline, dict):
         kept = _finite_numbers(baseline)
-        for key in ("method", "label"):
+        for key, limit in (("method", 100), ("label", 100), ("reason", 300)):
             if isinstance(baseline.get(key), str):
-                kept[key] = baseline[key][:100]
+                kept[key] = baseline[key][:limit]
         if kept:
             clean["baseline"] = kept
     return clean

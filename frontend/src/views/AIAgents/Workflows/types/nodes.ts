@@ -753,6 +753,7 @@ export interface TrainModelNodeData extends BaseNodeData {
   splitGapDays?: number; // Time-based split: days before validation left out of training
   splitMethod?: SplitMethod; // How to split train/validation data (default: "random")
   dateColumn?: string; // Date/timestamp column to sort by when splitMethod is "time_based"
+  groupColumn?: string; // Time-based split: each row's series (e.g. a location), so "same time last week" matches within it
   hyperparameterOptimization?: HyperparameterOptimizationMethod; // Search method (default: "none")
   optimizationConfig?: OptimizationConfig; // Overrides for the selected search method
   scalingMethod?: "none" | "standard" | "minmax" | "maxabs" | "robust" | "auto"; // Feature scaling for numeric inputs (default: "auto")
