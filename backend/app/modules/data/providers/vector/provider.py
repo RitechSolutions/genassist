@@ -9,6 +9,7 @@ import logging
 from dataclasses import dataclass
 from typing import List, Dict, Any, Optional, Union, cast
 from .db import SearchResult as DBSearchResult
+from ...load_result import EmbeddingFailedError
 from ..base import BaseDataProvider
 from ..models import KnowledgeSearchError, SearchResult, StoredDocument
 from .stored_documents import joined_document, pieces_by_document
@@ -115,6 +116,8 @@ class VectorProvider(BaseDataProvider):
                 return False
             return await self._store_pieces(doc_id, pieces)
 
+        except EmbeddingFailedError:
+            raise
         except Exception as e:
             logger.error(f"Failed to add document {doc_id}: {e}")
             return False
@@ -126,10 +129,14 @@ class VectorProvider(BaseDataProvider):
             logger.warning(f"No chunks created for document {doc_id}")
             return None
         texts_to_embed = [chunk.embedding_text or chunk.content for chunk in chunks]
-        embeddings = await self.embedder.embed_texts(texts_to_embed)
+        try:
+            embeddings = await self.embedder.embed_texts(texts_to_embed)
+        except Exception as e:
+            logger.error(f"Embedding failed for document {doc_id}: {e}")
+            raise EmbeddingFailedError() from e
         if len(embeddings) != len(chunks):
-            logger.error(f"Embedding count mismatch for document {doc_id}")
-            return None
+            logger.error(f"Embedding count mismatch for document {doc_id}: {len(embeddings)} of {len(chunks)}")
+            raise EmbeddingFailedError()
         return _NewPieces(
             ids=[f"{doc_id}_chunk_{chunk.index}" for chunk in chunks],
             vectors=embeddings,

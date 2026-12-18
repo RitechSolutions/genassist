@@ -54,34 +54,39 @@ async def verify_ws_token(
         guest_verified = False
         try:
             guest_data = await auth_service.decode_guest_token(body.access_token)
-            if body.conversation_id and guest_data["conversation_id"] != body.conversation_id:
-                raise AppException(
-                    status_code=403,
-                    error_key=ErrorKey.NOT_AUTHORIZED,
-                    error_detail="Token is not valid for this conversation",
-                )
-            guest_user_id = guest_data.get("user_id")
-            if not guest_user_id:
-                raise AppException(
-                    status_code=401,
-                    error_key=ErrorKey.COULD_NOT_VALIDATE_CREDENTIALS,
-                    error_detail="Invalid guest token",
-                )
-            user_id = UUID(str(guest_user_id))
-            user_permissions = guest_data.get("permissions", [])
-            try:
-                raw_payload = jwt.decode(
-                    body.access_token,
-                    auth_service.secret_key,
-                    algorithms=[auth_service.algorithm],
-                    options={"verify_exp": False},
-                )
-                token_exp = raw_payload.get("exp")
-            except Exception:
-                token_exp = None
-            guest_verified = True
         except AppException:
-            guest_verified = False
+            guest_data = None
+        # Raised outside the try above, so a guest token for another conversation is refused here (GEN-182)
+        if guest_data and body.conversation_id and guest_data["conversation_id"] != body.conversation_id:
+            raise AppException(
+                status_code=403,
+                error_key=ErrorKey.NOT_AUTHORIZED,
+                error_detail="Token is not valid for this conversation",
+            )
+        if guest_data is not None:
+            try:
+                guest_user_id = guest_data.get("user_id")
+                if not guest_user_id:
+                    raise AppException(
+                        status_code=401,
+                        error_key=ErrorKey.COULD_NOT_VALIDATE_CREDENTIALS,
+                        error_detail="Invalid guest token",
+                    )
+                user_id = UUID(str(guest_user_id))
+                user_permissions = guest_data.get("permissions", [])
+                try:
+                    raw_payload = jwt.decode(
+                        body.access_token,
+                        auth_service.secret_key,
+                        algorithms=[auth_service.algorithm],
+                        options={"verify_exp": False},
+                    )
+                    token_exp = raw_payload.get("exp")
+                except Exception:
+                    token_exp = None
+                guest_verified = True
+            except AppException:
+                guest_verified = False
 
         if not guest_verified:
             # Decode JWT and extract expiry

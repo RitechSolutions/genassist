@@ -8,7 +8,10 @@ export interface FeatureFlag {
     updated_at?: string;
     attribute?: FeatureToggleAttribute;
   }
-  
+
+  // What every signed-in user gets from feature-flags/states
+  export type FeatureFlagState = Pick<FeatureFlag, "key" | "val" | "is_active" | "attribute">;
+
   export enum FeatureToggleAttribute {
     VISIBLE = 'visible',
     DISABLED = 'disabled',

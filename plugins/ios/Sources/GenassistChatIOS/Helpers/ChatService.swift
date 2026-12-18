@@ -1,4 +1,7 @@
 import Foundation
+#if canImport(UIKit)
+import UIKit
+#endif
 
 public struct ChatMetadata: Codable {
     public let userInfo: [String: String]
@@ -274,6 +277,23 @@ public class ChatService {
     /// The last value written to the Keychain per key, to skip rewriting it on every message.
     private var secureValuesWritten: [String: Data] = [:]
 
+    /// The chat history lives here (an encrypted file kept out of backups), not in UserDefaults.
+    private let historyStore: any ProtectedDataStore
+    /// Whether the saved history has been read into `messages`. Until it is, the history is
+    /// never written, so a saved history that cannot be read yet (the device is locked) is
+    /// never replaced by a shorter one.
+    private var historyLoaded = false
+    /// A read of the saved history was put off (the device was locked). When it is read later,
+    /// the chat screen gets the whole history again through `historyReloadHandler`.
+    private var historyLoadDeferred = false
+    /// The last message read from the saved history (the file, or an older SDK version's
+    /// copy). Messages newer than it are fetched from the server; it is not `messages.last`,
+    /// which after a launch before the first unlock is a message from this session.
+    private var lastSavedMessage: Message?
+    /// The last save of the history was not written; it is tried again once the device is unlocked.
+    private var historySaveFailed = false
+    nonisolated(unsafe) private var protectedDataObserver: NSObjectProtocol?
+
     private var keySuffix: String {
         var components: [String] = []
         if let tenant = tenant {
@@ -288,7 +308,11 @@ public class ChatService {
 
     private var agentConfig: AgentConfiguration?
 
+    /// Records a new message in `messages`, saves it and passes it to the screen.
     private var messageHandler: ((Message) -> Void)?
+    /// The screen's own handler, without the recording: for messages already in `messages`.
+    private var screenMessageHandler: ((Message) -> Void)?
+    private var historyReloadHandler: (([Message]) -> Void)?
     private var messages: [Message] = []
     private var lastStartConversationTime: Date? // Track last startConversation time
     private var startConversationPath: String?
@@ -296,13 +320,14 @@ public class ChatService {
     private let useWs: Bool
     
     public convenience init(baseURL: String, apiKey: String, metadata: ChatMetadata, startConversationPath: String? = nil, updateConversationPath: String? = nil, useWs: Bool = true, tenant: String? = nil, customerId: String? = nil) {
-        self.init(baseURL: baseURL, apiKey: apiKey, metadata: metadata, startConversationPath: startConversationPath, updateConversationPath: updateConversationPath, useWs: useWs, tenant: tenant, customerId: customerId, secureStore: KeychainStore())
+        self.init(baseURL: baseURL, apiKey: apiKey, metadata: metadata, startConversationPath: startConversationPath, updateConversationPath: updateConversationPath, useWs: useWs, tenant: tenant, customerId: customerId, secureStore: KeychainStore(), historyStore: ProtectedFileStore())
     }
     
     /// `secureStore` is the Keychain in apps; tests pass an in-memory store, since a test
-    /// process has no Keychain entitlement.
-    init(baseURL: String, apiKey: String, metadata: ChatMetadata, startConversationPath: String? = nil, updateConversationPath: String? = nil, useWs: Bool = true, tenant: String? = nil, customerId: String? = nil, secureStore: any SecureValueStore) {
+    /// process has no Keychain entitlement. `historyStore` holds the chat history.
+    init(baseURL: String, apiKey: String, metadata: ChatMetadata, startConversationPath: String? = nil, updateConversationPath: String? = nil, useWs: Bool = true, tenant: String? = nil, customerId: String? = nil, secureStore: any SecureValueStore, historyStore: any ProtectedDataStore) {
         self.secureStore = secureStore
+        self.historyStore = historyStore
         self.baseURL = baseURL.hasSuffix("/") ? String(baseURL.dropLast()) : baseURL
         self.apiKey = apiKey
         self.metadata = metadata
@@ -312,14 +337,38 @@ public class ChatService {
         self.tenant = tenant
         self.customerId = customerId
         loadSavedConversation()
+        #if canImport(UIKit)
+        protectedDataObserver = NotificationCenter.default.addObserver(
+            forName: UIApplication.protectedDataDidBecomeAvailableNotification,
+            object: nil,
+            queue: .main
+        ) { [weak self] _ in
+            Task { @MainActor in self?.protectedDataDidBecomeAvailable() }
+        }
+        #endif
+    }
+
+    deinit {
+        if let protectedDataObserver {
+            NotificationCenter.default.removeObserver(protectedDataObserver)
+        }
     }
     
     public func setMessageHandler(_ handler: @escaping (Message) -> Void) {
+        self.screenMessageHandler = handler
         self.messageHandler = { [weak self] message in
             self?.messages.append(message)
             self?.saveConversation()
             handler(message)
         }
+    }
+
+    /// Called with the whole history when it changes other than by a new message at the end:
+    /// a saved history that could only be read once the device was unlocked (after the chat
+    /// screen had already called `getMessages()`), or older server messages fetched into it.
+    /// The screen should replace its list with this one.
+    public func setHistoryReloadHandler(_ handler: @escaping ([Message]) -> Void) {
+        self.historyReloadHandler = handler
     }
     
     public func getPossibleQueries() -> [String] {
@@ -416,69 +465,8 @@ public class ChatService {
             self.lastStartConversationTime = Date(timeIntervalSince1970: lastStartTimeInterval)
             GenassistLog.debug("Loaded last startConversation time: \(self.lastStartConversationTime!)")
         }
-        if let messagesData = UserDefaults.standard.data(forKey: messagesKey) {
-            do {
-                let decodedMessages = try JSONDecoder().decode([Message].self, from: messagesData)
-                self.messages = decodedMessages
-                self.messages.forEach { message in
-                    self.messageHandler?(message)
-                }
-                GenassistLog.debug("Loaded saved messages: \(decodedMessages.count)")
-                
-                // Find createTime of last local message, add 1 sec
-                let lastCreateTime: String? = self.messages.last?.createTime
-                if let savedConversationId = self.conversationId, let lastCreateTime = lastCreateTime {
-                    // Try multiple date formats to handle both stored and API formats
-                    var date: Date?
-                    
-                    // Try with fractional seconds first (API format: "2025-10-30T22:27:19.895000Z")
-                    let formatterWithFractional = ISO8601DateFormatter()
-                    formatterWithFractional.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
-                    if let parsedDate = formatterWithFractional.date(from: lastCreateTime) {
-                        date = parsedDate
-                    } else {
-                        // Try without fractional seconds (stored format: "2025-10-30 22:39:31+00:00")
-                        let formatterWithoutFractional = ISO8601DateFormatter()
-                        formatterWithoutFractional.formatOptions = [.withInternetDateTime]
-                        // Replace space with T for ISO8601 parsing
-                        let normalizedTime = lastCreateTime.replacingOccurrences(of: " ", with: "T")
-                        if let parsedDate = formatterWithoutFractional.date(from: normalizedTime) {
-                            date = parsedDate
-                        }
-                    }
-                    
-                    if let parsedDate = date {
-                        // Always output in API format (with fractional seconds)
-                        let outputFormatter = ISO8601DateFormatter()
-                        outputFormatter.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
-                        let plus1sec = parsedDate.addingTimeInterval(1)
-                        let newStr = outputFormatter.string(from: plus1sec)
-                        
-                        fetchNewMessages(conversationId: savedConversationId, fromCreateDatetime: newStr) { [weak self] result in
-                            switch result {
-                            case .success(let newMsgs):
-                                DispatchQueue.main.async {
-                                    // Only append truly new
-                                    let existingIds = Set(self?.messages.map { $0.createTime + $0.text } ?? [])
-                                    let filteredMsgs = newMsgs.filter { !existingIds.contains($0.createTime + $0.text) }
-                                    self?.messages.append(contentsOf: filteredMsgs)
-                                    filteredMsgs.forEach { self?.messageHandler?($0) }
-                                    GenassistLog.debug("Appended \(filteredMsgs.count) new messages from API"); self?.saveConversation()
-                                }
-                            case .failure(let error):
-                                GenassistLog.debug("Failed to fetch new messages: \(GenassistLog.redact(error))")
-                            }
-                        }
-                    }else {
-                        GenassistLog.debug("Failed to parse lastCreateTime: \(lastCreateTime)")
-                    }
-                }
-            } catch {
-                GenassistLog.debug("Failed to decode saved messages: \(GenassistLog.redact(error))")
-                self.messages = []
-            }
-        } else {
-            self.messages = []
+        if loadHistoryIfNeeded() {
+            fetchMessagesSinceLastSaved()
         }
         
         // Load the saved agent configuration (includes the possible queries)
@@ -506,14 +494,210 @@ public class ChatService {
             UserDefaults.standard.set(lastStart.timeIntervalSince1970, forKey: lastStartTimeKey)
             GenassistLog.debug("Saved last startConversation time: \(lastStart)")
         }
-        do {
-            let messagesData = try JSONEncoder().encode(messages)
-            UserDefaults.standard.set(messagesData, forKey: messagesKey)
-            GenassistLog.debug("Saved messages: \(messages.count)")
-        } catch {
-            GenassistLog.debug("Failed to encode messages: \(GenassistLog.redact(error))")
-        }
+        saveHistory()
         saveAgentConfig()
+    }
+
+    // MARK: - Chat history
+
+    /// Reads the saved history into `messages`, once. An older SDK version's history in
+    /// UserDefaults is moved into the protected file here. Messages that arrived before the
+    /// history could be read are kept after the saved ones.
+    ///
+    /// Returns false while the saved history cannot be read (the device is locked); it is
+    /// read once the device is unlocked, or on the next call.
+    @discardableResult
+    private func loadHistoryIfNeeded() -> Bool {
+        if historyLoaded { return true }
+        var saved: [Message] = []
+        switch historyStore.read(forKey: messagesKey) {
+        case .unavailable:
+            GenassistLog.debug("Saved messages can't be read until the device is unlocked")
+            historyLoadDeferred = true
+            return false
+        case .absent:
+            break
+        case .data(let data):
+            saved = decodeMessages(data) ?? []
+        }
+        historyLoaded = true
+        let live = messages
+        messages = merging(live, after: saved)
+        GenassistLog.debug("Loaded saved messages: \(saved.count)")
+        if UserDefaults.standard.object(forKey: messagesKey) != nil {
+            saveHistory() // moves the older SDK version's history out of UserDefaults
+        }
+        let liveIdentities = Set(live.map(Self.identity))
+        lastSavedMessage = messages.last { !liveIdentities.contains(Self.identity(of: $0)) }
+        if historyLoadDeferred {
+            historyLoadDeferred = false
+            notifyHistoryReloaded()
+        }
+        return true
+    }
+
+    /// Gives the chat screen the whole history. Sent on the next turn of the main queue, so a
+    /// message the screen is adding now (this can run inside `messageHandler`) is in its list
+    /// before the list is replaced.
+    private func notifyHistoryReloaded() {
+        guard historyReloadHandler != nil else { return }
+        DispatchQueue.main.async { [weak self] in
+            guard let self else { return }
+            self.historyReloadHandler?(self.messages)
+        }
+    }
+
+    /// Writes `messages` to the protected file. While the saved history has not been read,
+    /// nothing is written and the save is tried again once the device is unlocked.
+    private func saveHistory() {
+        guard loadHistoryIfNeeded() else {
+            historySaveFailed = true
+            return
+        }
+        let movingLegacy = takeLegacyHistory()
+        let saved: Bool
+        if messages.isEmpty {
+            saved = historyStore.remove(forKey: messagesKey)
+        } else {
+            do {
+                saved = historyStore.write(try JSONEncoder().encode(messages), forKey: messagesKey)
+            } catch {
+                GenassistLog.debug("Failed to encode messages: \(GenassistLog.redact(error))")
+                saved = false
+            }
+        }
+        historySaveFailed = !saved
+        guard saved else { return }
+        GenassistLog.debug("Saved messages: \(messages.count)")
+        // The copy an older SDK version kept leaves UserDefaults only once the file holds it.
+        if movingLegacy {
+            UserDefaults.standard.removeObject(forKey: messagesKey)
+        }
+    }
+
+    /// Puts the history an older SDK version kept in UserDefaults in front of `messages`.
+    /// Returns true when there was one, to be removed once it is saved. It is read on every
+    /// save until then: UserDefaults may be unreadable at a launch before the first unlock.
+    private func takeLegacyHistory() -> Bool {
+        let defaults = UserDefaults.standard
+        guard defaults.object(forKey: messagesKey) != nil else { return false }
+        if let data = defaults.data(forKey: messagesKey), let legacy = decodeMessages(data) {
+            messages = merging(messages, after: legacy)
+        }
+        return true
+    }
+
+    private func decodeMessages(_ data: Data) -> [Message]? {
+        do {
+            return try JSONDecoder().decode([Message].self, from: data)
+        } catch {
+            GenassistLog.debug("Failed to decode saved messages: \(GenassistLog.redact(error))")
+            return nil
+        }
+    }
+
+    /// `earlier` followed by the messages of `later` it doesn't already have.
+    private func merging(_ later: [Message], after earlier: [Message]) -> [Message] {
+        let known = Set(earlier.map(Self.identity))
+        return earlier + later.filter { !known.contains(Self.identity(of: $0)) }
+    }
+
+    private static let createTimeWithFraction: ISO8601DateFormatter = {
+        let formatter = ISO8601DateFormatter()
+        formatter.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+        return formatter
+    }()
+    private static let createTimeWithoutFraction: ISO8601DateFormatter = {
+        let formatter = ISO8601DateFormatter()
+        formatter.formatOptions = [.withInternetDateTime]
+        return formatter
+    }()
+
+    /// Reads a message time in the API format ("2025-10-30T22:27:19.895000Z") or the one this
+    /// SDK writes and the server may echo ("2025-10-30T22:39:31Z", "2025-10-30 22:39:31+00:00").
+    private static func parseCreateTime(_ value: String) -> Date? {
+        let normalized = value.replacingOccurrences(of: " ", with: "T")
+        return createTimeWithFraction.date(from: normalized) ?? createTimeWithoutFraction.date(from: normalized)
+    }
+
+    /// The same message, whichever copy: the saved one, the one shown live, the server's. The
+    /// server can return a time this SDK wrote in another format, so times are compared as
+    /// instants (to the millisecond), not as text.
+    private static func identity(of message: Message) -> String {
+        guard let date = parseCreateTime(message.createTime) else {
+            return message.createTime + message.text
+        }
+        return "\(Int64((date.timeIntervalSince1970 * 1000).rounded()))|\(message.text)"
+    }
+
+    /// Once the device is unlocked: reads a history that couldn't be read at launch, and
+    /// writes a save that couldn't be written.
+    private func protectedDataDidBecomeAvailable() {
+        if !historyLoaded {
+            guard loadHistoryIfNeeded() else { return }
+            fetchMessagesSinceLastSaved()
+        }
+        if historySaveFailed {
+            saveHistory()
+        }
+    }
+
+    /// Asks the server for the messages newer than the last saved one, and adds them.
+    ///
+    /// The fetch starts after the last saved message, not `messages.last`: after a launch
+    /// before the first unlock, `messages` already ends with this session's messages, and a
+    /// reply sent while the app was closed would be skipped. Fetched copies of this session's
+    /// messages are dropped by `identity(of:)`.
+    private func fetchMessagesSinceLastSaved() {
+        guard let savedConversationId = self.conversationId,
+              let lastSaved = lastSavedMessage else { return }
+        guard let parsedDate = Self.parseCreateTime(lastSaved.createTime) else {
+            GenassistLog.debug("Failed to parse lastCreateTime: \(lastSaved.createTime)")
+            return
+        }
+        // Always ask in the API format (with fractional seconds), one second after it
+        let newStr = Self.createTimeWithFraction.string(from: parsedDate.addingTimeInterval(1))
+
+        fetchNewMessages(conversationId: savedConversationId, fromCreateDatetime: newStr) { [weak self] result in
+            switch result {
+            case .success(let newMsgs):
+                DispatchQueue.main.async {
+                    // A New conversation started meanwhile: these belong to the old one.
+                    guard self?.conversationId == savedConversationId else { return }
+                    self?.addFetchedMessages(newMsgs, after: lastSaved)
+                }
+            case .failure(let error):
+                GenassistLog.debug("Failed to fetch new messages: \(GenassistLog.redact(error))")
+            }
+        }
+    }
+
+    /// Adds the server's messages this history doesn't have, right after `lastSaved`, and saves.
+    ///
+    /// They are recorded here once and given to the screen's own handler, not to
+    /// `messageHandler`, which would record each of them a second time. When this session's
+    /// messages already follow `lastSaved` (a launch before the first unlock), the fetched ones
+    /// go in front of them and the screen gets the whole history again instead.
+    private func addFetchedMessages(_ fetched: [Message], after lastSaved: Message) {
+        var known = Set(messages.map(Self.identity))
+        let fresh = fetched.filter { known.insert(Self.identity(of: $0)).inserted }
+        GenassistLog.debug("Appended \(fresh.count) new messages from API")
+        guard !fresh.isEmpty else { return }
+        let lastSavedIdentity = Self.identity(of: lastSaved)
+        let insertAt = messages.lastIndex { Self.identity(of: $0) == lastSavedIdentity }
+            .map { $0 + 1 } ?? messages.count
+        if insertAt == messages.count {
+            messages.append(contentsOf: fresh)
+            fresh.forEach { screenMessageHandler?($0) }
+        } else {
+            messages.insert(contentsOf: fresh, at: insertAt)
+            if historyReloadHandler != nil {
+                notifyHistoryReloaded()
+            } else {
+                fresh.forEach { screenMessageHandler?($0) }
+            }
+        }
+        saveConversation()
     }
 
     /// Saves the agent configuration to the Keychain. It holds the agent and conversation IDs.
@@ -542,8 +726,14 @@ public class ChatService {
         secureStore.remove(forKey: storageKey)
         secureStore.remove(forKey: agentConfigKey)
         secureValuesWritten = [:]
+        // The old history is dropped, so it is never read back in later. A file that could
+        // not be deleted now is removed (or replaced) on the next save.
+        historyLoaded = true
+        historyLoadDeferred = false
+        lastSavedMessage = nil
+        historySaveFailed = !historyStore.remove(forKey: messagesKey)
         UserDefaults.standard.removeObject(forKey: storageKey)
-        UserDefaults.standard.removeObject(forKey: messagesKey) 
+        UserDefaults.standard.removeObject(forKey: messagesKey)
         UserDefaults.standard.removeObject(forKey: agentConfigKey)
         UserDefaults.standard.removeObject(forKey: lastStartTimeKey)
     }
@@ -778,6 +968,10 @@ public class ChatService {
     }
     
     public func getMessages() -> [Message] {
+        // A history that couldn't be read at launch (the device was locked) is read now.
+        if !historyLoaded, loadHistoryIfNeeded() {
+            fetchMessagesSinceLastSaved()
+        }
         return messages
     }
     

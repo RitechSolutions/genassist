@@ -217,6 +217,8 @@ describe("connectionsToMake", () => {
         block: "slackMessage",
         fields: ["Configuration Vars"],
       },
+      // An MCP block has no form, but its connection is dropped from the template (GEN-146)
+      { nodeId: "tool", type: "mcpNode", typeLabel: "mcp", block: "mcp", fields: ["MCP Server URL", "Available Tools"] },
     ]);
   });
 

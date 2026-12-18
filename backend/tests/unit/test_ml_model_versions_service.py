@@ -667,8 +667,62 @@ class TestDelete:
 
         deleted = [call.args[0] for call in file_manager.delete_file.await_args_list]
         assert str(second_file) in deleted  # only an earlier version used it
+        # Its stored object goes only when the delete commits.
+        assert all(call.kwargs == {"storage_after_commit": True} for call in file_manager.delete_file.await_args_list)
         assert str(first_file) not in deleted  # still the other model's file
         assert shared.pkl_file_id == first_file
+
+    @pytest.mark.asyncio
+    async def test_deleting_a_model_keeps_its_file_when_another_models_version_uses_it(
+        self, sessions, no_file_reads, monkeypatch
+    ):
+        from app.dependencies import injector as injector_module
+
+        file_manager = AsyncMock()
+        monkeypatch.setattr(injector_module.injector, "get", lambda cls: file_manager)
+        async with sessions() as session:
+            service, _ = _services(session)
+            keep = await service.create(_create(name="keep"))
+            file_a = keep.pkl_file_id
+            await service.update(keep.id, MLModelUpdate(pkl_file_id=str(uuid.uuid4())))  # v1 retired with A
+            gone = await service.create(_create(name="gone", pkl_file_id=file_a))
+            await service.delete(gone.id)
+            await session.commit()
+            v1 = next(v for v in await _versions(session, keep.id) if v.version_number == 1)
+
+        deleted = [call.args[0] for call in file_manager.delete_file.await_args_list]
+        assert str(file_a) not in deleted  # keep's retired v1 still uses it
+        assert str(v1.pkl_file_id) == str(file_a)
+
+    @pytest.mark.asyncio
+    async def test_deleting_a_model_keeps_a_file_another_live_model_uses(self, sessions, no_file_reads, monkeypatch):
+        from app.dependencies import injector as injector_module
+
+        file_manager = AsyncMock()
+        monkeypatch.setattr(injector_module.injector, "get", lambda cls: file_manager)
+        async with sessions() as session:
+            service, _ = _services(session)
+            first = await service.create(_create(name="first"))
+            await service.create(_create(name="second", pkl_file_id=first.pkl_file_id))
+            await service.delete(first.id)
+            await session.commit()
+
+        assert file_manager.delete_file.await_count == 0
+
+    @pytest.mark.asyncio
+    async def test_deleting_a_model_removes_a_file_nothing_else_uses(self, sessions, no_file_reads, monkeypatch):
+        from app.dependencies import injector as injector_module
+
+        file_manager = AsyncMock()
+        monkeypatch.setattr(injector_module.injector, "get", lambda cls: file_manager)
+        async with sessions() as session:
+            service, _ = _services(session)
+            model = await service.create(_create(name="alone"))
+            await service.delete(model.id)
+            await session.commit()
+
+        deleted = [call.args[0] for call in file_manager.delete_file.await_args_list]
+        assert deleted == [str(model.pkl_file_id)]
 
     @pytest.mark.asyncio
     async def test_deleting_a_local_model_removes_its_version_copies(self, sessions, no_file_reads):
@@ -729,6 +783,48 @@ class TestDelete:
             await service.delete(model.id)
             await session.commit()
         assert registered.exists()
+
+
+    @pytest.mark.asyncio
+    async def test_a_version_copy_another_model_points_at_is_kept(self, sessions, no_file_reads, monkeypatch):
+        """The model's versions folder isn't removed whole while another model uses a file in it."""
+        monkeypatch.setattr(models_module, "is_in_ml_models_dir", lambda path: True)
+        (no_file_reads["local"] / "synthetic.pkl").write_bytes(b"run")
+        path = os.path.join(ML_MODELS_DIR, "synthetic.pkl")
+        async with sessions() as session:
+            service, _ = _services(session)
+            first = await service.create(_create(pkl_file_id=None, pkl_file=path))
+            copy = first.pkl_file
+            other = await service.create(_create(pkl_file_id=None, pkl_file=path))
+            # e.g. a model whose own copy couldn't be written keeps pointing at this one
+            await session.execute(sa.update(MLModel).where(MLModel.id == other.id).values(pkl_file=copy))
+            await service.delete(first.id)
+            await session.commit()
+        assert os.path.isfile(copy)
+
+    @pytest.mark.asyncio
+    async def test_an_upload_another_model_names_only_by_path_is_kept(self, sessions, no_file_reads, monkeypatch, tmp_path):
+        from types import SimpleNamespace
+        from app.dependencies import injector as injector_module
+
+        upload_id = uuid.uuid4()
+        stored = SimpleNamespace(id=upload_id, storage_provider="local", storage_path=str(tmp_path), path="ml_models/u.pkl")
+        file_manager = AsyncMock()
+        file_manager.get_file_by_id.return_value = stored
+        monkeypatch.setattr(injector_module.injector, "get", lambda cls: file_manager)
+        async with sessions() as session:
+            service, _ = _services(session)
+            first = await service.create(_create(pkl_file_id=str(upload_id)))
+            other = await service.create(_create())
+            await session.execute(
+                sa.update(MLModel).where(MLModel.id == other.id)
+                .values(pkl_file=f"{tmp_path}/ml_models/u.pkl", pkl_file_id=None)
+            )
+            await service.delete(first.id)
+            await session.commit()
+
+        deleted = [str(call.args[0]) for call in file_manager.delete_file.await_args_list]
+        assert str(upload_id) not in deleted
 
 
 class TestCopyFailure:
@@ -1699,3 +1795,105 @@ class TestPromoteReviewFixes:
             await session.commit()
 
         assert entry.pipeline_run_id == run.id
+
+
+def _stored_file(file_id):
+    from types import SimpleNamespace
+
+    return SimpleNamespace(id=uuid.UUID(str(file_id)), storage_provider="s3", storage_path=None, path=None)
+
+
+class TestLiveUploadStoredAt:
+    @pytest.mark.asyncio
+    async def test_a_live_local_records_stored_file_counts_until_it_is_deleted(self, sessions):
+        from app.db.models.file import FileModel
+
+        async with sessions() as session:
+            record = FileModel(name="u.pkl", path="ml_models/9f3c.pkl", storage_provider="local", storage_path="/data/")
+            session.add(record)
+            await session.flush()
+            repository = MLModelsRepository(session)
+
+            assert await repository.is_live_upload_stored_at("/data/ml_models/9f3c.pkl")
+            assert await repository.is_live_upload_stored_at("/data/./ml_models/9f3c.pkl")  # another spelling
+            assert not await repository.is_live_upload_stored_at("/data/ml_models/x9f3c.pkl")  # same ending, other file
+            assert not await repository.is_live_upload_stored_at("/data/ml_models/other.pkl")
+            record.is_deleted = 1
+            await session.flush()
+            assert not await repository.is_live_upload_stored_at("/data/ml_models/9f3c.pkl")
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("storage_path", ["", "ml_models"])
+    async def test_a_record_without_an_absolute_folder_matches_by_its_own_path(self, sessions, storage_path):
+        from app.db.models.file import FileModel
+
+        async with sessions() as session:
+            session.add(FileModel(name="u.pkl", path="ml_models/abc.pkl", storage_provider="local", storage_path=storage_path))
+            await session.flush()
+            repository = MLModelsRepository(session)
+
+            assert await repository.is_live_upload_stored_at("/srv/datavolume/ml_models/abc.pkl")
+            assert not await repository.is_live_upload_stored_at("/srv/datavolume/other/xabc.pkl")
+
+    @pytest.mark.asyncio
+    async def test_a_path_through_a_symlink_matches_the_records_stored_file(self, sessions, tmp_path):
+        from app.db.models.file import FileModel
+
+        real = tmp_path / "real"
+        (real / "ml_models").mkdir(parents=True)
+        (real / "ml_models" / "9f3c.pkl").write_text("x")
+        link = tmp_path / "link"
+        link.symlink_to(real)
+        async with sessions() as session:
+            session.add(FileModel(name="u.pkl", path="ml_models/9f3c.pkl", storage_provider="local", storage_path=str(link)))
+            await session.flush()
+            repository = MLModelsRepository(session)
+
+            assert await repository.is_live_upload_stored_at(str(real / "ml_models" / "9f3c.pkl"))
+
+
+class TestFileInUse:
+    """File Manager refuses to delete a file a live model or version uses."""
+
+    @pytest.mark.asyncio
+    async def test_a_file_a_retired_version_uses_is_refused_naming_the_version(self, sessions, no_file_reads):
+        async with sessions() as session:
+            service, _ = _services(session)
+            model = await service.create(_create(name="keep"))
+            file_a = model.pkl_file_id
+            await service.update(model.id, MLModelUpdate(pkl_file_id=str(uuid.uuid4())))  # v1 retired with A
+            with pytest.raises(AppException) as refused:
+                await service.ensure_file_not_used(_stored_file(file_a))
+
+        assert refused.value.status_code == 409
+        assert refused.value.error_key == ErrorKey.FILE_IN_USE_BY_ML_MODEL
+        assert refused.value.error_variables == ["keep v1"]
+
+    @pytest.mark.asyncio
+    async def test_a_file_a_live_model_uses_is_refused(self, sessions, no_file_reads):
+        async with sessions() as session:
+            service, _ = _services(session)
+            model = await service.create(_create(name="live"))
+            with pytest.raises(AppException) as refused:
+                await service.ensure_file_not_used(_stored_file(model.pkl_file_id))
+
+        assert refused.value.status_code == 409
+        assert "live v1" in refused.value.error_variables[0]
+
+    @pytest.mark.asyncio
+    async def test_a_file_only_a_deleted_model_used_can_be_deleted(self, sessions, no_file_reads, monkeypatch):
+        from app.dependencies import injector as injector_module
+
+        monkeypatch.setattr(injector_module.injector, "get", lambda cls: AsyncMock())
+        async with sessions() as session:
+            service, _ = _services(session)
+            model = await service.create(_create(name="gone"))
+            await service.delete(model.id)
+            await service.ensure_file_not_used(_stored_file(model.pkl_file_id))
+
+    @pytest.mark.asyncio
+    async def test_a_file_no_model_uses_can_be_deleted(self, sessions, no_file_reads):
+        async with sessions() as session:
+            service, _ = _services(session)
+            await service.create(_create(name="other"))
+            await service.ensure_file_not_used(_stored_file(uuid.uuid4()))

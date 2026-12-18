@@ -424,11 +424,7 @@ public struct GenassistChat: View {
         isLoading = true
         do {
             chatService.setMessageHandler { message in
-                let chatMessage = ChatMessage(
-                    content: message.text,
-                    isUser: message.speaker == "customer",
-                    timestamp: ISO8601DateFormatter().date(from: message.createTime) ?? Date()
-                )
+                let chatMessage = Self.chatMessage(from: message)
                 messages.append(chatMessage)
 
                 if !chatMessage.isUser {
@@ -445,16 +441,13 @@ public struct GenassistChat: View {
                     }
                 }
             }
-            // Load saved messages
-            let savedMessages = chatService.getMessages()
-            let chatMessages = savedMessages.map { message in
-                ChatMessage(
-                    content: message.text,
-                    isUser: message.speaker == "customer",
-                    timestamp: ISO8601DateFormatter().date(from: message.createTime) ?? Date()
-                )
+            // The saved history, read only once the device is unlocked when the chat opened
+            // before the first unlock, or with older server messages fetched into it.
+            chatService.setHistoryReloadHandler { history in
+                messages = history.map(Self.chatMessage(from:))
             }
-            messages = chatMessages
+            // Load saved messages
+            messages = chatService.getMessages().map(Self.chatMessage(from:))
 
             
             let convId = try await chatService.initializeConversation()
@@ -470,6 +463,14 @@ public struct GenassistChat: View {
         }
     }
     
+    private static func chatMessage(from message: Message) -> ChatMessage {
+        ChatMessage(
+            content: message.text,
+            isUser: message.speaker == "customer",
+            timestamp: ISO8601DateFormatter().date(from: message.createTime) ?? Date()
+        )
+    }
+
     private func resetConversation() async {
         isLoading = true
         waitingForResponse = false

@@ -149,6 +149,17 @@ class MLModelRead(MLModelBase):
     )
     created_at: datetime
     updated_at: datetime
+    created_by: Optional[UUID] = Field(
+        default=None,
+        description="Who created the model: the signed-in user, or the user a background job ran as. None when not recorded.",
+    )
+    updated_by: Optional[UUID] = Field(default=None, description="Who last changed the model. None when not recorded.")
+    created_by_name: Optional[str] = Field(
+        default=None, description="The creator's username. None when there is no creator or the user can't be found."
+    )
+    updated_by_name: Optional[str] = Field(
+        default=None, description="The last editor's username. None when there is none or the user can't be found."
+    )
     registration_notices: list[str] = Field(
         default_factory=list,
         description=(
@@ -162,6 +173,18 @@ class MLModelRead(MLModelBase):
         from_attributes=True,
     )
 
+    @classmethod
+    def of(cls, ml_model, user_names: Optional[dict] = None, notices: Optional[list[str]] = None) -> "MLModelRead":
+        """The model with its creator's and last editor's names (``user_names``:
+        see MLModelsService.user_names) and this save's model-file notices."""
+        names = user_names or {}
+        read = cls.model_validate(ml_model)
+        return read.model_copy(update={
+            "created_by_name": names.get(read.created_by),
+            "updated_by_name": names.get(read.updated_by),
+            "registration_notices": list(notices or []),
+        })
+
 
 class MLModelVersionRead(BaseModel):
     """One version of a model. Versions never change once made, except their stage."""
@@ -174,6 +197,10 @@ class MLModelVersionRead(BaseModel):
     )
     pkl_file_id: Optional[str] = None
     pkl_file: Optional[str] = None
+    file_name: Optional[str] = Field(
+        default=None,
+        description="The model file's name, without its folder. None when it isn't known.",
+    )
     file_sha256: Optional[str] = None
     model_type: ModelType
     features: list[str]
@@ -197,6 +224,10 @@ class MLModelVersionRead(BaseModel):
     )
     created_at: datetime
     created_by: Optional[UUID] = None
+    created_by_name: Optional[str] = Field(
+        default=None,
+        description="The creator's username. None when there is no creator or the user can't be found.",
+    )
     promoted_by: Optional[UUID] = Field(
         default=None,
         description="Who last made this version Active (Promote, Roll back, or a save that made it Active).",
@@ -229,14 +260,23 @@ class MLModelVersionRead(BaseModel):
         promotion=None,
         first_entry=None,
         has_been_active: bool = False,
+        file_name: Optional[str] = None,
+        user_names: Optional[dict] = None,
     ) -> "MLModelVersionRead":
         """``promotion``: the latest history entry that made this version Active;
         ``first_entry``: the first one, which for an edit names the version it edited;
         ``has_been_active``: the history shows it Active at some point (see
-        MLModelVersionsService.has_been_active)."""
-        derived = ("stage", "promoted_by", "promoted_at", "based_on_version_number", "has_been_active")
+        MLModelVersionsService.has_been_active); ``file_name``: see
+        MLModelVersionsService.file_names; ``user_names``: see
+        MLModelsService.user_names."""
+        derived = (
+            "stage", "promoted_by", "promoted_at", "based_on_version_number", "has_been_active", "file_name",
+            "created_by_name",
+        )
         data = {field: getattr(version, field) for field in cls.model_fields if field not in derived}
         data["stage"] = "active" if version.id == active_version_id else version.stage
+        data["file_name"] = file_name
+        data["created_by_name"] = (user_names or {}).get(version.created_by)
         data["has_been_active"] = bool(
             has_been_active or version.id == active_version_id or version.source == "migration"
         )

@@ -37,8 +37,30 @@ describe("buildSetupSteps", () => {
   });
 
   it("leaves out blocks without a form or without required fields", () => {
-    const steps = buildSetupSteps([node("c", "chatInputNode"), node("g", "groupNode"), node("x", "mcpNode")], schemas);
+    const steps = buildSetupSteps([node("c", "chatInputNode"), node("g", "groupNode")], schemas);
     expect(steps).toEqual([]);
+  });
+
+  it("lists an MCP block, which has no form, until its connection and tools are set", () => {
+    const steps = buildSetupSteps(
+      [
+        node("fromTemplate", "mcpNode", { connectionType: "http" }),
+        node("command", "mcpNode", { connectionType: "stdio" }),
+        node("set", "mcpNode", {
+          connectionType: "http",
+          connectionConfig: { url: "https://mcp.example.com/mcp" },
+          availableTools: [{ name: "add", description: "Adds", inputSchema: {} }],
+          whitelistedTools: ["add"],
+        }),
+      ],
+      schemas
+    );
+
+    expect(steps.map(({ nodeId, missingFields, completed }) => ({ nodeId, missingFields, completed }))).toEqual([
+      { nodeId: "fromTemplate", missingFields: ["MCP Server URL", "Available Tools"], completed: false },
+      { nodeId: "command", missingFields: ["Command"], completed: false },
+      { nodeId: "set", missingFields: [], completed: true },
+    ]);
   });
 
   it("names a block by its type's label", () => {

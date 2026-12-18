@@ -37,6 +37,7 @@ def _wrapped(cause, message="Failed to process file"):
             "the transcription service returned an error",
         ),
         (_wrapped(_s3_error("AccessDenied"), "S3 move failed"), "access denied by S3"),
+        (_wrapped(_s3_error("403", "HeadObject")), "access denied by S3"),
         (_wrapped(_s3_error("NoSuchKey"), "S3 download failed"), "the file is no longer in the bucket"),
         (_s3_error("SlowDown"), "S3 refused the request (SlowDown)"),
         (NoCredentialsError(), "the server has no AWS access"),
@@ -45,7 +46,7 @@ def _wrapped(cause, message="Failed to process file"):
         (RuntimeError("socket closed"), "unexpected error (RuntimeError)"),
     ],
     ids=[
-        "transcription timeout", "transcription unreachable", "unreadable audio", "S3 access denied", "file gone",
+        "transcription timeout", "transcription unreachable", "unreadable audio", "S3 access denied", "S3 403 with no error name", "file gone",
         "other S3 code", "no AWS access", "not loaded", "not moved", "unknown error",
     ],
 )
