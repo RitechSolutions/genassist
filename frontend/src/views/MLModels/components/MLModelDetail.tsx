@@ -98,6 +98,7 @@ import {
   runModelFilePath,
   runStatusMeta,
 } from "../helpers/pipelineRuns";
+import { modelUserLabel } from "../helpers/createdBy";
 
 /** While a run is pending or running, refresh the list so it settles on its own. */
 const RUNNING_POLL_MS = 5000;
@@ -651,10 +652,16 @@ const MLModelDetail: React.FC = () => {
             <span className="font-mono text-xs">{model.target_variable || "—"}</span>
           </Field>
           <Field label="Created">
-            <span className="text-muted-foreground">{formatDateTime(model.created_at)}</span>
+            <span className="text-muted-foreground">
+              {formatDateTime(model.created_at)}
+              {showVersions && ` · by ${modelUserLabel(model, "created")}`}
+            </span>
           </Field>
           <Field label="Last updated">
-            <span className="text-muted-foreground">{formatDateTime(model.updated_at)}</span>
+            <span className="text-muted-foreground">
+              {formatDateTime(model.updated_at)}
+              {showVersions && ` · by ${modelUserLabel(model, "updated")}`}
+            </span>
           </Field>
         </div>
 

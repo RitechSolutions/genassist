@@ -12,6 +12,7 @@ import redis
 from celery import shared_task
 from redis.asyncio import Redis
 
+from app.auth.utils import run_as_user
 from app.core.config.settings import settings
 from app.core.exceptions.error_policy import sanitize_error_detail
 from app.core.exceptions.exception_classes import AppException
@@ -195,9 +196,12 @@ async def _run_job(store: training_jobs.TrainingJobStore, job_id: str, payload: 
         logger.info(f"Skipping training job {job_id}: it was cancelled before it started")
         return
     loop = asyncio.get_running_loop()
-    with training_progress.reporting_to(reporter):
-        # A task (created inside the block, so it carries the reporter) that
-        # the heartbeat thread can cancel when the user cancels the job.
+    # Rows the training writes (the model, its version) record the user who
+    # started the test. Audit rows still show them as made by no person.
+    with training_progress.reporting_to(reporter), run_as_user(coerce_uuid(job.get("user_id"))):
+        # A task (created inside the block, so it carries the reporter and the
+        # user: a task copies the context when it is created) that the
+        # heartbeat thread can cancel when the user cancels the job.
         run = asyncio.create_task(_execute(payload))
     cancel_requested = threading.Event()
 

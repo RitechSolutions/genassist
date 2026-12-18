@@ -30,6 +30,7 @@ import {
   versionActionDone,
   versionActionLabel,
 } from "../helpers/versionActions";
+import { versionCreatorLabel } from "../helpers/createdBy";
 
 const SOURCE_LABEL: Record<MLModelVersion["source"], string> = {
   training: "Trained",
@@ -165,7 +166,8 @@ export const ModelVersions: React.FC<{
                 {version.stage === "retired" && <Badge variant="secondary">Retired</Badge>}
                 {score && <span className="font-medium">{score}</span>}
                 <span className="text-muted-foreground">
-                  {SOURCE_LABEL[version.source] ?? version.source} · {formatDateTime(version.created_at)}
+                  {SOURCE_LABEL[version.source] ?? version.source} · {formatDateTime(version.created_at)} · by{" "}
+                  {versionCreatorLabel(version)}
                   {typeof rows?.training === "number" ? ` · ${rows.training} training rows` : ""}
                   {version.based_on_version_number
                     ? ` · settings edited on v${version.based_on_version_number}`

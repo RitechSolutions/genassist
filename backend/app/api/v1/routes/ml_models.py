@@ -121,9 +121,11 @@ _require_data_source_read = permissions(P.DataSource.READ)
 _require_file_manager_read = permissions(P.FileManager.READ)
 
 
-def _with_notices(ml_model: Any, notices: list[str]) -> MLModelRead:
-    """The saved model plus this save's model-file notices, which are not stored."""
-    return MLModelRead.model_validate(ml_model).model_copy(update={"registration_notices": notices})
+async def _model_read(service: MLModelsService, ml_model: Any, notices: Optional[list[str]] = None) -> MLModelRead:
+    """The model with its creator's and last editor's names, plus this save's
+    model-file notices, which are not stored."""
+    names = await service.user_names([ml_model.created_by, ml_model.updated_by])
+    return MLModelRead.of(ml_model, names, notices)
 
 
 @router.post("", response_model=MLModelRead, dependencies=[
@@ -137,7 +139,7 @@ async def create_ml_model(
     """Create a new ML model."""
     notices: list[str] = []
     created = await service.create(ml_model, notices=notices)
-    return _with_notices(created, notices)
+    return await _model_read(service, created, notices)
 
 
 @router.get("/{ml_model_id}", response_model=MLModelRead, dependencies=[
@@ -148,8 +150,8 @@ async def get_ml_model(
     ml_model_id: UUID,
     service: MLModelsService = Injected(MLModelsService)
 ):
-    """Get a single ML model by ID."""
-    return await service.get_by_id(ml_model_id)
+    """Get a single ML model by ID, with who created and last changed it."""
+    return await _model_read(service, await service.get_by_id(ml_model_id))
 
 
 async def _model_for_versions(service: MLModelsService, ml_model_id: UUID):
@@ -177,6 +179,7 @@ async def list_ml_model_versions(
     history, were_active = _history_by_version(entries), _versions_seen_active(entries)
     listed = await versions.list_versions(model.id)
     file_names = await versions.file_names(listed)
+    names = await service.user_names([v.created_by for v in listed])
     return [
         MLModelVersionRead.of(
             v,
@@ -184,6 +187,7 @@ async def list_ml_model_versions(
             *history.get(v.id, (None, None)),
             has_been_active=v.id in were_active,
             file_name=file_names[v.id],
+            user_names=names,
         )
         for v in listed
     ]
@@ -227,6 +231,7 @@ async def get_ml_model_version(
         *history.get(version.id, (None, None)),
         has_been_active=version.id in _versions_seen_active(entries),
         file_name=(await versions.file_names([version]))[version.id],
+        user_names=await service.user_names([version.created_by]),
     )
 
 
@@ -310,7 +315,9 @@ async def get_all_ml_models(
     service: MLModelsService = Injected(MLModelsService)
 ):
     """Get all ML models."""
-    return await service.get_all()
+    models = await service.get_all()
+    names = await service.user_names([u for m in models for u in (m.created_by, m.updated_by)])
+    return [MLModelRead.of(m, names) for m in models]
 
 
 @router.get("/permissions/promote", dependencies=[
@@ -349,7 +356,7 @@ async def update_ml_model(
             await permissions(required)(request)
     notices: list[str] = []
     updated = await service.update(ml_model_id, ml_model_update, notices=notices)
-    return _with_notices(updated, notices)
+    return await _model_read(service, updated, notices)
 
 
 @router.delete("/{ml_model_id}", status_code=204, dependencies=[

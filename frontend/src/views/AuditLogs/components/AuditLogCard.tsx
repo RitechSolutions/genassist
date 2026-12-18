@@ -5,6 +5,7 @@ import { formatDate, getTimeFromDatetime } from "@/helpers/utils";
 import { AuditLog, AuditLogCardProps } from "@/interfaces/audit-log.interface";
 import { usePermissions } from "@/context/PermissionContext";
 import { AuditActionBadge } from "./AuditActionBadge";
+import { auditUserLabel } from "../helpers/auditUser";
 
 const matchesSearch = (log: AuditLog, query: string) => {
   const q = query.trim().toLowerCase();
@@ -27,8 +28,7 @@ export function AuditLogCard({
 }: AuditLogCardProps) {
   const canViewDetails = usePermissions().includes("read:audit_log");
 
-  const getUsername = (id: string) =>
-    users.find((user) => user.id === id)?.username || "Unknown User";
+  const getUsername = (id: string | null) => auditUserLabel(id, users);
 
   const columns: Column<AuditLog>[] = [
     {

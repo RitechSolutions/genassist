@@ -14,6 +14,8 @@ from uuid import UUID
 
 from celery import shared_task
 
+from app.auth.run_user import owner_of
+from app.auth.utils import run_as_user
 from app.core.exceptions.error_messages import ErrorKey
 from app.core.exceptions.exception_classes import AppException
 from app.core.tenant_scope import get_tenant_context
@@ -177,15 +179,19 @@ async def execute_workflow_run_async(run_id: UUID):
 
                 workflow_engine = WorkflowEngine(workflow_config)
 
-                state = await workflow_engine.execute_from_node(
-                    input_data=input_data,
-                    thread_id=thread_id,
-                    usage_context=WorkflowUsageContext(
-                        source="schedule",
-                        agent_id=coerce_uuid(schedule.agent_id),
-                        workflow_id=coerce_uuid(workflow.id),
-                    ),
-                )
+                # Rows the workflow writes (a model it retrains, a conversation)
+                # record whoever last set up the schedule. Audit rows still show
+                # the changes as made by no person.
+                with run_as_user(await owner_of(session, schedule)):
+                    state = await workflow_engine.execute_from_node(
+                        input_data=input_data,
+                        thread_id=thread_id,
+                        usage_context=WorkflowUsageContext(
+                            source="schedule",
+                            agent_id=coerce_uuid(schedule.agent_id),
+                            workflow_id=coerce_uuid(workflow.id),
+                        ),
+                    )
                 # Redact cardholder data from the output before persisting it to
                 # the run history (it is stored raw/JSONB otherwise).
                 execution_output = _redact_structure(

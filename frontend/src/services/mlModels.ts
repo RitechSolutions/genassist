@@ -42,6 +42,9 @@ export interface MLModelVersion {
   // was made before recipes were recorded.
   recipe?: Record<string, unknown> | null;
   created_at: string;
+  // Who created the version and their username; null when not recorded.
+  created_by?: string | null;
+  created_by_name?: string | null;
   // Who last made this version Active, and when (GEN-85).
   promoted_by?: string | null;
   promoted_at?: string | null;

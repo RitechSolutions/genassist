@@ -8,6 +8,7 @@ from uuid import UUID
 from typing import Dict, Any
 
 from celery import shared_task
+from app.auth.run_user import owner_of
 from app.auth.utils import run_as_user
 from app.dependencies.injector import injector
 from app.db.multi_tenant_session import multi_tenant_manager
@@ -159,28 +160,6 @@ async def _fail_abandoned_run(run_repository, session, run_id: UUID, tenant_id: 
     _notify_run_failed(tenant_id, run_id)
 
 
-async def _scheduled_run_user(session, config) -> UUID | None:
-    """The user a scheduled run is credited to: whoever last set up the
-    pipeline config: its last editor if still active, else its creator if still
-    active. None when neither is, so the run is not credited to a deactivated
-    or removed user."""
-    from sqlalchemy import select
-    from app.db.models.user import UserModel
-
-    candidates = [u for u in (config.updated_by, config.created_by) if u is not None]
-    if not candidates:
-        return None
-    result = await session.execute(
-        select(UserModel.id).where(
-            UserModel.id.in_(candidates),
-            UserModel.is_active == 1,
-            UserModel.is_deleted == 0,
-        )
-    )
-    active = set(result.scalars().all())
-    return next((u for u in candidates if u in active), None)
-
-
 async def _alert_if_scheduled(scheduled: bool, session, run_id: UUID) -> None:
     """Tell the team when a scheduled run ends as kept, stopped or failed (GEN-95).
 
@@ -232,7 +211,7 @@ async def execute_pipeline_run_async(run_id: UUID, scheduled: bool = False):
                 # Rows this run writes (the trained model, its artifacts, the
                 # run's status) record the user the run belongs to: whoever
                 # pressed Run, or for a scheduled run whoever last set up the
-                # pipeline (see _scheduled_run_user). Audit rows still show the
+                # pipeline (see owner_of). Audit rows still show the
                 # changes as made by no person.
                 run_user.enter_context(run_as_user(run.created_by))
 
@@ -536,7 +515,7 @@ async def check_and_execute_scheduled_pipelines_async():
                             # A scheduled run is credited to whoever last set up
                             # the pipeline, if still active, so the run (and what
                             # it trains) records them.
-                            run_user_id = await _scheduled_run_user(session, config)
+                            run_user_id = await owner_of(session, config)
                             with run_as_user(run_user_id):
                                 run = await run_repository.create(run_data)
                                 # Commit the run before dispatch so the executing worker

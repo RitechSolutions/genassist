@@ -364,6 +364,10 @@ class MLModelsService:
         db_ml_models = await self.repository.get_all()
         return db_ml_models
 
+    async def user_names(self, user_ids) -> dict[UUID, str]:
+        """Usernames by user id, for showing who created or changed a model or version."""
+        return await self.repository.user_names(list(user_ids))
+
     async def update(
         self,
         ml_model_id: UUID,
