@@ -393,6 +393,30 @@ class TestStepSettings:
         assert summary[2] == {"columnName": "x", "strategy": "no_action"}
         assert summary[3] == {"columnName": "y"}
 
+    @pytest.mark.parametrize("strategy", ["log_transform", "quantile_transform", "power_transform", "math_transform", "pca"])
+    def test_every_column_transform_keeps_its_source_columns_and_replace_setting(self, strategy):
+        from app.modules.workflow.engine.nodes.ml.ml_utils import COLUMN_TRANSFORM_STRATEGY_LABELS
+
+        # The list above is every transform training has: a new one needs a row here
+        assert strategy in COLUMN_TRANSFORM_STRATEGY_LABELS
+        keep, replace = recipe_module.summarize_steps([
+            {"newColumnName": "f", "strategy": strategy, "sourceColumns": ["a"], "replaceSourceColumns": False},
+            {"newColumnName": "f", "strategy": strategy, "sourceColumns": ["b"], "replaceSourceColumns": True},
+        ])
+        assert keep["sourceColumns"] == ["a"] and keep["replaceSourceColumns"] is False
+        assert replace["sourceColumns"] == ["b"] and replace["replaceSourceColumns"] is True
+        assert keep != replace
+
+    def test_every_column_transform_training_knows_is_covered(self):
+        from app.modules.workflow.engine.nodes.ml.ml_utils import COLUMN_TRANSFORM_STRATEGY_LABELS
+
+        for strategy in COLUMN_TRANSFORM_STRATEGY_LABELS:
+            [summary] = recipe_module.summarize_steps(
+                [{"newColumnName": "f", "strategy": strategy, "sourceColumns": ["a"], "replaceSourceColumns": True}]
+            )
+            assert summary.get("sourceColumns") == ["a"], strategy
+            assert summary.get("replaceSourceColumns") is True, strategy
+
     def test_the_same_steps_with_other_row_ids_or_counts_give_the_same_summary(self):
         a = [{"id": "1", "columnName": "x", "missingCount": 3, "strategy": "drop_rows"}]
         b = [{"id": "2", "columnName": "x", "missingCount": 9, "strategy": "drop_rows"}]
@@ -425,3 +449,22 @@ async def test_a_trained_recipe_hashes_the_constant_fill_value(tmp_path):
     [fill] = result["recipe"]["steps"]["missing_value_handling"]
     assert fill["strategy"] == "impute_constant"
     assert fill["imputeValue"].startswith("hmac-sha256:") and "4242" not in str(result["recipe"])
+
+
+@pytest.mark.asyncio
+async def test_two_runs_whose_log_transform_differs_show_different_recipes(tmp_path):
+    df = _daily()
+    df["z"] = df["x"].abs() + 1
+    steps = []
+    for columns, replace in ((["z"], False), (["x"], True)):
+        result = await _train(
+            tmp_path, df.assign(x=df["x"].abs() + 1),
+            featureColumns=["x", "z"],
+            featureEngineering=[{"newColumnName": "lg", "strategy": "log_transform",
+                                 "sourceColumns": columns, "replaceSourceColumns": replace}],
+        )
+        [step] = result["recipe"]["steps"]["feature_engineering"]
+        steps.append(step)
+    assert steps[0]["sourceColumns"] == ["z"] and steps[0]["replaceSourceColumns"] is False
+    assert steps[1]["sourceColumns"] == ["x"] and steps[1]["replaceSourceColumns"] is True
+    assert steps[0] != steps[1]

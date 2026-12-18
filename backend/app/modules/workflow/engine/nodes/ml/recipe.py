@@ -20,6 +20,8 @@ from typing import Any, Dict, Iterable, Optional
 import numpy as np
 import pandas as pd
 
+from app.modules.workflow.engine.nodes.ml.ml_utils import COLUMN_TRANSFORM_STRATEGY_LABELS
+
 # 2 (GEN-171): steps keep every setting, data values as a keyed hash; 1 kept only type and columns.
 RECIPE_SCHEMA_VERSION = 2
 
@@ -111,9 +113,12 @@ def _outlier_method(name: str):
     return lambda step: step.get("strategy", "no_action") != "no_action" and step.get("method", "iqr") == name
 
 
-_SOURCE_COLUMN_STRATEGIES = (
-    "normalize", "standardize", "quantile_transform", "power_transform", "math_transform", "pca",
-)
+# The column transforms (Log Transform, Quantile, Power, Math Function, PCA)
+# read sourceColumns and replaceSourceColumns, so the lists come from the same
+# table Train Model uses and a transform can't be left out (GEN-171: Log
+# Transform was). The retired normalize and standardize read only sourceColumns.
+_COLUMN_TRANSFORM_STRATEGIES = tuple(COLUMN_TRANSFORM_STRATEGY_LABELS)
+_SOURCE_COLUMN_STRATEGIES = ("normalize", "standardize", *_COLUMN_TRANSFORM_STRATEGIES)
 
 _USED_ONLY_WHEN = {
     "imputeValue": _strategy_in("impute_constant"),
@@ -124,7 +129,7 @@ _USED_ONLY_WHEN = {
     "zScoreThreshold": _outlier_method("zscore"),
     "expression": _strategy_in("custom_expression"),
     "sourceColumns": _strategy_in(*_SOURCE_COLUMN_STRATEGIES),
-    "replaceSourceColumns": _strategy_in("quantile_transform", "power_transform", "math_transform", "pca"),
+    "replaceSourceColumns": _strategy_in(*_COLUMN_TRANSFORM_STRATEGIES),
     "binColumn": _strategy_in("bin_numeric"),
     "numBins": _strategy_in("bin_numeric"),
     "binStrategy": _strategy_in("bin_numeric"),
