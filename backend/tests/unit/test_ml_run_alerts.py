@@ -290,6 +290,62 @@ class TestAlertScheduledRun:
         send.assert_not_awaited()
 
     @pytest.mark.asyncio
+    async def test_two_train_nodes_on_a_fresh_model_went_live_and_send_nothing(self):
+        # GEN-174: the run made its own v1 Active and kept v2; it went live, so
+        # no alert may say "the live version stays live" about that v1.
+        flags = SimpleNamespace(is_enabled=AsyncMock(return_value=True))
+        run = self._run("completed")
+        v1 = SimpleNamespace(id=uuid4(), version_number=1, training_metrics={"rmse": 1.0})
+        v2 = SimpleNamespace(id=uuid4(), version_number=2, training_metrics={"rmse": 1.0})
+        model = SimpleNamespace(name="Churn", active_version_id=v1.id)
+        recipients = alerts.AlertRecipients(emails=["o@x.io"], slack_channel=None, slack_token=None)
+        with patch("app.services.feature_flag.FeatureFlagService", return_value=flags), \
+                patch.object(alerts, "load_recipients", AsyncMock(return_value=recipients)), \
+                patch.object(alerts, "send_alert", AsyncMock()) as send:
+            await alerts.alert_scheduled_run(self._session(run, model, [v1, v2], v1), run.id)
+        send.assert_not_awaited()
+
+    @pytest.mark.asyncio
+    async def test_every_candidate_a_run_kept_is_listed(self):
+        flags = SimpleNamespace(is_enabled=AsyncMock(return_value=True))
+        recipients = alerts.AlertRecipients(emails=["o@x.io"], slack_channel=None, slack_token=None)
+        run = self._run("completed")
+        live = SimpleNamespace(id=uuid4(), version_number=1, training_metrics={"rmse": 8.0})
+        v2 = SimpleNamespace(id=uuid4(), version_number=2, training_metrics={"rmse": 7.0})
+        v3 = SimpleNamespace(id=uuid4(), version_number=3, training_metrics={"rmse": 6.0})
+        model = SimpleNamespace(name="Churn", active_version_id=live.id)
+        with patch("app.services.feature_flag.FeatureFlagService", return_value=flags), \
+                patch.object(alerts, "load_recipients", AsyncMock(return_value=recipients)), \
+                patch.object(alerts, "send_alert", AsyncMock(return_value={"email": True})) as send:
+            await alerts.alert_scheduled_run(self._session(run, model, [v2, v3], live), run.id)
+        assert send.await_args.args[0].scores == (
+            "Candidate v2 scores: rmse 7",
+            "Candidate v3 scores: rmse 6",
+            "Live version v1 scores: rmse 8",
+        )
+
+    @pytest.mark.asyncio
+    async def test_the_run_versions_query_filters_by_run_model_stage_and_soft_delete(self):
+        flags = SimpleNamespace(is_enabled=AsyncMock(return_value=True))
+        run = self._run("completed")
+        model = SimpleNamespace(name="Churn", active_version_id=uuid4())
+        session = self._session(run, model)
+        seen = []
+        inner = session.execute
+
+        async def execute(query):
+            seen.append(str(query.compile(compile_kwargs={"literal_binds": False})))
+            return await inner(query)
+
+        session.execute = execute
+        with patch("app.services.feature_flag.FeatureFlagService", return_value=flags), \
+                patch.object(alerts, "send_alert", AsyncMock()):
+            await alerts.alert_scheduled_run(session, run.id)
+        where = seen[0].split("WHERE", 1)[1]
+        for column in ("pipeline_run_id", "model_id", "stage", "is_deleted"):
+            assert f"ml_model_versions.{column}" in where, column
+
+    @pytest.mark.asyncio
     async def test_a_broken_alert_never_raises(self):
         flags = SimpleNamespace(is_enabled=AsyncMock(side_effect=RuntimeError("db gone")))
         with patch("app.services.feature_flag.FeatureFlagService", return_value=flags):

@@ -160,11 +160,15 @@ def _version_label(version: Any) -> str:
     return f" v{number}" if isinstance(number, int) else ""
 
 
-def kept_scores(candidate: Any, live: Any) -> tuple[str, ...]:
-    """The candidate's and the live version's scores, for a kept alert."""
-    lines = []
-    if candidate is not None:
-        lines.append(f"Candidate{_version_label(candidate)} scores: {format_scores(candidate.training_metrics)}")
+def kept_scores(candidates: Any, live: Any) -> tuple[str, ...]:
+    """Each kept candidate's scores, then the live version's, for a kept alert."""
+    if candidates is None:
+        candidates = ()
+    elif not isinstance(candidates, (list, tuple)):
+        candidates = (candidates,)
+    lines = [
+        f"Candidate{_version_label(c)} scores: {format_scores(c.training_metrics)}" for c in candidates
+    ]
     if live is not None:
         lines.append(f"Live version{_version_label(live)} scores: {format_scores(live.training_metrics)}")
     return tuple(lines)
@@ -292,19 +296,25 @@ async def alert_scheduled_run(session: Any, run_id: Any) -> Optional[dict]:
         # run's Train Model node may have made its version Active since.
         model = await session.get(MLModel, run.model_id, populate_existing=True)
         active_version_id = getattr(model, "active_version_id", None)
-        # The version this run registered, if it was kept beside the Active one.
-        candidate = None
+        # The versions this run registered and kept beside the Active one. A run
+        # with several Train Model nodes can register more than one; if it made
+        # any of them Active it went live, and is not a kept run.
+        candidates: list = []
         if getattr(getattr(run, "status", None), "value", getattr(run, "status", None)) == "completed":
             versions = await session.execute(
                 select(MLModelVersion)
-                .where(MLModelVersion.pipeline_run_id == run.id, MLModelVersion.stage == "candidate")
-                .order_by(MLModelVersion.version_number.desc())
+                .where(
+                    MLModelVersion.pipeline_run_id == run.id,
+                    MLModelVersion.model_id == run.model_id,
+                    MLModelVersion.stage == "candidate",
+                    MLModelVersion.is_deleted == 0,
+                )
+                .order_by(MLModelVersion.version_number)
             )
-            candidate = next(
-                (v for v in versions.scalars().all() if active_version_id is None or v.id != active_version_id),
-                None,
-            )
-        outcome = run_outcome(run.status, run.execution_output, kept_candidate=candidate is not None)
+            mine = list(versions.scalars().all())
+            if active_version_id is not None and not any(v.id == active_version_id for v in mine):
+                candidates = mine
+        outcome = run_outcome(run.status, run.execution_output, kept_candidate=bool(candidates))
         if outcome is None:
             return None
         app_settings_repo = AppSettingsRepository(session)
@@ -315,7 +325,7 @@ async def alert_scheduled_run(session: Any, run_id: Any) -> Optional[dict]:
         scores: tuple[str, ...] = ()
         if outcome == KEPT:
             live = await session.get(MLModelVersion, active_version_id, populate_existing=True) if active_version_id else None
-            scores = kept_scores(candidate, live)
+            scores = kept_scores(candidates, live)
         alert = RunAlert(
             model_name=getattr(model, "name", None) or str(run.model_id),
             outcome=outcome,
