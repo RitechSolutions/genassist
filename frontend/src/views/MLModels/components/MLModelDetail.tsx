@@ -76,6 +76,7 @@ import { downloadFileManagerFile } from "@/services/fileManager";
 import { modelTypeLabel } from "../helpers/modelTypes";
 import { useFeatureFlagVisible } from "@/components/featureFlag";
 import { FeatureFlags } from "@/config/featureFlags";
+import { modelVersionsQuery } from "../helpers/modelVersionsQuery";
 import { useStoredFileName } from "../helpers/useStoredFileName";
 import { ModelVersions } from "./ModelVersions";
 import {
@@ -89,6 +90,7 @@ import {
   isRunDefaultPipeline,
   isRunFullyPromoted,
   isRunPromoted,
+  isRunWaitingForPromote,
   isForbidden,
   isValidCron,
   PROMOTE_REFUSED_MESSAGE,
@@ -96,6 +98,7 @@ import {
   runModelFilePath,
   runStatusMeta,
 } from "../helpers/pipelineRuns";
+import { modelUserLabel } from "../helpers/createdBy";
 
 /** While a run is pending or running, refresh the list so it settles on its own. */
 const RUNNING_POLL_MS = 5000;
@@ -154,6 +157,17 @@ const PromotedBadge: React.FC = () => (
   >
     <Star className="h-3 w-3 fill-current" />
     Promoted
+  </Badge>
+);
+
+/** The run kept its model as a candidate version that nobody has promoted yet. */
+const WaitingForPromoteBadge: React.FC = () => (
+  <Badge
+    variant="outline"
+    className="border-transparent bg-indigo-100 font-medium text-indigo-800 dark:bg-indigo-500/20 dark:text-indigo-300"
+    title="This run's model is a candidate version. Workflows use it once it is promoted."
+  >
+    Waiting for Promote
   </Badge>
 );
 
@@ -248,6 +262,15 @@ const MLModelDetail: React.FC = () => {
   // in a hidden tab, so a finished run appears without a manual refresh.
   // GEN-87: the versions list with each version's recipe.
   const showVersions = useFeatureFlagVisible(FeatureFlags.WORKFLOW.ML_REDESIGN);
+  // Which runs still have a candidate waiting for Promote.
+  const versionsQuery = useQuery({
+    ...modelVersionsQuery(id),
+    enabled: !!id && showVersions,
+    // Versions also change outside this page (an edit, a workflow, another
+    // user), so never serve them from a stale cache on return.
+    staleTime: 0,
+  });
+  const isWaiting = (run: PipelineRun) => showVersions && isRunWaitingForPromote(run, versionsQuery.data);
   const runsQuery = useQuery({
     queryKey: ["ml-model-pipeline-runs", id],
     queryFn: () => getModelPipelineRuns(id as string),
@@ -265,10 +288,12 @@ const MLModelDetail: React.FC = () => {
 
   // GEN-88: runs from before the run files fix get their files found too.
   const scanOlderRunFiles = useFeatureFlagVisible(FeatureFlags.WORKFLOW.ML_REDESIGN);
-  // The open run's status from the refreshing runs list (the dialog keeps a
-  // copy from when it was opened), so its files load once it finishes.
-  const selectedRunStatus =
-    (runsQuery.data ?? []).find((run) => run.id === selectedRun?.id)?.status ?? selectedRun?.status;
+  // The open run as the refreshing runs list has it (the dialog keeps a copy
+  // from when it was opened), so its badges and files follow it once it finishes.
+  const openRun = selectedRun
+    ? (runsQuery.data ?? []).find((run) => run.id === selectedRun.id) ?? selectedRun
+    : null;
+  const selectedRunStatus = openRun?.status;
   const artifactsQuery = useQuery({
     queryKey: ["ml-model-pipeline-artifacts", id, selectedRun?.id, selectedRunStatus, scanOlderRunFiles],
     queryFn: () =>
@@ -531,7 +556,8 @@ const MLModelDetail: React.FC = () => {
   const handleRefreshRuns = async () => {
     try {
       setIsRefreshingRuns(true);
-      await runsQuery.refetch();
+      // The versions say which runs still wait for Promote.
+      await Promise.all([runsQuery.refetch(), showVersions ? versionsQuery.refetch() : null]);
     } finally {
       setIsRefreshingRuns(false);
     }
@@ -626,10 +652,16 @@ const MLModelDetail: React.FC = () => {
             <span className="font-mono text-xs">{model.target_variable || "—"}</span>
           </Field>
           <Field label="Created">
-            <span className="text-muted-foreground">{formatDateTime(model.created_at)}</span>
+            <span className="text-muted-foreground">
+              {formatDateTime(model.created_at)}
+              {showVersions && ` · by ${modelUserLabel(model, "created")}`}
+            </span>
           </Field>
           <Field label="Last updated">
-            <span className="text-muted-foreground">{formatDateTime(model.updated_at)}</span>
+            <span className="text-muted-foreground">
+              {formatDateTime(model.updated_at)}
+              {showVersions && ` · by ${modelUserLabel(model, "updated")}`}
+            </span>
           </Field>
         </div>
 
@@ -867,6 +899,7 @@ const MLModelDetail: React.FC = () => {
                         <span className="font-medium">Run #{run.id?.slice(-6)}</span>
                         <RunStatusBadge status={run.status} />
                         {isPromoted && <PromotedBadge />}
+                        {isWaiting(run) && <WaitingForPromoteBadge />}
                         {isDefaultPipeline && <DefaultPipelineBadge />}
                         <span className="truncate text-sm text-muted-foreground">
                           {workflowName(run.workflow_id)}
@@ -1221,15 +1254,16 @@ const MLModelDetail: React.FC = () => {
           <DialogHeader className="shrink-0 border-b px-5 py-3">
             <div className="flex items-center justify-between gap-3">
               <div className="flex items-center gap-2">
-                <DialogTitle>Run Details #{selectedRun?.id?.slice(-6)}</DialogTitle>
-                {selectedRun && isRunPromoted(selectedRun, model) && <PromotedBadge />}
+                <DialogTitle>Run Details #{openRun?.id?.slice(-6)}</DialogTitle>
+                {openRun && isRunPromoted(openRun, model) && <PromotedBadge />}
+                {openRun && isWaiting(openRun) && <WaitingForPromoteBadge />}
               </div>
-              {selectedRun && <RunStatusBadge status={selectedRun.status} />}
+              {openRun && <RunStatusBadge status={openRun.status} />}
             </div>
             <DialogDescription className="text-xs">
-              {selectedRun ? workflowName(selectedRun.workflow_id) : ""}
-              {selectedRun?.started_at
-                ? ` · ${formatDateTime(selectedRun.started_at)}`
+              {openRun ? workflowName(openRun.workflow_id) : ""}
+              {openRun?.started_at
+                ? ` · ${formatDateTime(openRun.started_at)}`
                 : ""}
             </DialogDescription>
           </DialogHeader>
@@ -1248,46 +1282,46 @@ const MLModelDetail: React.FC = () => {
                     Run Summary
                   </div>
                   <div className="min-h-0 flex-1 space-y-4 overflow-y-auto p-4">
-                    {selectedRun && (
+                    {openRun && (
                       <>
-                        <Field label="Workflow">{workflowName(selectedRun.workflow_id)}</Field>
+                        <Field label="Workflow">{workflowName(openRun.workflow_id)}</Field>
                         <Field label="Started">
                           <span className="text-muted-foreground">
-                            {formatDateTime(selectedRun.started_at)}
+                            {formatDateTime(openRun.started_at)}
                           </span>
                         </Field>
                         <Field label="Completed">
                           <span className="text-muted-foreground">
-                            {formatDateTime(selectedRun.completed_at)}
+                            {formatDateTime(openRun.completed_at)}
                           </span>
                         </Field>
                         <Field label="Duration">
                           <span className="text-muted-foreground">
                             {formatRunDuration(
-                              selectedRun.started_at,
-                              selectedRun.completed_at
+                              openRun.started_at,
+                              openRun.completed_at
                             ) ?? "—"}
                           </span>
                         </Field>
                         <Field label="Pipeline">
-                          {isRunDefaultPipeline(selectedRun, defaultConfigId)
+                          {isRunDefaultPipeline(openRun, defaultConfigId)
                             ? "Model's default"
                             : "Not the default"}
                         </Field>
                         <Field label="Model file produced">
                           <span className="break-all font-mono text-xs text-muted-foreground">
-                            {runModelFilePath(selectedRun) ?? "None"}
+                            {runModelFilePath(openRun) ?? "None"}
                           </span>
                         </Field>
 
-                        {selectedRun.error_message && (
+                        {openRun.error_message && (
                           <div className="rounded-md border border-red-200 bg-red-50 p-3 dark:border-red-500/30 dark:bg-red-500/15">
                             <div className="mb-1 flex items-center gap-2 text-xs font-medium text-red-700 dark:text-red-400">
                               <AlertCircle className="h-4 w-4" />
                               Error
                             </div>
                             <p className="whitespace-pre-wrap break-words text-xs text-red-700 dark:text-red-400">
-                              {selectedRun.error_message}
+                              {openRun.error_message}
                             </p>
                           </div>
                         )}
@@ -1373,8 +1407,8 @@ const MLModelDetail: React.FC = () => {
                     Execution output
                   </div>
                   <div className="min-h-0 flex-1 overflow-auto p-3">
-                    {selectedRun?.execution_output ? (
-                      <JsonViewer data={selectedRun.execution_output as JsonValue} />
+                    {openRun?.execution_output ? (
+                      <JsonViewer data={openRun.execution_output as JsonValue} />
                     ) : (
                       <div className="flex h-full flex-col items-center justify-center p-6 text-center">
                         <AlertCircle className="mb-3 h-10 w-10 text-muted-foreground/30" />

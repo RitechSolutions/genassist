@@ -89,7 +89,7 @@ class TestReplacingTheFileByEdit:
         from app.schemas.ml_model import MLModelUpdate
 
         # The gate is what's tested; the read schema needs a full model row.
-        with patch.object(model_routes, "_with_notices", lambda model, _notices: model):
+        with patch.object(model_routes, "_model_read", AsyncMock(side_effect=lambda _service, model, _notices=None: model)):
             return await model_routes.update_ml_model(
                 ml_model_id=uuid.uuid4(),
                 ml_model_update=MLModelUpdate(**body),

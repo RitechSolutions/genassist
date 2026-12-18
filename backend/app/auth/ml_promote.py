@@ -5,6 +5,11 @@ promote:ml_model: promoting a pipeline run, or an edit that replaces the
 model's file. Off, it needs update:ml_model, as before. Admins hold "*". A
 scheduled run put live automatically runs in the pipeline task, not through
 these routes, so it needs neither.
+
+Running a workflow's Train Model node needs no check here either: with the
+switch on, a retrain of a model that has an Active version is kept as a
+candidate (TrainModelNode._register_trained_model), so only Promote puts it
+live (GEN-173).
 """
 
 from typing import Any, Optional

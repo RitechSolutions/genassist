@@ -7,7 +7,8 @@ export interface AuditLog {
   action_name: "Insert" | "Update" | "Delete";
   json_changes: Record<string, unknown>;
   modified_at: string;
-  modified_by: string;
+  // null for a change made by a background job.
+  modified_by: string | null;
 }
 
 export interface AuditLogDetailsDialogProps {

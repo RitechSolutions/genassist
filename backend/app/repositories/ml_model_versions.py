@@ -1,4 +1,4 @@
-from typing import List, Optional
+from typing import Iterable, List, Optional
 from uuid import UUID
 
 from injector import inject
@@ -8,6 +8,7 @@ from sqlalchemy.future import select
 
 from app.core.exceptions.error_messages import ErrorKey
 from app.core.exceptions.exception_classes import AppException
+from app.db.models.file import FileModel
 from app.db.models.ml_model import MLModel, MLModelPromotion, MLModelVersion
 from app.db.models.ml_model_pipeline import MLModelPipelineRun
 from app.db.models.workflow import WorkflowModel
@@ -76,6 +77,19 @@ class MLModelVersionsRepository(DbRepository[MLModelVersion]):
             .order_by(MLModelVersion.version_number.desc())
         )
         return list(result.scalars().all())
+
+    async def uploaded_file_names(self, file_ids: Iterable[UUID]) -> dict[UUID, str]:
+        """File Manager names by file id, in one query. A deleted file keeps its
+        name here: the version was still made from it."""
+        ids = list(file_ids)
+        if not ids:
+            return {}
+        result = await self.db.execute(
+            select(FileModel.id, FileModel.name)
+            .where(FileModel.id.in_(ids))
+            .execution_options(include_deleted=True)
+        )
+        return {file_id: name for file_id, name in result.all()}
 
     async def workflow_version_label(self, workflow_id: Optional[UUID]) -> Optional[str]:
         """The version label of the saved workflow that trained a version, if it still exists."""

@@ -340,6 +340,8 @@ const MLModelsManager: React.FC = () => {
         savedModel = await updateMLModel(editingItem.id, payloadWithInferenceParams);
         saved = true;
         void queryClient.invalidateQueries({ queryKey: ["ml-model", editingItem.id] });
+        // The save may have made a new Active version.
+        void queryClient.invalidateQueries({ queryKey: ["ml-model-versions", editingItem.id] });
         toast.success(`ML model "${payload.name}" updated.`);
       } else {
         savedModel = await createMLModel({ ...payloadWithInferenceParams, id: uuidv4() });
