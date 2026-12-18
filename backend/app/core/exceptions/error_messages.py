@@ -226,6 +226,7 @@ class ErrorKey(Enum):
     PROMPT_EXECUTION_TIMEOUT = "PROMPT_EXECUTION_TIMEOUT"
     PROMPT_MODEL_CALL_FAILED = "PROMPT_MODEL_CALL_FAILED"
     PROMPT_GOLD_DATASET_INVALID = "PROMPT_GOLD_DATASET_INVALID"
+    METADATA_KEY_CONFLICT = "METADATA_KEY_CONFLICT"
 
 
 ERROR_MESSAGES = {
@@ -461,6 +462,7 @@ ERROR_MESSAGES = {
         ErrorKey.SUB_AGENT_INVALID_TOPOLOGY: "The sub-agent connections in this workflow are invalid: {0}",
         ErrorKey.SUB_AGENT_INVALID_CONFIG: "A sub-agent in this workflow is misconfigured: {0}",
         ErrorKey.LOOP_INVALID_TOPOLOGY: "A loop in this workflow is not connected correctly: {0}",
+        ErrorKey.METADATA_KEY_CONFLICT: "The metadata key '{1}' can't be set because '{0}' is not an object.",
         ErrorKey.PROMPT_CONTEXT_INVALID: "The prompt context is not valid for this workflow.",
         ErrorKey.PROMPT_FIELD_NOT_SUPPORTED: "This node has no editable prompt field with that name.",
         ErrorKey.PROMPT_VERSION_CONFLICT: "Another save completed first. Try again.",
@@ -524,6 +526,7 @@ ERROR_MESSAGES = {
         ErrorKey.SUB_AGENT_INVALID_TOPOLOGY: "Les connexions de sous-agents de ce workflow sont invalides : {0}",
         ErrorKey.SUB_AGENT_INVALID_CONFIG: "Un sous-agent de ce workflow est mal configuré : {0}",
         ErrorKey.LOOP_INVALID_TOPOLOGY: "Une boucle de ce workflow n'est pas connectée correctement : {0}",
+        ErrorKey.METADATA_KEY_CONFLICT: "La clé de métadonnées '{1}' ne peut pas être définie, car '{0}' n'est pas un objet.",
     },
 }
 

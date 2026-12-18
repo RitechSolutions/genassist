@@ -144,6 +144,7 @@ export function LLMProviderDialog({
   const resetForm = () => {
     setProviderId(undefined);
     setLlmType("");
+    setLlmModel("");
     setConnectionData({});
     setTestStatus(null);
     setTestedConnectionData(null);
@@ -334,6 +335,10 @@ export function LLMProviderDialog({
                   value={llmType}
                   onValueChange={(value) => {
                     setLlmType(value);
+                    // Nothing of the previous type is kept: the new type's
+                    // defaults fill the model back in (a type with no Model
+                    // field, like Azure OpenAI, keeps it empty).
+                    setLlmModel("");
                     setConnectionData({});
                     setPendingFill(pendingFillFor(value, providerToEdit));
                     setTestStatus(null);
