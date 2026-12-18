@@ -32,7 +32,6 @@ from app.modules.workflow.mcp.mcp_server_adapter import WorkflowMCPServerAdapter
 from app.repositories.agent import AgentRepository
 from app.repositories.analytics_read import AnalyticsReadRepository
 from app.repositories.dashboard import DashboardRepository
-from app.repositories.issue_status import IssueStatusRepository
 from app.repositories.llm_usage_read import LlmUsageReadRepository
 from app.repositories.recordings import RecordingsRepository
 from app.repositories.transcript_message import TranscriptMessageRepository
@@ -40,7 +39,6 @@ from app.repositories.workflow import WorkflowRepository
 from app.schemas.llm_usage import LlmUsageQueryParams
 from app.services.analytics_read import AnalyticsReadService
 from app.services.audio import AudioService
-from app.services.issue_status import IssueStatusService
 from app.services.llm_usage_read import LlmUsageReadService
 from app.services.transcript_message_service import TranscriptMessageService
 from app.services.users import UserService
@@ -625,10 +623,7 @@ class _Services:
         self.services = {
             AnalyticsReadService: AnalyticsReadService(AnalyticsReadRepository(session)),
             AudioService: AudioService(None, RecordingsRepository(session), None, None, None, None, None, None, None),
-            TranscriptMessageService: TranscriptMessageService(
-                TranscriptMessageRepository(session), IssueStatusRepository(session)
-            ),
-            IssueStatusService: IssueStatusService(IssueStatusRepository(session)),
+            TranscriptMessageService: TranscriptMessageService(TranscriptMessageRepository(session)),
             UserService: SimpleNamespace(get_by_id_for_auth=self._owner_lookup),
         }
         self.owner = owner

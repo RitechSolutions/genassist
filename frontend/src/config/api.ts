@@ -186,7 +186,8 @@ export const apiRequest = async <T>(
   method: Method,
   endpoint: string,
   data?: Record<string, unknown> | URLSearchParams | FormData,
-  config: Partial<AxiosRequestConfig> = {}
+  config: Partial<AxiosRequestConfig> = {},
+  options: { rethrowForbidden?: boolean } = {}
 ): Promise<T | null> => {
   const baseURL = await getApiUrl();
   // Strip the leading slash from the endpoint.
@@ -212,6 +213,7 @@ export const apiRequest = async <T>(
 
     if (status === 403) {
       setServerUp();
+      if (options.rethrowForbidden) throw error;
       return null;
     }
 

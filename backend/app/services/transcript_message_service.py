@@ -1,4 +1,6 @@
 import logging
+from datetime import date, datetime
+from typing import Optional
 from injector import inject
 from sqlalchemy import UUID
 
@@ -80,6 +82,17 @@ class TranscriptMessageService:
             ) in rows
         ]
         return PaginatedResponse.from_filter(items, total, filter_obj)
+
+    async def get_issue_status_counts(
+        self, from_date: date, to_date: datetime, agent_id: Optional[UUID] = None
+    ) -> dict[str, int]:
+        counts = {status.value: 0 for status in IssueStatus}
+        counts.update(
+            await self.transcript_message_repo.count_message_issues_by_status(
+                from_date, to_date, agent_id
+            )
+        )
+        return counts
 
     async def set_issue_status(
         self, message_feedback_id: UUID, status: IssueStatus

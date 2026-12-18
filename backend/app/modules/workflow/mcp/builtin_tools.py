@@ -16,13 +16,11 @@ from app.auth.utils import has_permission
 from app.core.permissions.constants import Permissions as P
 from app.core.utils.date_time_utils import previous_period
 from app.core.utils.db_connection_utils import create_tenant_request_scope
-from app.core.utils.enums.issue_status_enum import IssueStatusCategory
+from app.core.utils.enums.issue_status_enum import IssueStatus
 from app.dependencies.injector import injector
-from app.schemas.filter import MessageIssueSummaryFilter
 from app.schemas.llm_usage import EXPORT_DIMENSIONS, LlmUsageQueryParams
 from app.services.analytics_read import AnalyticsReadService
 from app.services.audio import AudioService
-from app.services.issue_status import IssueStatusService
 from app.services.llm_usage_read import LlmUsageReadService
 from app.services.transcript_message_service import TranscriptMessageService
 from app.services.users import UserService
@@ -284,22 +282,6 @@ async def _get_topics(args: _TopicsArgs) -> dict:
     return {**echo, "conversations_analyzed": total, "topics": topics}
 
 
-async def _get_guardrail_events(args: _RangeArgs) -> dict:
-    start, end, agent_id, echo = await _range_and_agent(args)
-    totals = await injector.get(AnalyticsReadService).get_guardrail_totals(
-        agent_id=agent_id,
-        activity_from_datetime=_day_start(start),
-        activity_to_datetime=_day_start(end + timedelta(days=1)),
-    )
-    return {
-        **echo,
-        "checks": [
-            {"check": item.check_type, "blocked": item.blocked, "flagged": item.flagged, "errors": item.errors}
-            for item in totals.items
-        ],
-    }
-
-
 async def _get_llm_usage(args: _LlmUsageArgs) -> dict:
     if args.group_by is not None and args.group_by not in LLM_USAGE_GROUPS:
         raise BuiltinToolError(f"group_by must be one of: {_LLM_USAGE_GROUPS_TEXT}")
@@ -344,25 +326,27 @@ async def _get_llm_usage(args: _LlmUsageArgs) -> dict:
     return result
 
 
+_ISSUE_STATUSES = {
+    IssueStatus.OPEN.value: ("Open", "todo"),
+    IssueStatus.IN_PROGRESS.value: ("In Progress", "in_progress"),
+    IssueStatus.RESOLVED.value: ("Resolved", "done"),
+    IssueStatus.WONT_FIX.value: ("Won't Fix", "done"),
+}
+
+
 async def _get_reported_issues(args: _RangeArgs) -> dict:
     start, end, agent_id, echo = await _range_and_agent(args)
-    summary = await injector.get(TranscriptMessageService).get_issue_status_summary(
-        MessageIssueSummaryFilter(from_date=start, to_date=_day_end(end), agent_id=agent_id)
+    counts = await injector.get(TranscriptMessageService).get_issue_status_counts(
+        start, _day_end(end), agent_id
     )
-    known = {status.key: status for status in await injector.get(IssueStatusService).list_statuses()}
-    by_category = {category.value: 0 for category in IssueStatusCategory}
+    by_category = {"todo": 0, "in_progress": 0, "done": 0}
     statuses = []
-    for key, count in summary.by_status.items():
-        status = known.get(key)
-        if status is None:
-            statuses.append({"key": key, "label": key, "category": None, "count": count})
-        else:
-            by_category[status.category.value] += count
-            if count or status.is_active:
-                statuses.append(
-                    {"key": key, "label": status.label, "category": status.category.value, "count": count}
-                )
-    return {**echo, "total": summary.total, "by_category": by_category, "statuses": statuses}
+    for key, count in counts.items():
+        label, category = _ISSUE_STATUSES.get(key, (key, None))
+        if category:
+            by_category[category] += count
+        statuses.append({"key": key, "label": label, "category": category, "count": count})
+    return {**echo, "total": sum(counts.values()), "by_category": by_category, "statuses": statuses}
 
 
 async def _get_workflow_step_stats(args: _StepStatsArgs) -> dict:
@@ -567,14 +551,6 @@ BUILTIN_TOOLS: tuple[BuiltinTool, ...] = (
     ),
     BuiltinTool(
         ANALYTICS,
-        "get_guardrail_events",
-        "Guardrail results in the range by check: how many were blocked, flagged, or could not be checked.",
-        _RangeArgs,
-        P.Dashboard.READ,
-        _get_guardrail_events,
-    ),
-    BuiltinTool(
-        ANALYTICS,
         "get_llm_usage",
         f"LLM cost in USD, tokens and calls for the range (UTC). group_by splits the totals by one of: "
         f"{_LLM_USAGE_GROUPS_TEXT}. Costs cover priced calls only; cost_is_partial is true when some calls "
@@ -588,7 +564,7 @@ BUILTIN_TOOLS: tuple[BuiltinTool, ...] = (
         "get_reported_issues",
         "Reported feedback (message feedback that carries a comment) for a date range, counted by its current "
         "status: the total, totals for the three fixed categories (todo, in_progress, done) and one row per "
-        "status in the account's own order. A report counts on the day its feedback was last saved, so an "
+        "status in a fixed order. A report counts on the day its feedback was last saved, so an "
         "edited report moves to the later day, and done means its status now, not resolved in the range. "
         "Counts only, never the comment text.",
         _RangeArgs,

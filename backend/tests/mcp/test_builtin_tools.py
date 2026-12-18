@@ -11,7 +11,6 @@ import pytest
 from fastapi import HTTPException
 from starlette_context import context, request_cycle_context
 
-from app.core.utils.enums.issue_status_enum import IssueStatusCategory
 from app.modules.workflow.mcp import builtin_tools
 from app.modules.workflow.mcp.builtin_tools import UNEXPECTED_FAILURE, BuiltinToolError
 from app.modules.workflow.mcp.mcp_server_adapter import WorkflowMCPServerAdapter
@@ -24,7 +23,6 @@ from app.schemas.llm_usage import (
 )
 from app.services.analytics_read import AnalyticsReadService
 from app.services.audio import AudioService
-from app.services.issue_status import IssueStatusService
 from app.services.llm_usage_read import LlmUsageReadService
 from app.services.transcript_message_service import TranscriptMessageService
 from app.services.users import UserService
@@ -39,7 +37,6 @@ BUILTIN_NAMES = [
     "get_quality_metrics",
     "get_conversation_trend",
     "get_topics",
-    "get_guardrail_events",
     "get_llm_usage",
     "get_reported_issues",
     "get_workflow_step_stats",
@@ -91,7 +88,6 @@ class FakeAnalytics:
         self.breakdown = SimpleNamespace(escalation_node_type=None, items=[])
         self.daily = SimpleNamespace(items=[])
         self.topics = []
-        self.guardrails = SimpleNamespace(items=[])
         self.busy = []
 
     async def get_agents(self):
@@ -114,10 +110,6 @@ class FakeAnalytics:
         self.calls.append(("get_topic_counts", kwargs))
         return self.topics
 
-    async def get_guardrail_totals(self, **kwargs):
-        self.calls.append(("get_guardrail_totals", kwargs))
-        return self.guardrails
-
     async def get_busy_hours(self, **kwargs):
         self.calls.append(("get_busy_hours", kwargs))
         return self.busy
@@ -126,19 +118,11 @@ class FakeAnalytics:
 class FakeIssues:
     def __init__(self):
         self.calls = []
-        self.summary = SimpleNamespace(total=0, by_status={})
+        self.counts = {}
 
-    async def get_issue_status_summary(self, filter_obj):
-        self.calls.append(filter_obj)
-        return self.summary
-
-
-class FakeStatuses:
-    def __init__(self):
-        self.statuses = []
-
-    async def list_statuses(self):
-        return self.statuses
+    async def get_issue_status_counts(self, from_date, to_date, agent_id):
+        self.calls.append((from_date, to_date, agent_id))
+        return self.counts
 
 
 class FakeAudio:
@@ -221,7 +205,6 @@ def env(monkeypatch):
         audio=FakeAudio(),
         usage=FakeUsage(),
         issues=FakeIssues(),
-        statuses=FakeStatuses(),
     )
     fakes.scopes = 0
     monkeypatch.setattr(
@@ -234,7 +217,6 @@ def env(monkeypatch):
                 AudioService: fakes.audio,
                 LlmUsageReadService: fakes.usage,
                 TranscriptMessageService: fakes.issues,
-                IssueStatusService: fakes.statuses,
             }
         ),
     )
@@ -360,11 +342,11 @@ async def test_the_owner_is_set_for_the_call_only(env):
 @pytest.mark.parametrize(
     "tool, arguments, message",
     [
-        ("get_guardrail_events", {"from_date": "11/01/2026", "to_date": "2026-11-30"}, "from_date must be a date like 2026-11-01"),
-        ("get_guardrail_events", {"from_date": "2026-11-30", "to_date": "2026-11-01"}, "from_date must be on or before to_date"),
-        ("get_guardrail_events", {"from_date": "2024-01-01", "to_date": "2025-01-01"}, "The date range can be at most 366 days"),
-        ("get_guardrail_events", {"from_date": "2026-11-01"}, "to_date is required"),
-        ("get_guardrail_events", {**NOVEMBER, "agent_name": "Support"}, "Unknown argument: agent_name"),
+        ("get_conversation_stats", {"from_date": "11/01/2026", "to_date": "2026-11-30"}, "from_date must be a date like 2026-11-01"),
+        ("get_conversation_stats", {"from_date": "2026-11-30", "to_date": "2026-11-01"}, "from_date must be on or before to_date"),
+        ("get_conversation_stats", {"from_date": "2024-01-01", "to_date": "2025-01-01"}, "The date range can be at most 366 days"),
+        ("get_conversation_stats", {"from_date": "2026-11-01"}, "to_date is required"),
+        ("get_conversation_stats", {**NOVEMBER, "agent_name": "Support"}, "Unknown argument: agent_name"),
         ("get_topics", {**NOVEMBER, "limit": 0}, "limit must be between 1 and 50"),
         ("get_topics", {**NOVEMBER, "limit": 51}, "limit must be between 1 and 50"),
         ("get_llm_usage", {**NOVEMBER, "group_by": "llm"}, "group_by must be one of: day, provider, model, agent, source"),
@@ -386,7 +368,7 @@ async def test_bad_input_is_refused_with_a_plain_sentence(env, tool, arguments, 
 
 @pytest.mark.asyncio
 async def test_a_366_day_range_is_accepted(env):
-    result = await _call(_adapter(), "get_guardrail_events", {"from_date": "2024-01-01", "to_date": "2024-12-31"})
+    result = await _call(_adapter(), "get_conversation_stats", {"from_date": "2024-01-01", "to_date": "2024-12-31"})
     assert (result["from_date"], result["to_date"]) == ("2024-01-01", "2024-12-31")
 
 
@@ -612,29 +594,10 @@ async def test_an_internal_failure_reaches_the_client_as_the_fixed_sentence(env)
     async def broken(**kwargs):
         raise RuntimeError('relation "x" does not exist')
 
-    env.analytics.get_guardrail_totals = broken
+    env.analytics.get_agent_stats_summary = broken
     with pytest.raises(BuiltinToolError) as raised:
-        await _adapter().call_tool("get_guardrail_events", NOVEMBER)
+        await _adapter().call_tool("get_conversation_stats", NOVEMBER)
     assert str(raised.value) == UNEXPECTED_FAILURE
-
-
-@pytest.mark.asyncio
-async def test_guardrail_events_pass_through_with_the_activity_bounds(env):
-    env.analytics.guardrails = SimpleNamespace(
-        items=[SimpleNamespace(check_type="prompt_injection", blocked=2, flagged=1, errors=0)]
-    )
-    result = await _call(_adapter(), "get_guardrail_events", NOVEMBER)
-    assert result["checks"] == [{"check": "prompt_injection", "blocked": 2, "flagged": 1, "errors": 0}]
-    assert env.analytics.calls == [
-        (
-            "get_guardrail_totals",
-            {
-                "agent_id": None,
-                "activity_from_datetime": datetime(2026, 11, 1, tzinfo=timezone.utc),
-                "activity_to_datetime": datetime(2026, 12, 1, tzinfo=timezone.utc),
-            },
-        )
-    ]
 
 
 @pytest.mark.asyncio
@@ -671,36 +634,25 @@ async def test_a_tool_is_served_only_when_the_owner_holds_its_permission(env, pe
 
 @pytest.mark.asyncio
 async def test_reported_issues_are_counted_by_status_and_category(env):
-    env.statuses.statuses = [
-        SimpleNamespace(key="open", label="Open", category=IssueStatusCategory.TODO, is_active=1),
-        SimpleNamespace(key="in_progress", label="In Progress", category=IssueStatusCategory.IN_PROGRESS, is_active=1),
-        SimpleNamespace(key="resolved", label="Resolved", category=IssueStatusCategory.DONE, is_active=1),
-        SimpleNamespace(key="wont_fix", label="Won't Fix", category=IssueStatusCategory.DONE, is_active=0),
-        SimpleNamespace(key="parked", label="Parked", category=IssueStatusCategory.TODO, is_active=0),
-    ]
-    env.issues.summary = SimpleNamespace(
-        total=10,
-        by_status={"open": 3, "in_progress": 0, "resolved": 2, "wont_fix": 0, "parked": 4, "legacy": 1},
-    )
+    env.issues.counts = {"open": 3, "in_progress": 0, "resolved": 2, "wont_fix": 4, "legacy": 1}
     result = await _call(_adapter(), "get_reported_issues", NOVEMBER)
     assert result == {
         "from_date": "2026-11-01",
         "to_date": "2026-11-30",
         "agent": None,
         "total": 10,
-        "by_category": {"todo": 7, "in_progress": 0, "done": 2},
+        "by_category": {"todo": 3, "in_progress": 0, "done": 6},
         "statuses": [
             {"key": "open", "label": "Open", "category": "todo", "count": 3},
             {"key": "in_progress", "label": "In Progress", "category": "in_progress", "count": 0},
             {"key": "resolved", "label": "Resolved", "category": "done", "count": 2},
-            {"key": "parked", "label": "Parked", "category": "todo", "count": 4},
+            {"key": "wont_fix", "label": "Won't Fix", "category": "done", "count": 4},
             {"key": "legacy", "label": "legacy", "category": None, "count": 1},
         ],
     }
-    [sent] = env.issues.calls
-    assert sent.from_date == date(2026, 11, 1)
-    assert sent.to_date == datetime(2026, 11, 30, 23, 59, 59, 999999, tzinfo=timezone.utc)
-    assert sent.agent_id is None and sent.search is None and sent.topic is None
+    assert env.issues.calls == [
+        (date(2026, 11, 1), datetime(2026, 11, 30, 23, 59, 59, 999999, tzinfo=timezone.utc), None)
+    ]
 
 
 @pytest.mark.asyncio
@@ -777,9 +729,9 @@ async def test_busy_hours_fold_into_seven_weekday_rows_read_in_the_zone(env):
 )
 async def test_compare_adds_the_equally_long_range_right_before(env, arguments, previous, earlier_bounds):
     adapter = _adapter()
-    result = await _call(adapter, "get_guardrail_events", {**arguments, "compare": True})
+    result = await _call(adapter, "get_conversation_stats", {**arguments, "compare": True})
     assert (result["from_date"], result["to_date"]) == (arguments["from_date"], arguments["to_date"])
-    assert set(result["previous"]) == {"from_date", "to_date", "agent", "checks"}
+    assert set(result["previous"]) == set(result) - {"previous"}
     assert (result["previous"]["from_date"], result["previous"]["to_date"]) == previous
     assert len(env.analytics.calls) == 2
     second = env.analytics.calls[1][1]
@@ -787,7 +739,7 @@ async def test_compare_adds_the_equally_long_range_right_before(env, arguments, 
 
     for plain in ({**arguments, "compare": False}, arguments):
         env.analytics.calls.clear()
-        assert "previous" not in await _call(adapter, "get_guardrail_events", plain)
+        assert "previous" not in await _call(adapter, "get_conversation_stats", plain)
         assert len(env.analytics.calls) == 1
 
 

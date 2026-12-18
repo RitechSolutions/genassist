@@ -8,6 +8,7 @@ from uuid import uuid4
 import pytest
 from starlette_context import context, request_cycle_context
 
+from app.auth.dependencies import _set_user_context
 from app.core.exceptions.error_messages import ErrorKey
 from app.core.exceptions.exception_classes import AppException
 from app.schemas.mcp_server import MCPServerCreate, MCPServerUpdate
@@ -101,8 +102,10 @@ def _service(repo, owner=None):
 @contextmanager
 def caller(permissions):
     with request_cycle_context():
-        context["user_id"] = uuid4()
-        context["user_permissions"] = permissions
+        _set_user_context(
+            SimpleNamespace(id=uuid4(), roles=[], operator=None, group_id=None, permissions=permissions),
+            [],
+        )
         yield
 
 
