@@ -36,6 +36,13 @@ function fitsField(field: FieldSchema, model: string): boolean {
   return (field.options ?? []).some((option) => option.value === model);
 }
 
+/** Whether a field has no value yet, so its default may fill it. */
+function isUnset(field: FieldSchema, value: unknown): boolean {
+  // A select can't hold "": no option has that value, so "" means nothing was
+  // picked (an empty select reports "", e.g. right after a Type switch).
+  return value === undefined || (field.type === "select" && value === "");
+}
+
 /**
  * The defaults to add to a provider's connection data: one per field that has
  * a default and was never set. A saved 0, false or a field the user cleared
@@ -52,7 +59,7 @@ export function connectionDefaults(
   savedModel?: string | null
 ): ConnectionData {
   return fields.reduce((acc, field) => {
-    if (current[field.name] !== undefined) return acc;
+    if (!isUnset(field, current[field.name])) return acc;
     const value =
       field.name === "model" && savedModel && fitsField(field, savedModel)
         ? savedModel

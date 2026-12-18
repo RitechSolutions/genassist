@@ -15,6 +15,7 @@ from app.core.exceptions.error_messages import ErrorKey
 from app.core.exceptions.exception_classes import AppException
 from app.core.utils.db_connection_utils import release_idle_connection
 from app.modules.workflow.agents.attachment_trust import strip_server_attachment_fields
+from app.modules.workflow.engine.nodes.agent_node import AGENT_ERROR_MESSAGE
 from app.modules.workflow.engine.pii_anonymizer import PIIAnonymizer
 from app.modules.workflow.registry import RegistryItem
 from app.schemas.agent import QueryRequest, QueryResponse
@@ -44,6 +45,22 @@ def caller_metadata(metadata: Optional[Dict[str, Any]], *, allow_live_result: bo
             continue
         kept[key] = value
     return kept
+
+
+def _is_failed_reply(engine_result: Dict[str, Any]) -> bool:
+    if "state" not in engine_result:
+        return False
+    if engine_result.get("status") == "failed":
+        return True
+    reply = engine_result.get("output")
+    state = engine_result["state"]
+    statuses = state.get("nodeExecutionStatus") if isinstance(state, dict) else None
+    if not reply or not isinstance(statuses, dict):
+        return False
+    return any(
+        isinstance(entry, dict) and entry.get("status") == "failed" and entry.get("output") == reply
+        for entry in statuses.values()
+    )
 
 
 @router.post("/switch/{agent_id}", response_model=Dict[str, Any], dependencies=[
@@ -98,7 +115,10 @@ async def query_agent(
     result = await run_query_agent_logic(
         agent_service, str(agent_id), _pii_redactor.redact(request.query), {**metadata, "thread_id": thread_id}
     )
-    record_events_without_conversation(agent_id, result.get("row_agent_response") or {})
+    engine_result = result.get("row_agent_response") or {}
+    record_events_without_conversation(agent_id, engine_result)
+    if _is_failed_reply(engine_result):
+        result["response"] = AGENT_ERROR_MESSAGE
     return result
 
 
