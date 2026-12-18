@@ -27,6 +27,16 @@ class TestOutcome:
     def test_only_runs_that_did_not_go_live_are_alerted(self, status, output, outcome):
         assert alerts.run_outcome(status, output) == outcome
 
+    def test_a_completed_run_kept_as_a_candidate_is_kept(self):
+        assert alerts.run_outcome("completed", {"output": {}}, kept_candidate=True) == alerts.KEPT
+        # A failure stays a failure, whatever it registered.
+        assert alerts.run_outcome("failed", None, kept_candidate=True) == alerts.FAILED
+
+    def test_scores_are_shown_in_a_fixed_order_and_skip_non_numbers(self):
+        metrics = {"mae": 2.0, "accuracy": 0.9, "f1_score": True, "notes": "x", "rmse": float(3)}
+        assert alerts.format_scores(metrics) == "accuracy 0.9, rmse 3, mae 2"
+        assert alerts.format_scores({}) == alerts.format_scores(None) == "not scored"
+
     def test_an_enum_status_reads_the_same(self):
         from app.db.models.ml_model_pipeline import PipelineRunStatus
 
@@ -186,10 +196,24 @@ class TestSend:
 
 
 class TestAlertScheduledRun:
-    def _session(self, run, model):
-        async def get(model_cls, _id, **_kw):
-            return run if model_cls.__name__ == "MLModelPipelineRun" else model
-        return SimpleNamespace(get=get)
+    def _session(self, run, model, run_versions=(), live=None):
+        """run_versions: the candidate-stage versions the run registered; live: the Active one."""
+        async def get(model_cls, _id, **kw):
+            # Rows the pipeline task loaded before the run must be read again.
+            assert kw.get("populate_existing") is True, model_cls.__name__
+            return {"MLModelPipelineRun": run, "MLModelVersion": live}.get(model_cls.__name__, model)
+
+        async def execute(_query):
+            return SimpleNamespace(scalars=lambda: SimpleNamespace(all=lambda: list(run_versions)))
+
+        return SimpleNamespace(get=get, execute=execute)
+
+    def _kept_setup(self, metrics):
+        run = self._run("completed")
+        live = SimpleNamespace(id=uuid4(), version_number=1, training_metrics={"rmse": 8.0, "r2_score": 0.81})
+        candidate = SimpleNamespace(id=uuid4(), version_number=2, training_metrics=metrics)
+        model = SimpleNamespace(name="Churn", active_version_id=live.id)
+        return run, self._session(run, model, [candidate], live)
 
     def _run(self, status="failed", output=None):
         return SimpleNamespace(id=uuid4(), model_id=uuid4(), status=status, execution_output=output, error_message="boom")
@@ -224,6 +248,102 @@ class TestAlertScheduledRun:
                 patch.object(alerts, "send_alert", AsyncMock()) as send:
             await alerts.alert_scheduled_run(self._session(self._run("completed"), None), uuid4())
         send.assert_not_awaited()
+
+    @pytest.mark.asyncio
+    async def test_a_completed_run_kept_as_a_candidate_alerts_with_both_scores(self):
+        # GEN-174: no quality-gate decision is written, yet the run's version
+        # was kept beside the Active one, so the team hears about it.
+        flags = SimpleNamespace(is_enabled=AsyncMock(return_value=True))
+        recipients = alerts.AlertRecipients(emails=["o@x.io"], slack_channel=None, slack_token=None)
+        run, session = self._kept_setup({"rmse": 9.12345, "r2_score": 0.7, "mae": 6.5})
+        with patch("app.services.feature_flag.FeatureFlagService", return_value=flags), \
+                patch.object(alerts, "load_recipients", AsyncMock(return_value=recipients)), \
+                patch.object(alerts, "send_alert", AsyncMock(return_value={"email": True})) as send:
+            await alerts.alert_scheduled_run(session, run.id)
+        alert = send.await_args.args[0]
+        assert (alert.model_name, alert.outcome) == ("Churn", alerts.KEPT)
+        assert alert.subject == "Scheduled run of Churn was kept as a candidate; the live version stays live"
+        assert "Candidate v2 scores: r2_score 0.7, rmse 9.123, mae 6.5" in alert.text
+        assert "Live version v1 scores: r2_score 0.81, rmse 8" in alert.text
+
+    @pytest.mark.asyncio
+    async def test_a_kept_candidate_without_scores_says_so(self):
+        flags = SimpleNamespace(is_enabled=AsyncMock(return_value=True))
+        recipients = alerts.AlertRecipients(emails=["o@x.io"], slack_channel=None, slack_token=None)
+        run, session = self._kept_setup(None)
+        with patch("app.services.feature_flag.FeatureFlagService", return_value=flags), \
+                patch.object(alerts, "load_recipients", AsyncMock(return_value=recipients)), \
+                patch.object(alerts, "send_alert", AsyncMock(return_value={"email": True})) as send:
+            await alerts.alert_scheduled_run(session, run.id)
+        assert "Candidate v2 scores: not scored" in send.await_args.args[0].text
+
+    @pytest.mark.asyncio
+    async def test_a_run_whose_version_is_the_active_one_sends_nothing(self):
+        # The model had no Active version, so the run's version went live.
+        flags = SimpleNamespace(is_enabled=AsyncMock(return_value=True))
+        run = self._run("completed")
+        version = SimpleNamespace(id=uuid4(), version_number=1, training_metrics={})
+        model = SimpleNamespace(name="Churn", active_version_id=version.id)
+        with patch("app.services.feature_flag.FeatureFlagService", return_value=flags), \
+                patch.object(alerts, "send_alert", AsyncMock()) as send:
+            await alerts.alert_scheduled_run(self._session(run, model, [version], version), run.id)
+        send.assert_not_awaited()
+
+    @pytest.mark.asyncio
+    async def test_two_train_nodes_on_a_fresh_model_went_live_and_send_nothing(self):
+        # GEN-174: the run made its own v1 Active and kept v2; it went live, so
+        # no alert may say "the live version stays live" about that v1.
+        flags = SimpleNamespace(is_enabled=AsyncMock(return_value=True))
+        run = self._run("completed")
+        v1 = SimpleNamespace(id=uuid4(), version_number=1, training_metrics={"rmse": 1.0})
+        v2 = SimpleNamespace(id=uuid4(), version_number=2, training_metrics={"rmse": 1.0})
+        model = SimpleNamespace(name="Churn", active_version_id=v1.id)
+        recipients = alerts.AlertRecipients(emails=["o@x.io"], slack_channel=None, slack_token=None)
+        with patch("app.services.feature_flag.FeatureFlagService", return_value=flags), \
+                patch.object(alerts, "load_recipients", AsyncMock(return_value=recipients)), \
+                patch.object(alerts, "send_alert", AsyncMock()) as send:
+            await alerts.alert_scheduled_run(self._session(run, model, [v1, v2], v1), run.id)
+        send.assert_not_awaited()
+
+    @pytest.mark.asyncio
+    async def test_every_candidate_a_run_kept_is_listed(self):
+        flags = SimpleNamespace(is_enabled=AsyncMock(return_value=True))
+        recipients = alerts.AlertRecipients(emails=["o@x.io"], slack_channel=None, slack_token=None)
+        run = self._run("completed")
+        live = SimpleNamespace(id=uuid4(), version_number=1, training_metrics={"rmse": 8.0})
+        v2 = SimpleNamespace(id=uuid4(), version_number=2, training_metrics={"rmse": 7.0})
+        v3 = SimpleNamespace(id=uuid4(), version_number=3, training_metrics={"rmse": 6.0})
+        model = SimpleNamespace(name="Churn", active_version_id=live.id)
+        with patch("app.services.feature_flag.FeatureFlagService", return_value=flags), \
+                patch.object(alerts, "load_recipients", AsyncMock(return_value=recipients)), \
+                patch.object(alerts, "send_alert", AsyncMock(return_value={"email": True})) as send:
+            await alerts.alert_scheduled_run(self._session(run, model, [v2, v3], live), run.id)
+        assert send.await_args.args[0].scores == (
+            "Candidate v2 scores: rmse 7",
+            "Candidate v3 scores: rmse 6",
+            "Live version v1 scores: rmse 8",
+        )
+
+    @pytest.mark.asyncio
+    async def test_the_run_versions_query_filters_by_run_model_stage_and_soft_delete(self):
+        flags = SimpleNamespace(is_enabled=AsyncMock(return_value=True))
+        run = self._run("completed")
+        model = SimpleNamespace(name="Churn", active_version_id=uuid4())
+        session = self._session(run, model)
+        seen = []
+        inner = session.execute
+
+        async def execute(query):
+            seen.append(str(query.compile(compile_kwargs={"literal_binds": False})))
+            return await inner(query)
+
+        session.execute = execute
+        with patch("app.services.feature_flag.FeatureFlagService", return_value=flags), \
+                patch.object(alerts, "send_alert", AsyncMock()):
+            await alerts.alert_scheduled_run(session, run.id)
+        where = seen[0].split("WHERE", 1)[1]
+        for column in ("pipeline_run_id", "model_id", "stage", "is_deleted"):
+            assert f"ml_model_versions.{column}" in where, column
 
     @pytest.mark.asyncio
     async def test_a_broken_alert_never_raises(self):

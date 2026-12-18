@@ -9,10 +9,11 @@ live tells the team by email and/or Slack. A run that went live sends nothing.
   active Slack App Setting.
 - Outcomes: failed (the run failed, or its worker died), stopped (the run was
   cancelled; nothing cancels a pipeline run yet, so this is ready for when
-  something does) and kept
-  (the run finished but the live version stayed live, as the quality gate of
-  item 1.5 decides; read from the run's output, so it applies once the gate
-  records its decision there).
+  something does) and kept (the run finished but the live version stayed
+  live). A run is kept when it completed with its version kept as a
+  candidate, as a run on a model with an Active version does (GEN-174), or
+  when the quality gate of item 1.5 records "kept_live" in the run's output.
+  A kept alert shows the candidate's and the live version's scores.
 
 Sending never fails or changes the run: every problem is logged and skipped.
 """
@@ -77,6 +78,8 @@ class RunAlert:
     run_id: str
     reason: Optional[str]
     url: Optional[str]
+    # Lines such as "Candidate v3 scores: ..." for a kept run.
+    scores: tuple[str, ...] = ()
 
     @property
     def subject(self) -> str:
@@ -93,6 +96,7 @@ class RunAlert:
         ]
         if self.reason:
             lines.append(f"Why: {self.reason}")
+        lines.extend(self.scores)
         if self.url:
             lines.append(f"Open the model: {self.url}")
         return f"{self.subject}.\n" + "\n".join(lines)
@@ -115,18 +119,59 @@ def _output(execution_output: Any) -> dict:
     return inner if isinstance(inner, dict) else execution_output
 
 
-def run_outcome(status: Any, execution_output: Any) -> Optional[str]:
-    """The outcome to alert for, or None for a run that went live (or is still going)."""
+def run_outcome(status: Any, execution_output: Any, kept_candidate: bool = False) -> Optional[str]:
+    """The outcome to alert for, or None for a run that went live (or is still going).
+
+    kept_candidate: the run completed with its version kept as a candidate,
+    not made Active.
+    """
     status = getattr(status, "value", status)
     if status == "failed":
         return FAILED
     if status == "cancelled":
         return STOPPED
     if status == "completed":
+        if kept_candidate:
+            return KEPT
         gate = _output(execution_output).get("quality_gate")
         if isinstance(gate, dict) and gate.get("decision") == "kept_live":
             return KEPT
     return None
+
+
+# The metrics a Train Model node records, in the order they are shown.
+_SCORE_ORDER = ("accuracy", "f1_score", "precision", "recall", "r2_score", "rmse", "mae", "mse")
+
+
+def format_scores(metrics: Any) -> str:
+    """A version's validation scores on one line, or "not scored"."""
+    if not isinstance(metrics, dict):
+        return "not scored"
+    parts = [
+        f"{key} {metrics[key]:.4g}"
+        for key in _SCORE_ORDER
+        if isinstance(metrics.get(key), (int, float)) and not isinstance(metrics.get(key), bool)
+    ]
+    return ", ".join(parts) or "not scored"
+
+
+def _version_label(version: Any) -> str:
+    number = getattr(version, "version_number", None)
+    return f" v{number}" if isinstance(number, int) else ""
+
+
+def kept_scores(candidates: Any, live: Any) -> tuple[str, ...]:
+    """Each kept candidate's scores, then the live version's, for a kept alert."""
+    if candidates is None:
+        candidates = ()
+    elif not isinstance(candidates, (list, tuple)):
+        candidates = (candidates,)
+    lines = [
+        f"Candidate{_version_label(c)} scores: {format_scores(c.training_metrics)}" for c in candidates
+    ]
+    if live is not None:
+        lines.append(f"Live version{_version_label(live)} scores: {format_scores(live.training_metrics)}")
+    return tuple(lines)
 
 
 def slack_escape(text: str) -> str:
@@ -231,7 +276,9 @@ async def send_alert(alert: RunAlert, recipients: AlertRecipients, email_service
 async def alert_scheduled_run(session: Any, run_id: Any) -> Optional[dict]:
     """Alert for a scheduled run that just ended, if its outcome calls for one."""
     try:
-        from app.db.models.ml_model import MLModel
+        from sqlalchemy import select
+
+        from app.db.models.ml_model import MLModel, MLModelVersion
         from app.db.models.ml_model_pipeline import MLModelPipelineRun
         from app.modules.integration.slack import SlackConnector
         from app.repositories.app_settings import AppSettingsRepository
@@ -245,7 +292,29 @@ async def alert_scheduled_run(session: Any, run_id: Any) -> Optional[dict]:
         run = await session.get(MLModelPipelineRun, run_id, populate_existing=True)
         if run is None:
             return None
-        outcome = run_outcome(run.status, run.execution_output)
+        # Read again: the pipeline task loaded the model before the run, and the
+        # run's Train Model node may have made its version Active since.
+        model = await session.get(MLModel, run.model_id, populate_existing=True)
+        active_version_id = getattr(model, "active_version_id", None)
+        # The versions this run registered and kept beside the Active one. A run
+        # with several Train Model nodes can register more than one; if it made
+        # any of them Active it went live, and is not a kept run.
+        candidates: list = []
+        if getattr(getattr(run, "status", None), "value", getattr(run, "status", None)) == "completed":
+            versions = await session.execute(
+                select(MLModelVersion)
+                .where(
+                    MLModelVersion.pipeline_run_id == run.id,
+                    MLModelVersion.model_id == run.model_id,
+                    MLModelVersion.stage == "candidate",
+                    MLModelVersion.is_deleted == 0,
+                )
+                .order_by(MLModelVersion.version_number)
+            )
+            mine = list(versions.scalars().all())
+            if active_version_id is not None and not any(v.id == active_version_id for v in mine):
+                candidates = mine
+        outcome = run_outcome(run.status, run.execution_output, kept_candidate=bool(candidates))
         if outcome is None:
             return None
         app_settings_repo = AppSettingsRepository(session)
@@ -253,13 +322,17 @@ async def alert_scheduled_run(session: Any, run_id: Any) -> Optional[dict]:
         if not recipients.any:
             logger.info("Scheduled run %s %s, but no ML Run Alerts recipients are set", run_id, outcome)
             return None
-        model = await session.get(MLModel, run.model_id)
+        scores: tuple[str, ...] = ()
+        if outcome == KEPT:
+            live = await session.get(MLModelVersion, active_version_id, populate_existing=True) if active_version_id else None
+            scores = kept_scores(candidates, live)
         alert = RunAlert(
             model_name=getattr(model, "name", None) or str(run.model_id),
             outcome=outcome,
             run_id=str(run.id),
             reason=run_reason(outcome, run.error_message, run.execution_output),
             url=model_page_url(recipients.app_link, run.model_id),
+            scores=scores,
         )
         email_service = EmailService(AppSettingsService(app_settings_repo))
         return await send_alert(alert, recipients, email_service, SlackConnector)
