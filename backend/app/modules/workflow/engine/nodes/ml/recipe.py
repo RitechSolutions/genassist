@@ -97,29 +97,48 @@ _DATA_VALUE_KEYS = frozenset({"imputeValue", "ordinalMapping", "expression"})
 
 # Settings a step reads only for some strategies or methods. A field left over
 # from a strategy the user switched away from is not shown: the step never
-# used it. ("method" defaults to "iqr", as in outlier handling.)
+# used it. An outlier row left at no_action is skipped by training, so its
+# method and thresholds are not shown either.
+_Step = Dict[str, Any]
+
+
+def _strategy_in(*names: str):
+    return lambda step: step.get("strategy") in names
+
+
+def _outlier_method(name: str):
+    # Outlier handling: strategy defaults to no_action, method to iqr.
+    return lambda step: step.get("strategy", "no_action") != "no_action" and step.get("method", "iqr") == name
+
+
+_SOURCE_COLUMN_STRATEGIES = (
+    "normalize", "standardize", "quantile_transform", "power_transform", "math_transform", "pca",
+)
+
 _USED_ONLY_WHEN = {
-    "imputeValue": ("strategy", {"impute_constant"}),
-    "ordinalMapping": ("strategy", {"ordinal"}),
-    "dropFirst": ("strategy", {"one_hot"}),
-    "iqrMultiplier": ("method", {"iqr"}),
-    "zScoreThreshold": ("method", {"zscore"}),
-    "expression": ("strategy", {"custom_expression"}),
-    "binColumn": ("strategy", {"bin_numeric"}),
-    "numBins": ("strategy", {"bin_numeric"}),
-    "binStrategy": ("strategy", {"bin_numeric"}),
-    "polynomialColumns": ("strategy", {"polynomial"}),
-    "polynomialDegree": ("strategy", {"polynomial"}),
-    "datetimeColumn": ("strategy", {"datetime_features"}),
-    "datetimeParts": ("strategy", {"datetime_features"}),
-    "quantileOutputDistribution": ("strategy", {"quantile_transform"}),
-    "nQuantiles": ("strategy", {"quantile_transform"}),
-    "powerMethod": ("strategy", {"power_transform"}),
-    "mathFunction": ("strategy", {"math_transform"}),
-    "pcaComponents": ("strategy", {"pca"}),
-    "pcaStandardize": ("strategy", {"pca"}),
+    "imputeValue": _strategy_in("impute_constant"),
+    "ordinalMapping": _strategy_in("ordinal"),
+    "dropFirst": _strategy_in("one_hot"),
+    "method": lambda step: step.get("strategy", "no_action") != "no_action",
+    "iqrMultiplier": _outlier_method("iqr"),
+    "zScoreThreshold": _outlier_method("zscore"),
+    "expression": _strategy_in("custom_expression"),
+    "sourceColumns": _strategy_in(*_SOURCE_COLUMN_STRATEGIES),
+    "replaceSourceColumns": _strategy_in("quantile_transform", "power_transform", "math_transform", "pca"),
+    "binColumn": _strategy_in("bin_numeric"),
+    "numBins": _strategy_in("bin_numeric"),
+    "binStrategy": _strategy_in("bin_numeric"),
+    "polynomialColumns": _strategy_in("polynomial"),
+    "polynomialDegree": _strategy_in("polynomial"),
+    "datetimeColumn": _strategy_in("datetime_features"),
+    "datetimeParts": _strategy_in("datetime_features"),
+    "quantileOutputDistribution": _strategy_in("quantile_transform"),
+    "nQuantiles": _strategy_in("quantile_transform"),
+    "powerMethod": _strategy_in("power_transform"),
+    "mathFunction": _strategy_in("math_transform"),
+    "pcaComponents": _strategy_in("pca"),
+    "pcaStandardize": _strategy_in("pca"),
 }
-_DEFAULTS = {"method": "iqr"}
 
 _HASH_LENGTH = 16
 _HASH_CONTEXT = b"genassist/recipe-step-value\x00"
@@ -151,12 +170,9 @@ def _is_empty(value: Any) -> bool:
     return value is None or (isinstance(value, (str, list, tuple, dict, set)) and len(value) == 0)
 
 
-def _is_used(key: str, step: Dict[str, Any]) -> bool:
+def _is_used(key: str, step: _Step) -> bool:
     condition = _USED_ONLY_WHEN.get(key)
-    if condition is None:
-        return True
-    field, values = condition
-    return step.get(field, _DEFAULTS.get(field)) in values
+    return condition is None or bool(condition(step))
 
 
 def summarize_steps(value: Any) -> Any:

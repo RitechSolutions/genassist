@@ -376,6 +376,23 @@ class TestStepSettings:
             {"columnName": "c", "strategy": "one_hot"},
         ]
 
+    def test_source_columns_and_no_action_outlier_settings_are_left_out_where_unused(self):
+        steps = [
+            # Switched from PCA to custom_expression: its source columns are not used
+            {"newColumnName": "f", "strategy": "custom_expression", "expression": "a", "sourceColumns": ["a", "b"],
+             "replaceSourceColumns": True},
+            # normalize reads its source columns but doesn't replace them
+            {"newColumnName": "n", "strategy": "normalize", "sourceColumns": ["a"], "replaceSourceColumns": True},
+            # An outlier row left at no_action (explicit or by default) is skipped by training
+            {"columnName": "x", "strategy": "no_action", "method": "zscore", "zScoreThreshold": 5},
+            {"columnName": "y", "method": "iqr", "iqrMultiplier": 2},
+        ]
+        summary = recipe_module.summarize_steps(steps)
+        assert set(summary[0]) == {"newColumnName", "strategy", "expression"}
+        assert summary[1] == {"newColumnName": "n", "strategy": "normalize", "sourceColumns": ["a"]}
+        assert summary[2] == {"columnName": "x", "strategy": "no_action"}
+        assert summary[3] == {"columnName": "y"}
+
     def test_the_same_steps_with_other_row_ids_or_counts_give_the_same_summary(self):
         a = [{"id": "1", "columnName": "x", "missingCount": 3, "strategy": "drop_rows"}]
         b = [{"id": "2", "columnName": "x", "missingCount": 9, "strategy": "drop_rows"}]
