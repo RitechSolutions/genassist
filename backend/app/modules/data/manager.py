@@ -183,6 +183,16 @@ def _storage_endpoints() -> frozenset[tuple[str, int]]:
     return _endpoint_of(client.meta.endpoint_url)
 
 
+def _file_key(file_item: Any, location: Optional[str], is_web_link: bool) -> str:
+    """The part of a file's article id that names the file; an uploaded file kept behind a download link is named by its record, not the link."""
+    is_uploaded_link = isinstance(file_item, dict) and is_web_link
+    if not is_uploaded_link:
+        return location or ""
+    # Split by hand: a malformed link must fail only when it is read, not while its id is built
+    stored_name = (location or "").split("?", 1)[0].rsplit("/", 1)[-1]
+    return str(file_item.get("file_id") or stored_name)
+
+
 def _file_name(file_item: Any, location: Optional[str]) -> Optional[str]:
     """The name the file was uploaded with, else the name it is stored under."""
     original_name = file_item.get("original_file_name") if isinstance(file_item, dict) else None
@@ -548,7 +558,7 @@ class AgentRAGServiceManager:
         """A file as a document to store, or as a not-indexed entry when it cannot be read."""
         location, is_web_link = _stored_location(file_item)
         name = _file_name(file_item, location)
-        document_id = f"KB:{kb_id}#file_{position}:{location or ''}"
+        document_id = f"KB:{kb_id}#file_{position}:{_file_key(file_item, location, is_web_link)}"
         if not location:
             logger.warning(f"File item {position} missing file_path or url: {file_item}")
             return _not_indexed(document_id, FILE_NOT_STORED_ERROR, name)
