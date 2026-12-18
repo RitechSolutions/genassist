@@ -3077,6 +3077,16 @@ class TrainModelNode(BaseNode):
         immediately after training (via ``pkl_file_id``) instead of only a
         local path on disk that other containers/processes can't see.
 
+        Which version goes Active:
+            - A new model, or one with no Active version yet: this file.
+            - A retrain in an ML Model Pipeline run: a candidate, whatever the
+              ML redesign switch says; Promote on the run makes it Active.
+            - Any other retrain (Agent Studio, API, Workflow schedule), found
+              by name or given ``model_id``: a candidate with the
+              ``workflow.mlRedesign`` switch on (Promote on the version). With
+              it off, it goes Active at once, as before versions: there is no
+              versions list or Promote to review it with.
+
         Args:
             local_pkl_path: Local path to the freshly fit model to upload.
             training_metrics: Validation metrics calculated for this training

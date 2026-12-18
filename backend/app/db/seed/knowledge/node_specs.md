@@ -1269,6 +1269,7 @@ There is one `output_<case id>` handler per entry in `cases` (case `case_1` → 
 **Category:** ML
 **Purpose:** Trains an ML model on preprocessed data. Configure model type, features, target, and validation split.
 **Use cases:** Classification models, regression models, custom NLP models.
+**Versions:** A first training registers the model and makes it Active. Retraining a model that already has an Active version keeps the result as a candidate until someone promotes it when the run is an ML Model Pipeline run, or when the `workflow.mlRedesign` switch is on. With the switch off, a retrain from any other workflow run (including a Workflow schedule) goes Active at once.
 
 **Handlers:**
 | ID | Type | Position | Compatibility |
