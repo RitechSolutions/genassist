@@ -57,7 +57,9 @@ from app.modules.websockets.socket_room_enum import SocketRoomType
 from app.schemas.agent import AgentRead
 from app.schemas.agent_response_log import AgentResponseLogSummaryRead
 from app.schemas.conversation import (
+    ConversationFinalizedWithoutAnalysis,
     ConversationPaginatedResponse,
+    FinalizedConversationAnalysisRead,
     ConversationRead,
     ConversationReadMarker,
     ConversationReadReceiptState,
@@ -967,6 +969,23 @@ async def _any_conversation_read(request: Request):
     raise AppException(ErrorKey.NOT_AUTHORIZED_ACCESS_RESOURCE, status_code=403)
 
 
+async def _agent_of_conversation_to_finalize(
+    service: ConversationService, agent_config_service: AgentConfigService, conversation_id: UUID
+):
+    """The agent behind the conversation's operator, or None when it no longer exists (or the
+    conversation does not: the finalize itself reports that)."""
+    conversation = await service.get_conversation_by_id(conversation_id, raise_not_found=False)
+    if not conversation:
+        return None
+    try:
+        return await agent_config_service.get_by_operator_id(conversation.operator_id)
+    except AppException as exc:
+        if exc.error_key != ErrorKey.AGENT_NOT_FOUND:
+            raise
+        logger.warning(f"Finalizing conversation {conversation_id}: its agent was not found")
+        return None
+
+
 async def _agent_id_of_conversation(service: ConversationService, conversation_id: UUID) -> UUID | None:
     conversation = await service.get_conversation_by_id_with_operator_agent(conversation_id)
     agent = conversation.operator.agent if conversation and conversation.operator else None
@@ -1042,18 +1061,18 @@ async def finalize(
             )
         )
 
-    # Resolve analyst: explicit override > agent's configured analyst > default seed
-    analyst_id = finalize.llm_analyst_id
-    agent_id = None
-    if not analyst_id:
-        conversation = await service.get_conversation_by_id(conversation_id, raise_not_found=False)
-        if conversation:
-            agent = await agent_config_service.get_by_operator_id(conversation.operator_id)
-            agent_id = agent.id
-            if agent and agent.llm_analyst_id:
-                analyst_id = agent.llm_analyst_id
-    else:
-        agent_id = await _agent_id_of_conversation(service, conversation_id)
+    # Resolve analyst: explicit override > agent's configured analyst > default seed.
+    # A conversation whose agent no longer exists is still finalized; the caller is told.
+    agent = await _agent_of_conversation_to_finalize(service, agent_config_service, conversation_id)
+    agent_id = agent.id if agent else None
+    analyst_id = finalize.llm_analyst_id or (agent.llm_analyst_id if agent else None)
+    agent_note = None
+    if agent is None:
+        agent_note = (
+            "The conversation's agent was not found."
+            if finalize.llm_analyst_id
+            else "The conversation's agent was not found, so the default LLM analyst was used."
+        )
 
     finalized_conversation_analysis = await service.finalize_in_progress_conversation(
         conversation_id=conversation_id,
@@ -1070,6 +1089,20 @@ async def finalize(
         spawn(update_conversation_finalized(agent_id), name=f"analytics:finalize:{conversation_id}")
 
     await invalidate_cache("conversations:in_progress_poll", conversation_id)
+    if finalized_conversation_analysis is None:
+        message = "Conversation finalized without an analysis because its LLM analyst is inactive."
+        return ConversationFinalizedWithoutAnalysis(
+            conversation_id=conversation_id,
+            reason=ErrorKey.LLM_ANALYST_INACTIVE.value,
+            message=f"{message} {agent_note}" if agent_note else message,
+            agent_not_found=agent is None,
+        )
+    if agent_note:
+        return FinalizedConversationAnalysisRead(
+            **finalized_conversation_analysis.model_dump(),
+            message=f"Conversation finalized. {agent_note}",
+            agent_not_found=True,
+        )
     return finalized_conversation_analysis
 
 

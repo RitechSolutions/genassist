@@ -18,6 +18,7 @@ import { replySortValue } from "@/views/Transcripts/helpers/replyFilters";
 import {
   formatRowTimestamp,
   getEffectiveSentiment,
+  isFinalizedWithoutAnalysis,
   isLiveTranscript,
 } from "../../helpers/formatting";
 import { SentimentBadge } from "../SentimentBadge";
@@ -141,7 +142,7 @@ export function ConversationListPanel({
                       {formatRowTimestamp(transcript.timestamp)}
                     </span>
                   </span>
-                  {transcript?.metadata?.topic ? (
+                  {transcript?.metadata?.topic && !isFinalizedWithoutAnalysis(transcript) ? (
                     <span className="mt-0.5 block truncate text-xs text-muted-foreground">
                       {topicLabel(transcript.metadata.topic, transcript.metadata.subtopic)}
                     </span>

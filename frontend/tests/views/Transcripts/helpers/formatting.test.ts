@@ -7,6 +7,8 @@ import {
   getSentimentFromHostility,
   getEffectiveSentiment,
   getSentimentStyles,
+  isFinalizedWithoutAnalysis,
+  NOT_ANALYZED_SENTIMENT,
   formatDuration,
   formatCallTimestamp,
   formatDateTime,
@@ -69,7 +71,29 @@ describe("isLiveConversationStatus", () => {
   });
 });
 
+describe("isFinalizedWithoutAnalysis", () => {
+  it("is true only for a finalized conversation the backend has no analysis for", () => {
+    expect(isFinalizedWithoutAnalysis(asTranscript({ status: "finalized", analyzed: false }))).toBe(true);
+    expect(isFinalizedWithoutAnalysis(asTranscript({ status: "Finalized", analyzed: false }))).toBe(true);
+  });
+
+  it("is false when analyzed, when the source does not say, or when still live", () => {
+    expect(isFinalizedWithoutAnalysis(asTranscript({ status: "finalized", analyzed: true }))).toBe(false);
+    expect(isFinalizedWithoutAnalysis(asTranscript({ status: "finalized" }))).toBe(false);
+    expect(isFinalizedWithoutAnalysis(asTranscript({ status: "takeover", analyzed: false }))).toBe(false);
+    expect(isFinalizedWithoutAnalysis(null)).toBe(false);
+  });
+});
+
 describe("getEffectiveSentiment", () => {
+  it("reports a finalized conversation without an analysis as not analyzed", () => {
+    expect(
+      getEffectiveSentiment(
+        asTranscript({ status: "finalized", analyzed: false, metrics: { sentiment: "neutral" } })
+      )
+    ).toBe(NOT_ANALYZED_SENTIMENT);
+  });
+
   it("derives sentiment from hostility for websocket-spelled live rows", () => {
     expect(
       getEffectiveSentiment(

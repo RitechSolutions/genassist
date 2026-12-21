@@ -1,0 +1,231 @@
+"""Unit tests for finalizing a conversation whose LLM analyst is inactive, without a database"""
+
+from types import SimpleNamespace
+from unittest.mock import AsyncMock, MagicMock
+from uuid import uuid4
+
+import pytest
+
+import app.api.v1.routes.conversations as conversation_routes
+import app.services.conversations as conversations_module
+from app.core.exceptions.error_messages import ErrorKey
+from app.core.exceptions.exception_classes import AppException
+from app.core.utils.enums.conversation_status_enum import ConversationStatus
+from app.schemas.conversation import ConversationFinalizedWithoutAnalysis, FinalizedConversationAnalysisRead
+from app.schemas.conversation_analysis import ConversationAnalysisRead
+from app.schemas.conversation_transcript import InProgressConversationTranscriptFinalize
+from app.services.conversations import ConversationService
+
+
+def _inactive_analyst():
+    return AppException(error_key=ErrorKey.LLM_ANALYST_INACTIVE, status_code=409)
+
+
+@pytest.fixture
+def harness(monkeypatch):
+    invalidate = AsyncMock()
+    monkeypatch.setattr(conversations_module, "invalidate_conversation_cache", invalidate)
+
+    conversation = SimpleNamespace(id=uuid4(), status=ConversationStatus.TAKE_OVER.value,
+                                   in_progress_hostility_score=0, operator_id=uuid4(), duration=0,
+                                   zendesk_ticket_id=None, updated_at=None, topic=None,
+                                   finalize_llm_analyst_id=None)
+    conversation_repo = AsyncMock()
+    conversation_repo.fetch_conversation_by_id.return_value = conversation
+    conversation_repo.update_conversation.side_effect = lambda conv: conv
+    analysis_service = AsyncMock()
+    operator_statistics = AsyncMock()
+
+    service = ConversationService(
+        operator_statistics_service=operator_statistics,
+        conversation_repo=conversation_repo,
+        conversation_read_repo=AsyncMock(),
+        transcript_message_repo=AsyncMock(),
+        audit_log_repo=AsyncMock(),
+        recordings_repo=AsyncMock(),
+        conversation_read_receipt_repo=AsyncMock(),
+        thread_rag=AsyncMock(),
+        gpt_kpi_analyzer_service=MagicMock(),
+        conversation_analysis_service=analysis_service,
+        llm_analyst_service=MagicMock(),
+    )
+    service._analyze_transcript = AsyncMock(side_effect=_inactive_analyst())
+    service._notify_finalized_with_hostility = MagicMock()
+    return SimpleNamespace(service=service, conversation=conversation, conversation_repo=conversation_repo,
+                           analysis_service=analysis_service, operator_statistics=operator_statistics,
+                           invalidate=invalidate)
+
+
+@pytest.mark.asyncio
+async def test_inactive_analyst_still_finalizes_and_leaves_the_analysis_to_the_backfill(harness):
+    analyst_id = uuid4()
+
+    result = await harness.service.finalize_in_progress_conversation(harness.conversation.id,
+                                                                     llm_analyst_id=analyst_id)
+
+    assert result is None
+    assert harness.conversation.status == ConversationStatus.FINALIZED.value
+    assert harness.conversation.finalize_llm_analyst_id == analyst_id
+    harness.conversation_repo.update_conversation.assert_awaited_once()
+    harness.conversation_repo.mark_analysis_attempt.assert_awaited_once_with(
+        harness.conversation.id, error=f"AppException: {ErrorKey.LLM_ANALYST_INACTIVE.value}")
+    harness.analysis_service.create_conversation_analysis.assert_not_awaited()
+    harness.operator_statistics.update_from_analysis.assert_not_awaited()
+    harness.invalidate.assert_awaited_once_with(harness.conversation.id)
+
+
+@pytest.mark.asyncio
+async def test_inactive_analyst_still_sends_the_high_hostility_notification(harness):
+    harness.conversation.in_progress_hostility_score = 80
+
+    await harness.service.finalize_in_progress_conversation(harness.conversation.id)
+
+    harness.service._notify_finalized_with_hostility.assert_called_once_with(harness.conversation, 80)
+
+
+@pytest.mark.asyncio
+async def test_other_analysis_errors_still_fail_the_finalize(harness):
+    harness.service._analyze_transcript.side_effect = AppException(ErrorKey.EMPTY_MESSAGES_FOR_CONVERSATION)
+
+    with pytest.raises(AppException) as raised:
+        await harness.service.finalize_in_progress_conversation(harness.conversation.id)
+
+    assert raised.value.error_key == ErrorKey.EMPTY_MESSAGES_FOR_CONVERSATION
+    harness.conversation_repo.mark_analysis_attempt.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_an_analyzed_finalize_saves_the_analysis_and_records_no_attempt(harness, monkeypatch):
+    analysis = MagicMock(topic="")
+    harness.service._analyze_transcript = AsyncMock(return_value=MagicMock())
+    harness.analysis_service.create_conversation_analysis.return_value = analysis
+    validated = MagicMock()
+    monkeypatch.setattr(conversations_module.ConversationAnalysisRead, "model_validate",
+                        MagicMock(return_value=validated))
+
+    result = await harness.service.finalize_in_progress_conversation(harness.conversation.id)
+
+    assert result is validated
+    harness.operator_statistics.update_from_analysis.assert_awaited_once()
+    harness.conversation_repo.mark_analysis_attempt.assert_not_awaited()
+
+
+def _analysis(conversation_id):
+    return ConversationAnalysisRead(
+        id=uuid4(), conversation_id=conversation_id, topic="Billing", summary="", negative_sentiment=0,
+        positive_sentiment=1, neutral_sentiment=0, tone="calm", customer_satisfaction=8, operator_knowledge=8,
+        resolution_rate=8, llm_analyst_id=uuid4(), efficiency=8, response_time=8, quality_of_service=8)
+
+
+@pytest.fixture
+def route(monkeypatch):
+    """Calls the finalize route with its collaborators mocked; agent=None means the agent is gone."""
+    monkeypatch.setattr(conversation_routes, "invalidate_cache", AsyncMock())
+    spawn = MagicMock()
+    monkeypatch.setattr(conversation_routes, "spawn", spawn)
+    monkeypatch.setattr(conversation_routes, "get_tenant_context", MagicMock(return_value="tenant"))
+    monkeypatch.setattr(conversation_routes, "get_current_user_id", MagicMock(return_value=uuid4()))
+    monkeypatch.setattr(conversation_routes, "update_conversation_finalized", MagicMock())
+
+    async def call(*, agent, analysis, llm_analyst_id=None):
+        conversation_id = uuid4()
+        service = AsyncMock()
+        service.get_conversation_by_id.return_value = SimpleNamespace(id=conversation_id, operator_id=uuid4())
+        service.finalize_in_progress_conversation.return_value = (
+            analysis(conversation_id) if callable(analysis) else analysis)
+        agent_config_service = AsyncMock()
+        if agent is None:
+            agent_config_service.get_by_operator_id.side_effect = AppException(ErrorKey.AGENT_NOT_FOUND, 404)
+        else:
+            agent_config_service.get_by_operator_id.return_value = agent
+        response = await conversation_routes.finalize(
+            conversation_id=conversation_id,
+            finalize=InProgressConversationTranscriptFinalize(llm_analyst_id=llm_analyst_id),
+            service=service,
+            socket_connection_manager=AsyncMock(),
+            agent_config_service=agent_config_service,
+        )
+        return SimpleNamespace(response=response, service=service, spawn=spawn, conversation_id=conversation_id)
+
+    return call
+
+
+@pytest.mark.asyncio
+async def test_route_answers_a_finalize_without_analysis_with_a_message(route):
+    agent = SimpleNamespace(id=uuid4(), llm_analyst_id=uuid4())
+
+    result = await route(agent=agent, analysis=None)
+
+    assert isinstance(result.response, ConversationFinalizedWithoutAnalysis)
+    assert result.response.conversation_id == result.conversation_id
+    assert result.response.analysis_skipped is True
+    assert result.response.agent_not_found is False
+    assert result.response.reason == ErrorKey.LLM_ANALYST_INACTIVE.value
+    assert "inactive" in result.response.message
+    assert "agent" not in result.response.message
+
+
+@pytest.mark.asyncio
+async def test_route_answers_the_plain_analysis_with_the_agents_analyst(route):
+    agent = SimpleNamespace(id=uuid4(), llm_analyst_id=uuid4())
+
+    result = await route(agent=agent, analysis=_analysis)
+
+    assert type(result.response) is ConversationAnalysisRead
+    result.service.finalize_in_progress_conversation.assert_awaited_once_with(
+        conversation_id=result.conversation_id, llm_analyst_id=agent.llm_analyst_id)
+    result.spawn.assert_called_once()
+
+
+@pytest.mark.asyncio
+async def test_missing_agent_still_finalizes_with_the_default_analyst_and_says_so(route):
+    result = await route(agent=None, analysis=_analysis)
+
+    result.service.finalize_in_progress_conversation.assert_awaited_once_with(
+        conversation_id=result.conversation_id, llm_analyst_id=None)
+    assert isinstance(result.response, FinalizedConversationAnalysisRead)
+    assert result.response.agent_not_found is True
+    assert result.response.message == (
+        "Conversation finalized. The conversation's agent was not found, so the default LLM analyst was used.")
+    assert result.response.topic == "Billing"
+    result.spawn.assert_not_called()
+
+
+@pytest.mark.asyncio
+async def test_missing_agent_with_an_explicit_analyst_says_only_the_agent_is_gone(route):
+    analyst_id = uuid4()
+
+    result = await route(agent=None, analysis=_analysis, llm_analyst_id=analyst_id)
+
+    result.service.finalize_in_progress_conversation.assert_awaited_once_with(
+        conversation_id=result.conversation_id, llm_analyst_id=analyst_id)
+    assert result.response.message == "Conversation finalized. The conversation's agent was not found."
+
+
+@pytest.mark.asyncio
+async def test_missing_agent_and_inactive_default_analyst_report_both(route):
+    result = await route(agent=None, analysis=None)
+
+    assert isinstance(result.response, ConversationFinalizedWithoutAnalysis)
+    assert result.response.agent_not_found is True
+    assert "inactive" in result.response.message
+    assert "agent was not found" in result.response.message
+
+
+@pytest.mark.asyncio
+async def test_other_agent_lookup_errors_still_fail_the_finalize(monkeypatch):
+    service = AsyncMock()
+    service.get_conversation_by_id.return_value = SimpleNamespace(operator_id=uuid4())
+    agent_config_service = AsyncMock()
+    agent_config_service.get_by_operator_id.side_effect = AppException(ErrorKey.INTERNAL_ERROR, 500)
+
+    with pytest.raises(AppException):
+        await conversation_routes.finalize(
+            conversation_id=uuid4(),
+            finalize=InProgressConversationTranscriptFinalize(),
+            service=service,
+            socket_connection_manager=AsyncMock(),
+            agent_config_service=agent_config_service,
+        )
+
+    service.finalize_in_progress_conversation.assert_not_awaited()

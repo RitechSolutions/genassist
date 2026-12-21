@@ -1,7 +1,9 @@
-import { AlertCircle, CheckCircle, MinusCircle } from "lucide-react";
+import { AlertCircle, CheckCircle, CircleDashed, MinusCircle } from "lucide-react";
 import type { ReactNode } from "react";
 
 import { cn } from "@/helpers/utils";
+
+import { NOT_ANALYZED_SENTIMENT } from "../helpers/formatting";
 
 type SentimentStyle = { icon: ReactNode; bg: string; text: string; border: string };
 
@@ -27,6 +29,12 @@ const SENTIMENT_CONFIG: Record<string, SentimentStyle> = {
   },
   negative: NEGATIVE_STYLE,
   "very-bad": NEGATIVE_STYLE,
+  [NOT_ANALYZED_SENTIMENT]: {
+    icon: <CircleDashed className="w-3 h-3" />,
+    bg: "bg-muted",
+    text: "text-muted-foreground",
+    border: "border-dashed border-border",
+  },
 };
 
 const DEFAULT_SENTIMENT: SentimentStyle = {

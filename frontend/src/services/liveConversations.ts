@@ -3,6 +3,8 @@ import {
   ActiveConversationsResponse,
   ConversationTranscript,
   ActiveConversation,
+  FinalizeConversationNotes,
+  FinalizeConversationResult,
 } from "@/interfaces/liveConversation.interface";
 import {
   BackendTranscript,
@@ -184,10 +186,25 @@ export const conversationService = {
     await apiRequest("patch", `/conversations/in-progress/update/${id}`, data);
   },
 
-  finalizeConversation: async (id: string): Promise<void> => {
-    await apiRequest("patch", `/conversations/in-progress/finalize/${id}`, {
-    });
-  },    
+  /**
+   * Finalizes the conversation and passes on the server's note, if any: it was closed
+   * without an LLM analysis, or its agent was not found.
+   */
+  finalizeConversation: async (id: string): Promise<FinalizeConversationResult> => {
+    const response = await apiRequest<FinalizeConversationNotes>(
+      "patch",
+      `/conversations/in-progress/finalize/${id}`,
+      {}
+    );
+    const analysisSkipped = response?.analysis_skipped === true;
+    const agentNotFound = response?.agent_not_found === true;
+    const fallback = analysisSkipped ? "Conversation finalized without an analysis." : null;
+    return {
+      analysisSkipped,
+      agentNotFound,
+      message: response?.message?.trim() || fallback,
+    };
+  },
 
   fetchActive: async (options?: { fromDate?: string; toDate?: string; sentiment?: string; category?: string; hostility_neutral_max?: number | string; hostility_positive_max?: number | string; include_feedback?: boolean }): Promise<ActiveConversationsResponse> => {
     try {

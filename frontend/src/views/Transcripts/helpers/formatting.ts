@@ -34,10 +34,21 @@ export const isLiveConversationStatus = (status?: string | null): boolean => {
 export const isLiveTranscript = (transcript: Transcript | null | undefined): boolean =>
   isLiveConversationStatus(transcript?.status);
 
+export const NOT_ANALYZED_SENTIMENT = "not analyzed";
+
+/**
+ * A finalized conversation with no LLM analysis (e.g. its analyst was inactive at finalize):
+ * it has no sentiment, tone or scores to show, only empty defaults.
+ */
+export const isFinalizedWithoutAnalysis = (transcript: Transcript | null | undefined): boolean =>
+  (transcript?.status ?? "").trim().toLowerCase() === "finalized" && transcript?.analyzed === false;
+
 // Gets the effective sentiment for a transcript
 export const getEffectiveSentiment = (transcript: Transcript): string => {
   const isLive = isLiveTranscript(transcript);
-  
+
+  if (isFinalizedWithoutAnalysis(transcript)) return NOT_ANALYZED_SENTIMENT;
+
   if (isLive) {
     // Sentiment from hostility score
     const hostilityScore = transcript.in_progress_hostility_score ?? transcript.metrics?.in_progress_hostility_score ?? 0;

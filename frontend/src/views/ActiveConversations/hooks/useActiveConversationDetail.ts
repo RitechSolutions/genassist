@@ -545,9 +545,13 @@ export function useActiveConversationDetail({
     });
 
     try {
-      await conversationService.finalizeConversation(transcript.id);
+      const result = await conversationService.finalizeConversation(transcript.id);
       toast.dismiss(processingToast);
-      toast.success("Conversation finalized successfully.");
+      if (result.message) {
+        toast.success(result.message, { duration: 8000 });
+      } else {
+        toast.success("Conversation finalized successfully.");
+      }
       if (refetchConversations) refetchConversations();
       await onFinalized?.(transcript.id);
     } catch {

@@ -58,7 +58,7 @@ import {
   replySortValue,
   type ReplyFilters,
 } from "../helpers/replyFilters";
-import { formatDuration, getEffectiveSentiment, isLiveTranscript, HOSTILITY_POSITIVE_MAX, HOSTILITY_NEUTRAL_MAX } from "../helpers/formatting";
+import { formatDuration, getEffectiveSentiment, isFinalizedWithoutAnalysis, isLiveTranscript, HOSTILITY_POSITIVE_MAX, HOSTILITY_NEUTRAL_MAX } from "../helpers/formatting";
 import { Badge } from "@/components/badge";
 import { useLocation, useNavigate } from "react-router-dom";
 import { useToast } from "@/hooks/useToast";
@@ -1419,10 +1419,16 @@ const Transcripts = () => {
                           <div className="flex items-center gap-2 flex-wrap">
                             <h3 className="font-semibold">
                               {isCallTranscript(transcript) ? "Call" : "Chat"} #
-                              {(transcript?.metadata?.title ?? "----").slice(-4) || "Untitled"}{" - "}
-                              {topicLabel(
-                                transcript?.metadata?.topic ?? "",
-                                transcript?.metadata?.subtopic,
+                              {(transcript?.metadata?.title ?? "----").slice(-4) || "Untitled"}
+                              {/* A conversation that was never analyzed has no topic, only the "Unknown" default */}
+                              {!isFinalizedWithoutAnalysis(transcript) && (
+                                <>
+                                  {" - "}
+                                  {topicLabel(
+                                    transcript?.metadata?.topic ?? "",
+                                    transcript?.metadata?.subtopic,
+                                  )}
+                                </>
                               )}
                             </h3>
                             {isLiveTranscript(transcript) && (
