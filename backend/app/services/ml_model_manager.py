@@ -14,7 +14,7 @@ import os
 import time
 import uuid
 from concurrent.futures import ThreadPoolExecutor
-from datetime import datetime
+from datetime import datetime, timezone
 from typing import Any, BinaryIO, Callable, Dict, Optional, Tuple
 from uuid import UUID
 
@@ -151,7 +151,12 @@ class MLModelManager:
             logger.info("MLModelManager initialized")
 
     async def get_model(
-        self, model_id: UUID, pkl_file: Optional[str], pkl_file_id: Optional[str], updated_at: datetime
+        self,
+        model_id: UUID,
+        pkl_file: Optional[str],
+        pkl_file_id: Optional[str],
+        updated_at: datetime,
+        cache_key: Optional[str] = None,
     ) -> Any:
         """
         Get a cached model or load it if not cached/stale.
@@ -160,6 +165,9 @@ class MLModelManager:
             model_id: UUID of the ML model
             pkl_file: Path to the pickle file
             updated_at: Last update timestamp from database
+            cache_key: Where the loaded model is cached; the model id when not given.
+                A node pinned to a version caches it as "<model id>:<version id>",
+                apart from the model's Active version.
 
         Returns:
             Normalized model payload:
@@ -168,7 +176,7 @@ class MLModelManager:
                     "metadata": <dict>
                 }
         """
-        model_id_str = str(model_id)
+        model_id_str = cache_key or str(model_id)
 
         # Check if model is cached and not stale
         if model_id_str in self._cached_models:
@@ -321,10 +329,12 @@ class MLModelManager:
             model_id: UUID of the model to invalidate
         """
         model_id_str = str(model_id)
-        cached = self._cached_models.pop(model_id_str, None)
-        if cached:
+        # The model's Active version, and any of its versions a node is pinned to.
+        keys = [key for key in self._cached_models if key == model_id_str or key.startswith(f"{model_id_str}:")]
+        for key in keys:
+            cached = self._cached_models.pop(key)
             self._validated_files.pop(cached.pkl_file, None)
-            logger.info(f"Invalidated cached model {model_id_str}")
+            logger.info(f"Invalidated cached model {key}")
 
     def clear_cache(self) -> None:
         """Clear all cached models"""
@@ -451,3 +461,40 @@ async def local_model_file(ml_model: Any, ml_service: Any) -> Optional[str]:
         await ml_service.record_local_pkl_file(ml_model.id, str(pkl_file_path))
     ml_model.pkl_file = str(pkl_file_path)
     return pkl_file_path
+
+
+async def local_version_file(model_id: Any, version: Any) -> Optional[str]:
+    """Return a version's model file inside the ML models folder, downloading an uploaded file first.
+
+    For a node pinned to a version. Unlike ``local_model_file`` nothing is saved on
+    the model: its row describes the Active version, not this one.
+    """
+    if version.pkl_file_id:
+        return await download_model_file(model_id, version.pkl_file_id)
+    local_path = resolve_model_path(version.pkl_file)
+    if local_path is not None and os.path.isfile(local_path):
+        return local_path
+    return None
+
+
+_FILE_DIGESTS: Dict[Tuple[str, int, int], str] = {}
+
+
+def file_changed_at(path: str) -> datetime:
+    """When a model file was last written, for a cached copy to go stale when a
+    file used in place is replaced."""
+    return datetime.fromtimestamp(os.stat(path).st_mtime, tz=timezone.utc)
+
+
+def file_digest(path: str) -> str:
+    """SHA-256 of a model file, read once per (path, mtime, size): a pinned
+    version's file used in place is checked on every run, so it isn't read every time."""
+    stat = os.stat(path)
+    key = (os.path.realpath(path), stat.st_mtime_ns, stat.st_size)
+    if key not in _FILE_DIGESTS:
+        digest = hashlib.sha256()
+        with open(path, "rb") as file:
+            for chunk in iter(lambda: file.read(1024 * 1024), b""):
+                digest.update(chunk)
+        _FILE_DIGESTS[key] = digest.hexdigest()
+    return _FILE_DIGESTS[key]
