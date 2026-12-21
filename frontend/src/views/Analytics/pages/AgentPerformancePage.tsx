@@ -170,9 +170,10 @@ const AgentPerformancePage = () => {
         .then((data) => {
           if (request !== breakdownRequestId.current) return;
           setBreakdown(data);
-          if (data?.escalation_node_type) localStorage.removeItem(LS_KEY(agentId));
+          if (!data) return;
           const legacy = localStorage.getItem(LS_KEY(agentId));
-          if (!data || !legacy) return;
+          localStorage.removeItem(LS_KEY(agentId));
+          if (!legacy || data.escalation_node_type || !canEditEscalation) return;
           saveEscalationNode(agentId, legacy)
             .then((saved) => {
               if (saved) toast.success("Escalation node saved");
