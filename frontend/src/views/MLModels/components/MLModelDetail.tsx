@@ -15,6 +15,8 @@ import {
   Play,
   Plus,
   RefreshCcw,
+  ShieldCheck,
+  ShieldX,
   Star,
   Trash2,
   Workflow as WorkflowIcon,
@@ -96,7 +98,9 @@ import {
   PROMOTE_REFUSED_MESSAGE,
   promoteAccess,
   runModelFilePath,
+  runQualityGate,
   runStatusMeta,
+  RunQualityGate,
 } from "../helpers/pipelineRuns";
 import { modelUserLabel } from "../helpers/createdBy";
 
@@ -171,6 +175,34 @@ const WaitingForPromoteBadge: React.FC = () => (
   </Badge>
 );
 
+/**
+ * What the quality gate decided for a scheduled run (GEN-86): its candidate was
+ * promoted because it beat the live version and the baseline, or it stayed a
+ * candidate and the live version stayed live.
+ */
+const QualityGateNote: React.FC<{ gate: RunQualityGate }> = ({ gate }) => {
+  const promoted = gate.decision === "promoted";
+  const Icon = promoted ? ShieldCheck : ShieldX;
+  return (
+    <p
+      className={cn(
+        "mt-2 flex items-start gap-1.5 rounded border p-2 text-xs",
+        promoted
+          ? "border-green-200 bg-green-50 text-green-800 dark:border-green-500/30 dark:bg-green-500/15 dark:text-green-400"
+          : "border-amber-200 bg-amber-50 text-amber-800 dark:border-amber-500/30 dark:bg-amber-500/15 dark:text-amber-400"
+      )}
+    >
+      <Icon className="mt-0.5 h-3.5 w-3.5 shrink-0" />
+      <span>
+        <span className="font-medium">
+          {promoted ? "Quality gate: promoted automatically." : "Quality gate: the live version stayed."}
+        </span>{" "}
+        {gate.reason}
+      </span>
+    </p>
+  );
+};
+
 /** The run used the pipeline configuration that is currently the model's default. */
 const DefaultPipelineBadge: React.FC = () => (
   <Badge
@@ -226,6 +258,7 @@ const MLModelDetail: React.FC = () => {
   const [runningConfigId, setRunningConfigId] = useState<string | null>(null);
   const [defaultingConfigId, setDefaultingConfigId] = useState<string | null>(null);
   const [promotingRunId, setPromotingRunId] = useState<string | null>(null);
+  const showQualityGate = useFeatureFlagVisible(FeatureFlags.WORKFLOW.ML_REDESIGN);
   const [downloadingArtifactId, setDownloadingArtifactId] = useState<string | null>(null);
   const [isDownloadingModel, setIsDownloadingModel] = useState(false);
   const [isRefreshingRuns, setIsRefreshingRuns] = useState(false);
@@ -880,6 +913,7 @@ const MLModelDetail: React.FC = () => {
                 model,
                 defaultConfigId
               );
+              const qualityGate = showQualityGate ? runQualityGate(run) : null;
               return (
                 <div
                   key={run.id}
@@ -914,6 +948,7 @@ const MLModelDetail: React.FC = () => {
                           {run.error_message}
                         </p>
                       )}
+                      {qualityGate && <QualityGateNote gate={qualityGate} />}
                     </div>
                     <div
                       className="flex shrink-0 items-center gap-2"
