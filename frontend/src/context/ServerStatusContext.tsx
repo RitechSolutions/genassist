@@ -1,4 +1,5 @@
-import React, { createContext, useContext, useEffect, useMemo, useState } from 'react';
+import React, { createContext, useContext, useEffect, useMemo, useRef, useState } from 'react';
+import { toast } from 'react-hot-toast';
 import { getServerStatus, subscribeServerStatus, type ServerStatus } from '@/config/serverStatus';
 
 type Ctx = { status: ServerStatus; isOffline: boolean };
@@ -17,6 +18,16 @@ export const ServerStatusProvider: React.FC<{ children: React.ReactNode }> = ({ 
     window.addEventListener('offline', onOffline);
     return () => { unsub(); window.removeEventListener('online', onOnline); window.removeEventListener('offline', onOffline); };
   }, []);
+
+  // Tell the user when the connection comes back after an outage.
+  const isDown = isOffline || status.down;
+  const wasDown = useRef(isDown);
+  useEffect(() => {
+    if (wasDown.current && !isDown) {
+      toast.success('Back online', { id: 'connection-restored' });
+    }
+    wasDown.current = isDown;
+  }, [isDown]);
 
   const value = useMemo(() => ({ status, isOffline }), [status, isOffline]);
 
