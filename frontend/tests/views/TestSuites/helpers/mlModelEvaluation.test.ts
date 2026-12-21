@@ -48,6 +48,22 @@ describe('getModelEvaluationMetrics', () => {
     mockedGetModelPipelineRuns.mockReset();
   });
 
+  it('returns how the stored scores were made', async () => {
+    const result = await getModelEvaluationMetrics(
+      model({ r2_score: 0.8, mse: 0.2, scoring: { method: 'cross_validation', folds: 5 } } as unknown as MLModel['training_metrics'])
+    );
+
+    expect(result.taskType).toBe('regression');
+    expect(result.scoring).toEqual({ method: 'cross_validation', folds: 5 });
+  });
+
+  it('returns no scoring method for a model with no scores', async () => {
+    const result = await getModelEvaluationMetrics(model({}));
+
+    expect(result.taskType).toBeNull();
+    expect(result.scoring).toBeUndefined();
+  });
+
   it('uses Train Model metrics without requiring a pipeline run', async () => {
     const result = await getModelEvaluationMetrics(
       model({ accuracy: 0.92, precision: 0.9, recall: 0.89, f1_score: 0.91 })

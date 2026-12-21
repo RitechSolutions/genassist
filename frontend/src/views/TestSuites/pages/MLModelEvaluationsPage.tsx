@@ -11,9 +11,10 @@ import { ConfirmDialog } from "@/components/ConfirmDialog";
 import { Dialog, DialogContent, DialogHeader, DialogTitle } from "@/components/dialog";
 import { PageListSkeleton } from "@/components/skeletons";
 
-import { deleteMLModel, getAllMLModels, getMLModel } from "@/services/mlModels";
+import { deleteMLModel, getAllMLModels, getMLModel, getMLModelVersions } from "@/services/mlModels";
 import { MLModel } from "@/interfaces/ml-model.interface";
 import { modelTypeLabel as getModelTypeLabel } from "@/views/MLModels/helpers/modelTypes";
+import { scoringLabel } from "@/views/MLModels/helpers/recipe";
 import {
   ClassificationMetrics,
   getModelEvaluationMetrics,
@@ -35,6 +36,20 @@ interface EvaluationResult {
   taskType: MLTaskType | null;
   metrics: RegressionMetrics & ClassificationMetrics;
   baseline?: BaselineMetrics;
+  // How the live version's scores were made (training_metrics.scoring).
+  scoring?: Record<string, unknown>;
+  // Why the live version has no scores (its score note), when known.
+  notScoredReason?: string | null;
+}
+
+/** Why the model's live version has no scores, from its score note; null when not known. */
+async function liveVersionScoreNote(modelId: string): Promise<string | null> {
+  try {
+    const versions = await getMLModelVersions(modelId);
+    return versions.find((version) => version.stage === "active")?.score_note ?? null;
+  } catch {
+    return null;
+  }
 }
 
 function formatMetric(value: number | undefined): string {
@@ -122,6 +137,8 @@ interface RankedModel {
   rankInGroup: number;
   comparison: BaselineComparison | null;
   hasBaseline: boolean;
+  // Scored by cross-validation on its training rows, not on a validation split.
+  crossValidated: boolean;
 }
 
 /** The grade a model shows: against its baseline with the ML redesign on, else the fixed bands. */
@@ -181,8 +198,13 @@ const MLModelEvaluationsPage: React.FC = () => {
       try {
         const perModel = await Promise.all(
           models.map(async (model) => {
-            const { taskType, metrics, baseline } = await getModelEvaluationMetrics(model);
+            const { taskType, metrics, baseline, scoring } = await getModelEvaluationMetrics(model);
             if (!taskType) return null;
+            const crossValidated = scoring?.method === "cross_validation";
+            // With the switch off the rankings stay as they were: models scored by
+            // cross-validation had no scores then, and their scores don't compare
+            // with a validation split's.
+            if (crossValidated && !gradeByBaseline) return null;
             const rating = getQualityRating(taskType, metrics);
             if (!rating) return null;
             const comparison = compareToBaseline(taskType, metrics, baseline);
@@ -194,6 +216,7 @@ const MLModelEvaluationsPage: React.FC = () => {
               score: rating.score,
               comparison,
               hasBaseline: !!baseline,
+              crossValidated,
             };
           })
         );
@@ -273,8 +296,10 @@ const MLModelEvaluationsPage: React.FC = () => {
       // The list is loaded with the page; re-read the model so a retrain or
       // promotion since then shows its current metrics.
       const model = (await getMLModel(listed.id)) ?? listed;
-      const { taskType, metrics, baseline } = await getModelEvaluationMetrics(model);
-      setResult({ model, taskType, metrics, baseline });
+      const { taskType, metrics, baseline, scoring } = await getModelEvaluationMetrics(model);
+      // With the ML redesign on, a model with no scores says why (its live version's note).
+      const notScoredReason = gradeByBaseline && !taskType ? await liveVersionScoreNote(model.id) : undefined;
+      setResult({ model, taskType, metrics, baseline, scoring, notScoredReason });
     } catch (error) {
       setEvaluateError(error instanceof Error ? error.message : "Failed to fetch pipeline runs for this model.");
     } finally {
@@ -333,6 +358,11 @@ const MLModelEvaluationsPage: React.FC = () => {
                           : `F1 = ${formatMetric(entry.metrics.f1_score ?? entry.metrics.accuracy)}`}
                         {gradeByBaseline && entry.comparison && (
                           <div className="text-xs">{entry.comparison.text}</div>
+                        )}
+                        {gradeByBaseline && entry.crossValidated && (
+                          <div className="text-xs" data-testid="ranking-cross-validated">
+                            Scored by cross-validation, not on a validation split
+                          </div>
                         )}
                         {gradeByBaseline && entry.comparison?.reason && (
                           <div className="text-xs" data-testid="baseline-reason">
@@ -489,6 +519,12 @@ const MLModelEvaluationsPage: React.FC = () => {
             );
           })()}
 
+          {gradeByBaseline && result.taskType && scoringLabel(result.scoring) && (
+            <div className="px-6 py-3 border-b text-sm text-muted-foreground" data-testid="scored-by">
+              Live version scored by: {scoringLabel(result.scoring)}.
+            </div>
+          )}
+
           {result.taskType === "regression" && (
             <div className="grid grid-cols-2 sm:grid-cols-4 divide-x divide-border">
               <MetricTile label="RMSE" value={formatMetric(result.metrics.rmse)} />
@@ -508,8 +544,12 @@ const MLModelEvaluationsPage: React.FC = () => {
           )}
 
           {result.taskType === null && (
-            <div className="px-6 py-4 text-sm text-muted-foreground">
-              No training metrics are available for this model. Train it with validation data to generate metrics.
+            <div className="px-6 py-4 text-sm text-muted-foreground" data-testid="not-scored">
+              {gradeByBaseline
+                ? `The live version of this model has no stored scores${
+                    result.notScoredReason ? ` (${result.notScoredReason})` : ""
+                  }. Retrain it to store its scores.`
+                : "No training metrics are available for this model. Train it with validation data to generate metrics."}
             </div>
           )}
         </div>

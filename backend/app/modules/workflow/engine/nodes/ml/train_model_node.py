@@ -48,6 +48,7 @@ from app.core.project_path import DATA_VOLUME
 from app.core.utils.uuid_utils import coerce_uuid
 from app.modules.workflow.engine.base_node import BaseNode
 from app.modules.workflow.engine.nodes.ml import baselines
+from app.modules.workflow.engine.nodes.ml import cross_validation
 from app.modules.workflow.engine.nodes.ml import hyperparameter_optimization as hpo_module
 from app.modules.workflow.engine.nodes.ml import ml_utils
 from app.modules.workflow.engine.nodes.ml import recipe as recipe_module
@@ -1265,6 +1266,57 @@ class TrainModelNode(BaseNode):
                 )
                 logger.info(f"Validation metrics: {metrics}")
 
+            # How the scores were made, stored with them so a version says
+            # whether it was scored on held-out rows or by cross-validation.
+            scoring: Optional[Dict[str, Any]] = (
+                {"method": cross_validation.VALIDATION_SPLIT} if metrics else None
+            )
+            scoring_warning: Optional[str] = None
+            if not metrics:
+                # No validation rows (a split of 0, or every validation row
+                # left out by a step): score by cross-validation on the
+                # training rows instead, so the version still has scores.
+                training_progress.report("evaluating", "Scoring the model by cross-validation", 85)
+                cv_result = await asyncio.to_thread(
+                    self._run_with_core_limit,
+                    cross_validation.score_by_cross_validation,
+                    model,
+                    X_train,
+                    y_train,
+                    is_classification,
+                    is_time_based=(split_method == "time_based"),
+                    random_seed=random_seed,
+                    reconstruct_baseline=baseline_train if target_transform is not None else None,
+                    row_dates=row_dates.reindex(train_row_ids) if row_dates is not None else None,
+                    gap_days=split_gap_days,
+                )
+                if cv_result:
+                    metrics = cv_result["metrics"]
+                    scoring = cv_result["scoring"]
+                    if optimization_result is not None:
+                        # The search chose the parameters by cross-validation on
+                        # these same rows, so the scores lean optimistic.
+                        scoring = {**scoring, "tuned": True}
+                    logger.info(f"Cross-validation metrics ({scoring['folds']} folds): {metrics}")
+                    on_rows = (
+                        f"{scoring['rows']:,} of its training rows" if scoring.get("rows") else "its training rows"
+                    )
+                    scoring_warning = (
+                        f"No validation rows, so the model was scored by {scoring['folds']}-fold "
+                        f"cross-validation on {on_rows}"
+                        + (", the same rows its parameters were tuned on" if scoring.get("tuned") else "")
+                        + ". Set a Validation Split to score it on rows it wasn't trained on."
+                    )
+                else:
+                    too_few_rows = not cross_validation.fold_count(min(len(X_train), cross_validation.MAX_ROWS))
+                    scoring_warning = (
+                        "No validation rows, and too few training rows to score the model by "
+                        "cross-validation, so this version has no scores."
+                        if too_few_rows
+                        else "No validation rows, and the model couldn't be scored by cross-validation "
+                        "(its folds failed; the training log says why), so this version has no scores."
+                    )
+
             # A naive forecast scored on the same validation rows (GEN-81,
             # 1.17), in the units of the metrics above: class codes, or the
             # real-unit target (before any ratio transform).
@@ -1324,6 +1376,7 @@ class TrainModelNode(BaseNode):
                         "method": split_method,
                         "validation_split": validation_split,
                         "stratified": split_stratified,
+                        **({"scored_by": scoring} if scoring else {}),
                         # The series each row belongs to, for "same time last week" (GEN-165).
                         **({"group_column": group_column} if row_groups is not None else {}),
                     },
@@ -1469,7 +1522,7 @@ class TrainModelNode(BaseNode):
                     feature_columns=feature_columns,
                     target_column=target_column,
                     local_pkl_path=model_artifact["model_file_path"],
-                    training_metrics={**metrics, "baseline": baseline_result} if baseline_result else metrics,
+                    training_metrics=self._stored_metrics(metrics, baseline_result, scoring),
                     target_model_id=target_model_id,
                     target_transform=target_transform,
                     categorical_feature_contracts=categorical_feature_contracts,
@@ -1497,7 +1550,11 @@ class TrainModelNode(BaseNode):
                 if item.get("strategy") in _RETIRED_FE_STRATEGIES
             ]
             training_warnings = (
-                dropped_row_warnings + auto_fill_warnings + training_warnings + registration_warnings
+                dropped_row_warnings
+                + auto_fill_warnings
+                + ([scoring_warning] if scoring_warning else [])
+                + training_warnings
+                + registration_warnings
             )
             for warning in training_warnings:
                 logger.warning(warning)
@@ -1517,6 +1574,7 @@ class TrainModelNode(BaseNode):
                 "validation_samples": len(X_val) if X_val is not None else 0,
                 "scaling_method": resolved_scaling_method,
                 "metrics": metrics,
+                **({"scoring": scoring} if scoring else {}),
                 **({"baseline": ml_utils.sanitize_for_json(baseline_result)} if baseline_result else {}),
                 **({"date_ranges": date_ranges} if date_ranges else {}),
                 **({"recipe": training_recipe} if training_recipe else {}),
@@ -2949,6 +3007,19 @@ class TrainModelNode(BaseNode):
                 error_key=ErrorKey.INTERNAL_ERROR,
                 error_detail=f"Failed to save model: {str(e)}",
             ) from e
+
+    @staticmethod
+    def _stored_metrics(
+        metrics: Dict[str, Any], baseline_result: Optional[Dict[str, Any]], scoring: Optional[Dict[str, Any]]
+    ) -> Dict[str, Any]:
+        """The scores kept on the version: the metrics, the baseline scored next
+        to them, and how they were made."""
+        stored: Dict[str, Any] = dict(metrics)
+        if baseline_result:
+            stored["baseline"] = baseline_result
+        if metrics and scoring:
+            stored["scoring"] = scoring
+        return stored
 
     def _remember_version(self, version: Any) -> None:
         """Keep the version registration recorded, for the node's output."""

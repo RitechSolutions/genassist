@@ -25,6 +25,8 @@ export interface ModelEvaluationMetrics {
   // The naive forecast scored on the same validation rows (GEN-81), when the
   // model was trained after it was added.
   baseline?: BaselineMetrics;
+  // How the stored scores were made (training_metrics.scoring), when recorded.
+  scoring?: Record<string, unknown>;
 }
 
 export function extractTrainingMetrics(
@@ -71,7 +73,14 @@ function extractPipelineRunMetrics(executionOutput: Record<string, unknown> | un
 export async function getModelEvaluationMetrics(model: MLModel): Promise<ModelEvaluationMetrics> {
   const extracted = extractTrainingMetrics(model.training_metrics);
   const storedBaseline = extractBaseline(model.training_metrics?.baseline);
-  const stored = storedBaseline ? { ...extracted, baseline: storedBaseline } : extracted;
+  const storedScoring = (model.training_metrics as Record<string, unknown> | null | undefined)?.scoring;
+  const stored: ModelEvaluationMetrics = {
+    ...extracted,
+    ...(storedBaseline ? { baseline: storedBaseline } : {}),
+    ...(extracted.taskType && typeof storedScoring === 'object' && storedScoring !== null
+      ? { scoring: storedScoring as Record<string, unknown> }
+      : {}),
+  };
   // Any stored value is final: an empty object means the model's current file has
   // no validation metrics, so an older run's metrics must not stand in for it.
   if (model.training_metrics != null) return stored;

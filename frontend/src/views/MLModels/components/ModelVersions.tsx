@@ -164,7 +164,15 @@ export const ModelVersions: React.FC<{
                   </Badge>
                 )}
                 {version.stage === "retired" && <Badge variant="secondary">Retired</Badge>}
-                {score && <span className="font-medium">{score}</span>}
+                {score ? (
+                  <span className="font-medium" title={version.score_note ?? undefined}>
+                    {score}
+                  </span>
+                ) : (
+                  <span className="text-muted-foreground" title={version.score_note ?? undefined}>
+                    Not scored
+                  </span>
+                )}
                 <span className="text-muted-foreground">
                   {SOURCE_LABEL[version.source] ?? version.source} · {formatDateTime(version.created_at)} · by{" "}
                   {versionCreatorLabel(version)}
