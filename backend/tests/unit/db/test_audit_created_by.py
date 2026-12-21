@@ -11,7 +11,7 @@ import app.db.events  # noqa: F401  registers the listeners
 import app.db.models  # noqa: F401  registers mappers for MessageIssueModel's relationship
 import app.db.models.test_suite  # noqa: F401
 from app.auth.utils import run_as_user, socket_user_id
-from app.db.models.audit_log import AuditLogModel
+from app.db.models.audit_log import AuditLogModel, field_changes
 from app.db.models.message_issue import MessageIssueModel
 
 
@@ -130,6 +130,34 @@ def test_a_change_without_a_user_keeps_the_last_editor_and_is_still_audited(sess
     ).scalars().all()
     assert len(updates) == 2
     assert updates[-1].modified_by is None
+
+
+def test_only_saves_that_write_a_column_are_audited(session, as_user):
+    editor, other = uuid4(), uuid4()
+    as_user(editor)
+    issue = _issue()
+    session.add(issue)
+    session.flush()
+    issue.status = "in_progress"
+    session.flush()
+
+    as_user(None)
+    issue.status = "in_progress"
+    session.flush()
+    as_user(editor)
+    issue.status = "in_progress"
+    session.flush()
+    as_user(other)
+    issue.status = "in_progress"
+    session.flush()
+
+    updates = session.execute(
+        select(AuditLogModel).where(AuditLogModel.action_name == "Update").order_by(AuditLogModel.id)
+    ).scalars().all()
+    assert [field_changes(u) for u in updates] == [
+        {"status": ("open", "in_progress"), "updated_by": (None, str(editor))},
+        {"updated_by": (str(editor), str(other))},
+    ]
 
 
 def test_a_background_job_credits_its_user_but_audits_no_person(session, as_user):
