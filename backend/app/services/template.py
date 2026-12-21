@@ -163,6 +163,20 @@ class TemplateService:
             rows = await mrepo.list_by_status(TemplateStatus.PENDING)
         return [self._to_item(row, publish_status=TemplateStatus.PENDING) for row in rows]
 
+    async def get_pending(self, template_id: UUID) -> TemplateRead:
+        """A submission waiting for review, with its design.
+
+        The design is cleaned as install cleans it, so the reviewer reads what tenants would get.
+        """
+        async with self._master_repo() as mrepo:
+            row = await mrepo.get_by_id(template_id)
+            if not row or row.is_deleted or row.status != TemplateStatus.PENDING:
+                raise AppException(error_key=ErrorKey.TEMPLATE_NOT_FOUND, status_code=404)
+            read = TemplateRead.model_validate(row)
+        read.publish_status = TemplateStatus.PENDING
+        read.graph = sanitize_template_graph(read.graph)
+        return read
+
     # ---------- WRITE ----------
     async def create_from_agent(
         self, data: TemplateCreateFromAgent, user_id: UUID

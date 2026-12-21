@@ -1,6 +1,6 @@
 import React from "react";
 import { Link } from "react-router-dom";
-import { ArrowRight, Loader2, Trash2, Undo2, Upload } from "lucide-react";
+import { ArrowRight, Trash2, Undo2, Upload } from "lucide-react";
 import { cn } from "@/helpers/utils";
 import { Button } from "@/components/button";
 import { TemplateListItem } from "@/interfaces/template.interface";
@@ -11,16 +11,15 @@ import { TemplateOriginBadge } from "./TemplateOriginBadge";
 
 interface TemplateCardProps {
   template: TemplateListItem;
-  // The template's page. Without it the card opens nothing, as in the review queue.
+  // The template's page, or its review page in the review queue.
   href?: string;
   onUse?: (template: TemplateListItem) => void;
   onDelete?: (template: TemplateListItem) => void;
   onPublish?: (template: TemplateListItem) => void;
   onUnpublish?: (template: TemplateListItem) => void;
   onRemove?: (template: TemplateListItem) => void;
-  onApprove?: (template: TemplateListItem) => void;
+  // In the review queue. Approve is on the review page only, so nothing is approved unopened.
   onReject?: (template: TemplateListItem) => void;
-  busy?: boolean;
 }
 
 const STATUS_PILL: Record<string, { label: string; cls: string }> = {
@@ -37,15 +36,13 @@ export function TemplateCard({
   onPublish,
   onUnpublish,
   onRemove,
-  onApprove,
   onReject,
-  busy,
 }: TemplateCardProps) {
   const Icon = iconFor(template.icon, template.category);
   const color = categoryColor(template.category);
   const caps = capabilities(template.node_types).slice(0, 3);
 
-  const reviewMode = !!onApprove;
+  const reviewMode = !!onReject;
   const published =
     template.publish_status === "pending" ||
     template.publish_status === "approved";
@@ -169,24 +166,18 @@ export function TemplateCard({
         </span>
 
         {reviewMode ? (
-          <div className="flex items-center gap-2">
-            <Button
-              size="sm"
-              variant="outline"
-              className="rounded-lg"
-              onClick={() => onReject?.(template)}
-              disabled={busy}
-            >
+          <div className="relative z-10 flex items-center gap-2">
+            <Button size="sm" variant="outline" className="rounded-lg" onClick={() => onReject?.(template)}>
               Reject
             </Button>
-            <Button
-              size="sm"
-              className="rounded-lg"
-              onClick={() => onApprove?.(template)}
-              disabled={busy}
-            >
-              {busy ? <Loader2 className="h-4 w-4 animate-spin" /> : "Approve"}
-            </Button>
+            {href ? (
+              <Button asChild size="sm" className="gap-1.5 rounded-lg">
+                <Link to={href}>
+                  Review
+                  <ArrowRight className="h-4 w-4 transition-transform duration-200 group-hover:translate-x-0.5" />
+                </Link>
+              </Button>
+            ) : null}
           </div>
         ) : (
           <div className="relative z-10 flex items-center gap-2">
