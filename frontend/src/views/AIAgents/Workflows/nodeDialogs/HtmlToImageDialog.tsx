@@ -74,7 +74,7 @@ export const HtmlToImageDialog: React.FC<
         />
       </div>
 
-      <div className="space-y-2">
+      <div className="space-y-2" data-field="html">
         <Label htmlFor="html">HTML</Label>
         <RichTextarea
           id="html"

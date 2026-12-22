@@ -168,7 +168,7 @@ export const SalesforceCaseDialog: React.FC<SalesforceCaseDialogProps> = (
           />
         </div>
 
-        <div className="space-y-2">
+        <div className="space-y-2" data-field="app_settings_id">
           <Label htmlFor="app-settings-id">Configuration Vars</Label>
           {appSettingsError ? (
             <div className="flex items-center justify-between gap-2 rounded-md border border-destructive/50 p-2">
@@ -226,7 +226,7 @@ export const SalesforceCaseDialog: React.FC<SalesforceCaseDialogProps> = (
         <div className="space-y-2">
           <Label className="font-bold">Case Information</Label>
           <div className="space-y-2">
-            <div className="space-y-2">
+            <div className="space-y-2" data-field="subject">
               <Label htmlFor="subject">Subject</Label>
               <DraggableInput
                 id="subject"
@@ -236,7 +236,7 @@ export const SalesforceCaseDialog: React.FC<SalesforceCaseDialogProps> = (
                 className="w-full"
               />
             </div>
-            <div className="space-y-2">
+            <div className="space-y-2" data-field="description">
               <Label htmlFor="description">Description</Label>
               <DraggableTextArea
                 id="description"

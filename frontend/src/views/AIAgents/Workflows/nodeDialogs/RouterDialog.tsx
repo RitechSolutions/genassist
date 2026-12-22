@@ -163,7 +163,7 @@ export const RouterDialog: React.FC<RouterDialogProps> = (props) => {
 
         {!values.smartModeEnabled && (
           <>
-            <div className="space-y-2">
+            <div className="space-y-2" data-field="first_value">
               <Label htmlFor="path_name">First Value</Label>
               <DraggableInput
                 id="path_name"
@@ -174,7 +174,7 @@ export const RouterDialog: React.FC<RouterDialogProps> = (props) => {
               />
             </div>
 
-            <div className="space-y-2">
+            <div className="space-y-2" data-field="compare_condition">
               <Label htmlFor="compare_condition">Compare Condition</Label>
               <Select
                 value={values.compareCondition}
@@ -195,7 +195,7 @@ export const RouterDialog: React.FC<RouterDialogProps> = (props) => {
               </Select>
             </div>
 
-            <div className="space-y-2">
+            <div className="space-y-2" data-field="second_value">
               <Label htmlFor="value_condition">Second Value</Label>
               <DraggableInput
                 id="value_condition"
@@ -210,7 +210,7 @@ export const RouterDialog: React.FC<RouterDialogProps> = (props) => {
 
         {values.smartModeEnabled && (
           <>
-            <div className="space-y-2">
+            <div className="space-y-2" data-field="providerId">
               <Label htmlFor="router-provider">LLM Provider</Label>
               <Select
                 value={values.providerId || ""}
@@ -265,7 +265,7 @@ export const RouterDialog: React.FC<RouterDialogProps> = (props) => {
               />
             </div>
 
-            <div className="space-y-2">
+            <div className="space-y-2" data-field="smartPrompt">
               <div className="flex items-center justify-between">
                 <Label htmlFor="router-smart-prompt">Routing prompt</Label>
                 {workflow?.id && props.nodeId && (

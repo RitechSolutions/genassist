@@ -212,15 +212,15 @@ const fieldIds = (data: Record<string, unknown>, field: ReferenceField): string[
   return [...new Set(ids)];
 };
 
-export const getReferencedKinds = (nodes: Node[]): ReferenceKind[] => {
-  const kinds = new Set<ReferenceKind>();
-  for (const node of nodes) {
-    for (const field of REFERENCE_FIELDS[node.type ?? ""] ?? []) {
-      if (fieldIds(nodeData(node), field).length > 0) kinds.add(field.kind);
-    }
-  }
-  return [...kinds];
-};
+// The node's reference fields that hold an id
+export const getFilledReferences = (node: Node): { field: ReferenceField; ids: string[] }[] =>
+  (REFERENCE_FIELDS[node.type ?? ""] ?? [])
+    .map((field) => ({ field, ids: fieldIds(nodeData(node), field) }))
+    .filter(({ ids }) => ids.length > 0);
+
+export const getReferencedKinds = (nodes: Node[]): ReferenceKind[] => [
+  ...new Set(nodes.flatMap(getFilledReferences).map(({ field }) => field.kind)),
+];
 
 // Kinds missing from `known` couldn't be listed here, so their ids are not checked.
 export const findMissingReferences = (
@@ -230,10 +230,10 @@ export const findMissingReferences = (
   const missing = new Map<string, MissingReference>();
   for (const node of nodes) {
     const data = nodeData(node);
-    for (const field of REFERENCE_FIELDS[node.type ?? ""] ?? []) {
+    for (const { field, ids: used } of getFilledReferences(node)) {
       const knownIds = known[field.kind];
       if (!knownIds) continue;
-      const ids = fieldIds(data, field).filter((id) => !knownIds.has(id));
+      const ids = used.filter((id) => !knownIds.has(id));
       if (ids.length === 0) continue;
       const multiple = !!field.multiple;
       const key = `${field.kind}:${multiple ? "list:" : ""}${[...ids].sort().join(",")}`;
