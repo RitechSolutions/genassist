@@ -63,18 +63,34 @@ function score(metrics: Record<string, unknown> | null): Scored {
   return { ...scores, comparison: compareToBaseline(scores.taskType, scores.metrics, scores.baseline) };
 }
 
+interface Option extends Scored {
+  version_number: number;
+  is_candidate: boolean;
+  same_target: boolean;
+}
+
 /**
- * Whether a version scores worse than the live one, so making it live is no advice.
- * By improvement over each one's own baseline, as they can be validated on different
- * rows; by the scores themselves when one has no baseline.
+ * Whether one version is known to score worse than another. By improvement over each
+ * one's own baseline, as they can be validated on different rows; by the scores
+ * themselves when the baselines are missing or were made in different ways.
  */
-function scoresWorse(other: Scored, live: Scored, sameTarget: boolean): boolean {
-  if (other.taskType !== live.taskType) return false;
-  if (other.comparison && live.comparison) return other.comparison.improvement < live.comparison.improvement;
+function scoresWorse(one: Scored, other: Scored, sameTarget: boolean): boolean {
+  if (one.taskType !== other.taskType) return false;
+  if (one.comparison && other.comparison && one.baseline?.method === other.baseline?.method) {
+    return one.comparison.improvement < other.comparison.improvement;
+  }
   if (!sameTarget) return false;
-  const [a, b] = [other.metrics, live.metrics];
+  const [a, b] = [one.metrics, other.metrics];
   if (a.rmse !== undefined && b.rmse !== undefined) return a.rmse > b.rmse;
   return a.accuracy !== undefined && b.accuracy !== undefined && a.accuracy < b.accuracy;
+}
+
+/** The best-scoring version, the newest of equals; one without scores only if none has any. */
+function best(options: Option[]): Option | undefined {
+  return options.reduce<Option | undefined>((top, v) => {
+    if (!top || (!top.taskType && v.taskType)) return v;
+    return scoresWorse(top, v, top.same_target && v.same_target) ? v : top;
+  }, undefined);
 }
 
 /** The last finished run failed, and no newer file has gone live since. */
@@ -89,15 +105,28 @@ export function evaluateModel(source: MLModelEvaluation, now: Date = new Date())
   const knownSince = source.file_known_since;
   const { comparison, ...scores } = score(source.training_metrics);
   // Newest first, without those that would be a step back.
-  const options = source.other_versions
+  const options: Option[] = source.other_versions
     .map((v) => ({ ...v, ...score(v.training_metrics) }))
-    .filter((v) => liveVersion === null || !scoresWorse(v, { ...scores, comparison }, v.same_target));
-  // Making this one live gives the model a baseline without a retrain.
+    .filter((v) =>
+      liveVersion === null
+        ? v.comparison?.grade !== "Worse than baseline"
+        : !scoresWorse(v, { ...scores, comparison }, v.same_target)
+    );
+  // Making this one live gives the model a baseline without a retrain. It must predict
+  // the same thing, or whatever uses the model would get different answers.
   const withBaseline =
     liveVersion !== null && !comparison
-      ? options.find((v) => v.comparison && v.comparison.grade !== "Worse than baseline")?.version_number
+      ? best(
+          options.filter(
+            (v) =>
+              v.comparison &&
+              v.comparison.grade !== "Worse than baseline" &&
+              v.same_target &&
+              (!scores.taskType || v.taskType === scores.taskType)
+          )
+        )?.version_number
       : undefined;
-  const candidate = options.find((v) => v.is_candidate)?.version_number;
+  const candidate = best(options.filter((v) => v.is_candidate))?.version_number;
 
   const serious: AttentionReason[] = [];
   const warnings: AttentionReason[] = [];

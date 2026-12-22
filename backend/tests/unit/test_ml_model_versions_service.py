@@ -2046,6 +2046,10 @@ class TestEvaluations:
             model.active_version_id = version.id
             await session.commit()
             assert (await self._evaluation(session, model)).training_metrics is None
+            # Null: the described file failed to register, so it isn't this version either.
+            run.execution_output = {"output": {"metrics": {"rmse": 3.0}, "pkl_file_id": None}}
+            await session.commit()
+            assert (await self._evaluation(session, model)).training_metrics is None
 
     @pytest.mark.asyncio
     async def test_a_promoted_old_run_gives_its_own_date_and_scores(self, sessions):

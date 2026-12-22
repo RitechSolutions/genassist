@@ -115,7 +115,8 @@ class MLModelVersionsRepository(DbRepository[MLModelVersion]):
         """By model id, for live versions missing their scores or training date: the
         scores and end of the completed run that made their file. A migrated version
         doesn't name its run, so the uploaded file's id also finds it. A run can make
-        several files but its output describes one, so the ids must agree when known."""
+        several files but its output describes one, so the ids must agree
+        when both are recorded; a null id means that file was never registered."""
         output = MLModelPipelineRun.execution_output["output"]
         run_file = output["pkl_file_id"].astext
         result = await self.db.execute(
@@ -129,7 +130,7 @@ class MLModelVersionsRepository(DbRepository[MLModelVersion]):
                         run_file == MLModelVersion.pkl_file_id,
                         and_(
                             MLModelPipelineRun.id == MLModelVersion.pipeline_run_id,
-                            or_(run_file.is_(None), MLModelVersion.pkl_file_id.is_(None)),
+                            or_(~output.has_key("pkl_file_id"), MLModelVersion.pkl_file_id.is_(None)),
                         ),
                     ),
                 ),

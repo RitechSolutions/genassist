@@ -79,6 +79,14 @@ describe("evaluateModel", () => {
       expect(actions(other(4, scores(7)))).toEqual([retrain]);
     });
 
+    it("points to the best one, not the newest", () => {
+      expect(actions(other(4, scores(5.9)), other(3, scores(3)))).toEqual([useV3]);
+    });
+
+    it("doesn't point to one that predicts something else", () => {
+      expect(actions(other(3, scores(5), { is_candidate: false, same_target: false }))).toEqual([retrain]);
+    });
+
     it("doesn't point to one that wouldn't clear the warning", () => {
       const never = (over: Record<string, unknown>) =>
         evaluateModel(source({ training_metrics: null, other_versions: [other(3, over, { is_candidate: false })] }), now)
@@ -105,11 +113,13 @@ describe("evaluateModel", () => {
     expect(titles({ ...failed, last_run_status: "completed" })).toEqual([]);
   });
 
-  it("reports the newest candidate that doesn't score worse than the live version", () => {
+  it("reports the best candidate that doesn't score worse than the live version", () => {
     expect(titles({ other_versions: [other(4, null)] })).toEqual(["v4 is waiting for review"]);
     expect(titles({ other_versions: [other(1, scores(6))] })).toEqual(["v1 is waiting for review"]);
     expect(titles({ other_versions: [other(4, scores(9)), other(3, scores(4))] })).toEqual(["v3 is waiting for review"]);
     expect(titles({ other_versions: [other(4, scores(7))] })).toEqual([]);
+    expect(titles({ other_versions: [other(4, scores(5)), other(3, scores(2))] })).toEqual(["v3 is waiting for review"]);
+    expect(titles({ other_versions: [other(4, null), other(3, scores(4))] })).toEqual(["v3 is waiting for review"]);
     expect(titles({ other_versions: [other(4, scores(5), { is_candidate: false })] })).toEqual([]);
   });
 
@@ -119,6 +129,11 @@ describe("evaluateModel", () => {
       "Worse than the baseline",
       "v3 is waiting for review",
     ]);
+    // Baselines made in different ways are harder or easier to beat, so the scores decide.
+    const by = (rmse: number, baseline: number, method: string) => ({ mse: rmse * rmse, rmse, baseline: { rmse: baseline, method } });
+    expect(
+      titles({ training_metrics: by(6, 10, "average"), other_versions: [other(3, by(4, 5, "same_time_last_week"))] })
+    ).toEqual(["v3 is waiting for review"]);
     const plain = { mse: 49, rmse: 7 };
     expect(titles({ other_versions: [other(3, plain)] })).toEqual([]);
     expect(titles({ other_versions: [other(3, plain, { same_target: false })] })).toEqual(["v3 is waiting for review"]);
