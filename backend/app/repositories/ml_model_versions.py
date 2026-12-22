@@ -97,6 +97,7 @@ class MLModelVersionsRepository(DbRepository[MLModelVersion]):
                 MLModelVersion.pipeline_run_id,
                 MLModelVersion.recipe["trained_at"].astext.label("recipe_trained_at"),
                 MLModelPipelineRun.completed_at.label("run_completed_at"),
+                MLModelPipelineRun.status.label("run_status"),
             )
             .select_from(MLModel)
             .outerjoin(

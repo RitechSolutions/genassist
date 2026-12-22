@@ -18,6 +18,8 @@ const source = (over: Partial<MLModelEvaluation> = {}): MLModelEvaluation => ({
   last_run_ended_at: null,
   candidate_version_number: null,
   candidate_training_metrics: null,
+  baseline_version_number: null,
+  baseline_version_metrics: null,
   file_known_since: over.trained_at ?? "2026-12-10T12:00:00Z",
   ...over,
 });
@@ -57,6 +59,24 @@ describe("evaluateModel", () => {
     expect(titles({ training_metrics: scores(10) })).toEqual(["No better than a simple guess"]);
     expect(titles({ training_metrics: { mse: 36, rmse: 6 } })).toEqual(["v2 has no baseline score"]);
     expect(titles({ training_metrics: null })).toEqual(["Can't be compared with a baseline"]);
+  });
+
+  it("points to a version that already has a baseline instead of asking to retrain", () => {
+    const attention = (rmse: number, over: Partial<MLModelEvaluation> = {}) =>
+      evaluateModel(
+        source({
+          training_metrics: { mse: 36, rmse: 6 },
+          baseline_version_number: 3,
+          baseline_version_metrics: scores(rmse),
+          ...over,
+        }),
+        now
+      ).attention.map((a) => a.action);
+    expect(attention(6)).toEqual(["v3 has one. Compare them, then make v3 live."]);
+    // Said once when that version is also the waiting candidate.
+    expect(attention(6, { candidate_version_number: 3, candidate_training_metrics: scores(6) })).toHaveLength(1);
+    // Not for one that scores worse than the live version.
+    expect(attention(7)).toEqual(["Retrain, then promote the new version."]);
   });
 
   it("reports a model from 90 days after training, and not when the date is unknown", () => {

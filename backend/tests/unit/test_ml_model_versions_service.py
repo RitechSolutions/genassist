@@ -2051,6 +2051,32 @@ class TestEvaluations:
         assert result.training_metrics == {"rmse": 2.0, "baseline": {"rmse": 4.0}}
 
     @pytest.mark.asyncio
+    async def test_another_version_with_a_baseline_is_named_only_when_the_live_one_has_none(self, sessions):
+        scored = {"stage": "retired", "training_metrics": {"rmse": 1.0, "baseline": {"rmse": 4.0}}}
+        plain = {"training_metrics": {"rmse": 1.0}}
+        async with sessions() as session:
+            without = await self._model(session, scored, plain, scored, {**plain, "stage": "retired"}, active=2)
+            having = await self._model(session, scored, scored, active=1)
+            none = await self._model(session, plain, active=1)
+            result = await self._evaluation(session, without)
+            assert (await self._evaluation(session, having)).baseline_version_number is None
+            assert (await self._evaluation(session, none)).baseline_version_number is None
+        assert (result.baseline_version_number, result.baseline_version_metrics) == (3, scored["training_metrics"])
+
+    @pytest.mark.asyncio
+    async def test_a_failed_runs_version_is_not_offered_for_its_baseline(self, sessions):
+        async with sessions() as session:
+            model = await self._model(session, {"training_metrics": {"rmse": 1.0}}, active=1)
+            run = await self._run(session, model, "failed", self.OLD)
+            session.add(MLModelVersion(
+                model_id=model.id, version_number=2, stage="retired", features=["a"], target_variable="y",
+                model_type="linear_regression", score_status="scored", source="training", pipeline_run_id=run.id,
+                training_metrics={"rmse": 0.5, "baseline": {"rmse": 4.0}},
+            ))
+            await session.commit()
+            assert (await self._evaluation(session, model)).baseline_version_number is None
+
+    @pytest.mark.asyncio
     async def test_the_last_run_is_the_newest_that_finished(self, sessions):
         async with sessions() as session:
             model = await self._model(session, {}, active=1)

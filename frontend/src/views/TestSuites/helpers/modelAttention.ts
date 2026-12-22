@@ -76,6 +76,12 @@ export function evaluateModel(source: MLModelEvaluation, now: Date = new Date())
   const scores = extractStoredMetrics(source.training_metrics);
   const comparison = compareToBaseline(scores.taskType, scores.metrics, scores.baseline);
 
+  const withBaseline =
+    source.baseline_version_number !== null &&
+    !scoresWorse(extractStoredMetrics(source.baseline_version_metrics), scores)
+      ? source.baseline_version_number
+      : null;
+
   const serious: AttentionReason[] = [];
   const warnings: AttentionReason[] = [];
   const addSerious = (title: string, action: string) => serious.push({ level: "serious", title, action });
@@ -106,8 +112,14 @@ export function evaluateModel(source: MLModelEvaluation, now: Date = new Date())
     addWarning("No better than a simple guess", "Review the inputs or retrain.");
   }
   if (liveVersion !== null && !comparison) {
-    // Validated, but before baselines were scored; or never validated at all.
-    if (scores.taskType && !scores.baseline) {
+    // Another version has a baseline already; or the live one was validated before
+    // baselines were scored; or it was never validated at all.
+    if (withBaseline !== null) {
+      addWarning(
+        `v${liveVersion} has no baseline score`,
+        `v${withBaseline} has one. Compare them, then make v${withBaseline} live.`
+      );
+    } else if (scores.taskType && !scores.baseline) {
       addWarning(`v${liveVersion} has no baseline score`, "Retrain, then promote the new version.");
     } else {
       addWarning("Can't be compared with a baseline", "Retrain with validation data.");
@@ -120,6 +132,7 @@ export function evaluateModel(source: MLModelEvaluation, now: Date = new Date())
   if (
     liveVersion !== null &&
     candidate !== null &&
+    candidate !== withBaseline &&
     !scoresWorse(extractStoredMetrics(source.candidate_training_metrics), scores)
   ) {
     addWarning(`v${candidate} is waiting for review`, "Compare it with the live version.");

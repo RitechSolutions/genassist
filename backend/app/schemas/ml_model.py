@@ -318,6 +318,14 @@ class MLModelEvaluationRead(BaseModel):
         default=None, description="The newest version waiting to be promoted, if any."
     )
     candidate_training_metrics: Optional[dict] = Field(default=None, description="That version's scores.")
+    baseline_version_number: Optional[int] = Field(
+        default=None,
+        description=(
+            "When the live version has no baseline: the newest other version that has one and can be "
+            "made live, so the model needn't be retrained to get one."
+        ),
+    )
+    baseline_version_metrics: Optional[dict] = Field(default=None, description="That version's scores.")
 
 
 class MLModelVersionPromote(BaseModel):

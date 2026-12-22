@@ -141,6 +141,16 @@ def _trained_at(version: Any) -> Optional[datetime]:
     return version.created_at if version.source == "training" else None
 
 
+def _has_baseline(version: Any) -> bool:
+    return isinstance((version.training_metrics or {}).get("baseline"), dict)
+
+
+def _can_go_live(version: Any) -> bool:
+    """promote() refuses a version of a run that didn't complete."""
+    status = getattr(version.run_status, "value", version.run_status)
+    return version.pipeline_run_id is None or status in (None, "completed")
+
+
 def _uses_same_file(version: Any, other: Any) -> bool:
     """By checksum, or by upload or path where one has no checksum (a migrated version)."""
     if version.version_id == other.version_id:
@@ -605,6 +615,13 @@ class MLModelVersionsService:
                     "candidate_version_number": candidate.version_number,
                     "candidate_training_metrics": candidate.training_metrics,
                 }
+            if live is not None and not _has_baseline(live):
+                scored = next((v for v in reversed(versions) if _has_baseline(v) and _can_go_live(v)), None)
+                if scored is not None:
+                    evaluation |= {
+                        "baseline_version_number": scored.version_number,
+                        "baseline_version_metrics": scored.training_metrics,
+                    }
             evaluations.append(evaluation)
         return evaluations
 

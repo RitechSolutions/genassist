@@ -112,6 +112,9 @@ export interface MLModelEvaluation {
   last_run_ended_at: string | null;
   candidate_version_number: number | null;
   candidate_training_metrics: Record<string, unknown> | null;
+  // When the live version has no baseline: another version that has one.
+  baseline_version_number: number | null;
+  baseline_version_metrics: Record<string, unknown> | null;
 }
 
 export const getMLModelEvaluations = async (): Promise<MLModelEvaluation[]> =>
