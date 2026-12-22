@@ -21,6 +21,23 @@ function normalizeTagsValue(value: FieldValue, fallback: FieldValue): string[] {
   return [String(v).trim()].filter(Boolean);
 }
 
+// Comma-separated tags added once each.
+function addTokens(tags: string[], raw: string): string[] {
+  const parts = raw
+    .split(',')
+    .map((t) => t.trim())
+    .filter(Boolean);
+  const seen = new Set(tags);
+  const next = [...tags];
+  for (const p of parts) {
+    if (!seen.has(p)) {
+      seen.add(p);
+      next.push(p);
+    }
+  }
+  return next;
+}
+
 export function TagsFieldInput({
   id,
   value,
@@ -28,6 +45,9 @@ export function TagsFieldInput({
   placeholder,
   onChange,
   className,
+  maxTags,
+  maxLength,
+  addTags = addTokens,
 }: {
   id: string;
   value: FieldValue;
@@ -35,26 +55,21 @@ export function TagsFieldInput({
   placeholder?: string;
   onChange: (next: string[]) => void;
   className?: string;
+  // No more can be added once there are this many.
+  maxTags?: number;
+  maxLength?: number;
+  // How typed text joins the tags.
+  addTags?: (tags: string[], typed: string) => string[];
 }) {
   const tags = normalizeTagsValue(value, fieldDefault);
   const [draft, setDraft] = useState('');
   const inputRef = useRef<HTMLInputElement>(null);
+  const full = maxTags !== undefined && tags.length >= maxTags;
 
   const pushTokens = (raw: string) => {
-    const parts = raw
-      .split(',')
-      .map((t) => t.trim())
-      .filter(Boolean);
-    if (parts.length === 0) return;
-    const seen = new Set(tags);
-    const next = [...tags];
-    for (const p of parts) {
-      if (!seen.has(p)) {
-        seen.add(p);
-        next.push(p);
-      }
-    }
-    onChange(next);
+    if (!raw.split(',').some((t) => t.trim())) return;
+    const next = addTags(tags, raw);
+    onChange(maxTags === undefined ? next : next.slice(0, Math.max(maxTags, tags.length)));
   };
 
   const commitDraft = () => {
@@ -102,6 +117,9 @@ export function TagsFieldInput({
         type="text"
         className="min-w-[8rem] flex-1 bg-transparent px-1 py-0.5 outline-none placeholder:text-muted-foreground"
         value={draft}
+        maxLength={maxLength}
+        // Full: nothing more can be typed, and Backspace still removes the last tag.
+        readOnly={full}
         placeholder={tags.length === 0 ? placeholder : undefined}
         onChange={(e) => setDraft(e.target.value)}
         onKeyDown={(e) => {
