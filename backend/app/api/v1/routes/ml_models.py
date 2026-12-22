@@ -22,11 +22,13 @@ from sqlglot import exp
 
 from app.auth.dependencies import auth, permissions
 from app.auth.ml_promote import (
+    caller_permissions,
     may_promote,
     promote_permission,
     replaces_model_file,
     require_promote_permission,
 )
+from app.auth.utils import has_permission
 from app.core.config.settings import settings
 from app.core.exceptions.error_messages import ErrorKey
 from app.core.exceptions.exception_classes import AppException
@@ -64,10 +66,12 @@ from app.schemas.ml_model import (
     MLModelVersionRead,
     is_in_ml_models_dir,
 )
+from app.schemas.ml_model_usage import MLModelUsedBy
 from app.services.app_settings import AppSettingsService
 from app.services.feature_flag import FeatureFlagService
 from app.services.file_manager import FileManagerService
 from app.services.ml_model_manager import get_ml_model_manager
+from app.services.ml_model_usage import MLModelUsageService
 from app.services.ml_model_versions import MLModelVersionsService
 from app.services.ml_models import MLModelsService
 
@@ -191,6 +195,27 @@ async def list_ml_model_versions(
         )
         for v in listed
     ]
+
+
+def _may_read_workflows(request: Request) -> bool:
+    return has_permission(caller_permissions(request), P.Workflow.READ)
+
+
+@router.get("/{ml_model_id}/used-by", response_model=MLModelUsedBy, dependencies=[
+    Depends(auth),
+    Depends(permissions(P.MlModel.READ))
+])
+async def get_ml_model_used_by(
+    ml_model_id: UUID,
+    request: Request,
+    service: MLModelsService = Injected(MLModelsService),
+    usage: MLModelUsageService = Injected(MLModelUsageService),
+):
+    """The workflows whose Inference nodes use the model, and its training pipelines.
+    Workflows outside the caller's groups are counted, not named,
+    and so is every workflow for a caller without read:workflow."""
+    model = await _model_for_versions(service, ml_model_id)
+    return await usage.used_by(model.id, may_read_workflows=_may_read_workflows(request))
 
 
 def _history_by_version(entries) -> dict:
@@ -365,10 +390,11 @@ async def update_ml_model(
 ])
 async def delete_ml_model(
     ml_model_id: UUID,
+    request: Request,
     service: MLModelsService = Injected(MLModelsService)
 ):
-    """Delete an ML model and its associated .pkl file."""
-    await service.delete(ml_model_id)
+    """Delete an ML model and its associated .pkl file. 409 while a workflow in use predicts with it."""
+    await service.delete(ml_model_id, may_read_workflows=_may_read_workflows(request))
 
     # Invalidate the model from cache
     model_manager = get_ml_model_manager()

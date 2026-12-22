@@ -92,6 +92,33 @@ export const changeActiveMLModelVersion = async (
   );
 };
 
+/** A saved workflow version whose Inference nodes use a model. */
+export interface MLModelUsageWorkflow {
+  workflow_id: string;
+  name: string;
+  version: string;
+  agent_id?: string | null;
+  agent_name?: string | null;
+  // False for a saved version that nothing runs; only versions in use block a delete.
+  in_use: boolean;
+  // version_id: the version the node is pinned to; null when it follows Active.
+  nodes: { id: string; name: string; version_id?: string | null }[];
+}
+
+/** Where a model is used. ``hidden`` counts the workflows this user can't see. */
+export interface MLModelUsedBy {
+  workflows: MLModelUsageWorkflow[];
+  hidden: { in_use: boolean; version_ids: (string | null)[] }[];
+  pipelines: { id: string; workflow_name?: string | null; workflow_version?: string | null; scheduled: boolean }[];
+}
+
+export const getMLModelUsedBy = async (modelId: string): Promise<MLModelUsedBy> => {
+  const usedBy = await apiRequest<MLModelUsedBy>("GET", `${BASE}/${modelId}/used-by`);
+  // An empty answer (a refused request) must not read as "nothing uses it".
+  if (!usedBy) throw new Error("Couldn't load where this model is used.");
+  return usedBy;
+};
+
 /** A model's versions, newest first. */
 export const getMLModelVersions = async (modelId: string): Promise<MLModelVersion[]> =>
   (await apiRequest<MLModelVersion[]>("GET", `${BASE}/${modelId}/versions`)) ?? [];
