@@ -141,10 +141,6 @@ def _trained_at(version: Any) -> Optional[datetime]:
     return version.created_at if version.source == "training" else None
 
 
-def _has_baseline(version: Any) -> bool:
-    return isinstance((version.training_metrics or {}).get("baseline"), dict)
-
-
 def _can_go_live(version: Any) -> bool:
     """promote() refuses a version of a run that didn't complete."""
     status = getattr(version.run_status, "value", version.run_status)
@@ -585,43 +581,39 @@ class MLModelVersionsService:
         by_model: dict[UUID, list] = {}
         for row in await self.repository.evaluation_versions():
             by_model.setdefault(row.model_id, []).append(row)
-        run_scores = await self.repository.run_scores_of_unscored_live_versions()
+        file_runs = await self.repository.runs_of_live_files()
         runs = await self.repository.last_finished_runs()
 
         evaluations = []
         for model_id, rows in by_model.items():
             versions = [r for r in rows if r.version_id is not None]
             live = next((v for v in versions if v.version_id == v.active_version_id), None)
-            # Oldest first, so the last one is the newest.
-            candidate = next(
-                (v for v in reversed(versions) if v.stage == "candidate" and v.version_id != v.active_version_id),
-                None,
-            )
             status, ended_at = runs.get(model_id, (None, None))
             evaluation = {
                 "model_id": model_id,
                 "last_run_status": status,
                 "last_run_ended_at": ended_at,
+                "other_versions": [
+                    {
+                        "version_number": v.version_number,
+                        "is_candidate": v.stage == "candidate",
+                        "same_target": live is None or v.target_variable == live.target_variable,
+                        "training_metrics": v.training_metrics,
+                    }
+                    for v in reversed(versions)
+                    if v is not live and _can_go_live(v) and (v.stage == "candidate" or v.training_metrics)
+                ],
             }
             if live is not None:
-                scores = live.training_metrics
+                run_scores, run_ended_at = file_runs.get(model_id, (None, None))
+                dates = _file_dates(live, versions)
+                if dates["trained_at"] is None and run_ended_at is not None:
+                    dates = dict.fromkeys(dates, run_ended_at)
                 evaluation |= {
                     "live_version_number": live.version_number,
-                    "training_metrics": scores if scores is not None else run_scores.get(model_id),
-                    **_file_dates(live, versions),
+                    "training_metrics": live.training_metrics if live.training_metrics is not None else run_scores,
+                    **dates,
                 }
-            if candidate is not None:
-                evaluation |= {
-                    "candidate_version_number": candidate.version_number,
-                    "candidate_training_metrics": candidate.training_metrics,
-                }
-            if live is not None and not _has_baseline(live):
-                scored = next((v for v in reversed(versions) if _has_baseline(v) and _can_go_live(v)), None)
-                if scored is not None:
-                    evaluation |= {
-                        "baseline_version_number": scored.version_number,
-                        "baseline_version_metrics": scored.training_metrics,
-                    }
             evaluations.append(evaluation)
         return evaluations
 

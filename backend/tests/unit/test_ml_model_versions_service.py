@@ -1950,23 +1950,22 @@ class TestEvaluations:
         return MLModelEvaluationRead(**found[model.id])
 
     @pytest.mark.asyncio
-    async def test_the_live_version_its_scores_and_the_newest_candidate(self, sessions):
+    async def test_the_live_version_its_scores_and_the_others_that_could_go_live(self, sessions):
         async with sessions() as session:
             model = await self._model(
-                session, {}, {"training_metrics": {"rmse": 1.0}, "created_at": self.OLD}, {"stage": "retired"},
-                {"training_metrics": {"rmse": 0.5}}, active=2,
+                session,
+                {"stage": "retired", "training_metrics": {"rmse": 2.0}},
+                {"training_metrics": {"rmse": 1.0}, "created_at": self.OLD},
+                {"stage": "retired"},
+                {"target_variable": "z"},
+                active=2,
             )
             result = await self._evaluation(session, model)
-        assert result.candidate_training_metrics == {"rmse": 0.5}
-        assert (result.live_version_number, result.candidate_version_number) == (2, 4)
-        assert result.training_metrics == {"rmse": 1.0}
+        assert (result.live_version_number, result.training_metrics) == (2, {"rmse": 1.0})
         assert result.trained_at == result.file_added_at == self.OLD
-
-    @pytest.mark.asyncio
-    async def test_a_candidate_older_than_an_edited_live_version_still_waits(self, sessions):
-        async with sessions() as session:
-            model = await self._model(session, {"stage": "retired"}, {}, {"source": "edit"}, active=3)
-            assert (await self._evaluation(session, model)).candidate_version_number == 2
+        assert [(o.version_number, o.is_candidate, o.same_target, o.training_metrics) for o in result.other_versions] == [
+            (4, True, False, None), (1, False, True, {"rmse": 2.0}),
+        ]
 
     @pytest.mark.asyncio
     async def test_a_model_without_versions_is_listed_and_a_deleted_one_is_not(self, sessions):
@@ -1976,7 +1975,7 @@ class TestEvaluations:
             await session.commit()
             result = await self._evaluation(session, empty)
             listed = {e["model_id"] for e in await _services(session)[1].evaluations()}
-        assert (result.live_version_number, result.training_metrics, result.candidate_version_number) == (None,) * 3
+        assert (result.live_version_number, result.training_metrics, result.other_versions) == (None, None, [])
         assert deleted.id not in listed
 
     @pytest.mark.asyncio
@@ -2025,7 +2024,28 @@ class TestEvaluations:
             await self._run(
                 session, model, "completed", self.LATER, {"output": {"metrics": {"rmse": 9.0}, "pkl_file_id": "x"}}
             )
-            assert (await self._evaluation(session, model)).training_metrics == {"rmse": 2.0}
+            result = await self._evaluation(session, model)
+        assert result.training_metrics == {"rmse": 2.0}
+        assert result.trained_at == result.file_known_since == self.OLD
+
+    @pytest.mark.asyncio
+    async def test_a_runs_scores_belong_only_to_the_file_they_describe(self, sessions):
+        """A run with two Train Model nodes makes two versions; its output describes one."""
+        async with sessions() as session:
+            model = await self._model(session)
+            run = await self._run(
+                session, model, "completed", self.OLD, {"output": {"metrics": {"rmse": 3.0}, "pkl_file_id": "b"}}
+            )
+            version = MLModelVersion(
+                model_id=model.id, version_number=1, stage="candidate", features=["a"], target_variable="y",
+                model_type="linear_regression", score_status="not_scored", source="training",
+                pipeline_run_id=run.id, pkl_file_id="a", training_metrics=None,
+            )
+            session.add(version)
+            await session.flush()
+            model.active_version_id = version.id
+            await session.commit()
+            assert (await self._evaluation(session, model)).training_metrics is None
 
     @pytest.mark.asyncio
     async def test_a_promoted_old_run_gives_its_own_date_and_scores(self, sessions):
@@ -2051,20 +2071,7 @@ class TestEvaluations:
         assert result.training_metrics == {"rmse": 2.0, "baseline": {"rmse": 4.0}}
 
     @pytest.mark.asyncio
-    async def test_another_version_with_a_baseline_is_named_only_when_the_live_one_has_none(self, sessions):
-        scored = {"stage": "retired", "training_metrics": {"rmse": 1.0, "baseline": {"rmse": 4.0}}}
-        plain = {"training_metrics": {"rmse": 1.0}}
-        async with sessions() as session:
-            without = await self._model(session, scored, plain, scored, {**plain, "stage": "retired"}, active=2)
-            having = await self._model(session, scored, scored, active=1)
-            none = await self._model(session, plain, active=1)
-            result = await self._evaluation(session, without)
-            assert (await self._evaluation(session, having)).baseline_version_number is None
-            assert (await self._evaluation(session, none)).baseline_version_number is None
-        assert (result.baseline_version_number, result.baseline_version_metrics) == (3, scored["training_metrics"])
-
-    @pytest.mark.asyncio
-    async def test_a_failed_runs_version_is_not_offered_for_its_baseline(self, sessions):
+    async def test_a_failed_runs_version_cannot_go_live(self, sessions):
         async with sessions() as session:
             model = await self._model(session, {"training_metrics": {"rmse": 1.0}}, active=1)
             run = await self._run(session, model, "failed", self.OLD)
@@ -2074,7 +2081,7 @@ class TestEvaluations:
                 training_metrics={"rmse": 0.5, "baseline": {"rmse": 4.0}},
             ))
             await session.commit()
-            assert (await self._evaluation(session, model)).baseline_version_number is None
+            assert (await self._evaluation(session, model)).other_versions == []
 
     @pytest.mark.asyncio
     async def test_the_last_run_is_the_newest_that_finished(self, sessions):

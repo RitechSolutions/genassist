@@ -1,6 +1,6 @@
 /** GEN-101 (1.20): one evaluation per model, with its age and what needs attention. */
 import { describe, expect, it, vi } from "vitest";
-import type { MLModelEvaluation } from "@/services/mlModels";
+import type { MLModelEvaluation, MLModelOtherVersion } from "@/services/mlModels";
 import { attentionRank, describeModelAge, evaluateModel, formatModelAge } from "@/views/TestSuites/helpers/modelAttention";
 
 // The API client needs a server address, which these rules don't use.
@@ -8,6 +8,11 @@ vi.mock("@/services/mlModelPipelines", () => ({ getModelPipelineRuns: vi.fn() })
 
 const now = new Date("2026-12-22T12:00:00Z");
 const scores = (rmse: number) => ({ mse: rmse * rmse, rmse, baseline: { rmse: 10 } });
+const other = (
+  version_number: number,
+  training_metrics: Record<string, unknown> | null,
+  over: Partial<MLModelOtherVersion> = {}
+): MLModelOtherVersion => ({ version_number, training_metrics, is_candidate: true, same_target: true, ...over });
 const source = (over: Partial<MLModelEvaluation> = {}): MLModelEvaluation => ({
   model_id: "m",
   live_version_number: 2,
@@ -16,10 +21,7 @@ const source = (over: Partial<MLModelEvaluation> = {}): MLModelEvaluation => ({
   file_added_at: "2026-12-10T12:00:00Z",
   last_run_status: null,
   last_run_ended_at: null,
-  candidate_version_number: null,
-  candidate_training_metrics: null,
-  baseline_version_number: null,
-  baseline_version_metrics: null,
+  other_versions: [],
   file_known_since: over.trained_at ?? "2026-12-10T12:00:00Z",
   ...over,
 });
@@ -49,7 +51,7 @@ describe("evaluateModel", () => {
     expect(evaluateModel(source(none), now).attention).toEqual([
       { level: "serious", title: "No live version", action: "Train the model or upload a file." },
     ]);
-    expect(evaluateModel(source({ ...none, candidate_version_number: 1 }), now).attention).toEqual([
+    expect(evaluateModel(source({ ...none, other_versions: [other(1, null)] }), now).attention).toEqual([
       { level: "serious", title: "No live version", action: "Review and promote v1." },
     ]);
   });
@@ -61,22 +63,29 @@ describe("evaluateModel", () => {
     expect(titles({ training_metrics: null })).toEqual(["Can't be compared with a baseline"]);
   });
 
-  it("points to a version that already has a baseline instead of asking to retrain", () => {
-    const attention = (rmse: number, over: Partial<MLModelEvaluation> = {}) =>
-      evaluateModel(
-        source({
-          training_metrics: { mse: 36, rmse: 6 },
-          baseline_version_number: 3,
-          baseline_version_metrics: scores(rmse),
-          ...over,
-        }),
-        now
-      ).attention.map((a) => a.action);
-    expect(attention(6)).toEqual(["v3 has one. Compare them, then make v3 live."]);
-    // Said once when that version is also the waiting candidate.
-    expect(attention(6, { candidate_version_number: 3, candidate_training_metrics: scores(6) })).toHaveLength(1);
-    // Not for one that scores worse than the live version.
-    expect(attention(7)).toEqual(["Retrain, then promote the new version."]);
+  describe("when the live version has no baseline", () => {
+    const actions = (...other_versions: MLModelOtherVersion[]) =>
+      evaluateModel(source({ training_metrics: { mse: 36, rmse: 6 }, other_versions }), now).attention.map((a) => a.action);
+    const useV3 = "v3 has one. Compare them, then make v3 live.";
+    const retrain = "Retrain, then promote the new version.";
+
+    it("points to a version that already has one, once if it is also the candidate", () => {
+      expect(actions(other(3, scores(6), { is_candidate: false }))).toEqual([useV3]);
+      expect(actions(other(3, scores(6)))).toEqual([useV3]);
+    });
+
+    it("looks past a newer version that scores worse than the live one", () => {
+      expect(actions(other(4, scores(7)), other(3, scores(5)))).toEqual([useV3]);
+      expect(actions(other(4, scores(7)))).toEqual([retrain]);
+    });
+
+    it("doesn't point to one that wouldn't clear the warning", () => {
+      const never = (over: Record<string, unknown>) =>
+        evaluateModel(source({ training_metrics: null, other_versions: [other(3, over, { is_candidate: false })] }), now)
+          .attention.map((a) => a.action);
+      expect(never(scores(12))).toEqual(["Retrain with validation data."]);
+      expect(never({ mse: 1, rmse: 1, baseline: { rmse: 0 } })).toEqual(["Retrain with validation data."]);
+    });
   });
 
   it("reports a model from 90 days after training, and not when the date is unknown", () => {
@@ -96,16 +105,23 @@ describe("evaluateModel", () => {
     expect(titles({ ...failed, last_run_status: "completed" })).toEqual([]);
   });
 
-  it("reports a waiting candidate, also one older than an edited live version", () => {
-    expect(titles({ candidate_version_number: 4 })).toEqual(["v4 is waiting for review"]);
-    expect(titles({ candidate_version_number: 1 })).toEqual(["v1 is waiting for review"]);
+  it("reports the newest candidate that doesn't score worse than the live version", () => {
+    expect(titles({ other_versions: [other(4, null)] })).toEqual(["v4 is waiting for review"]);
+    expect(titles({ other_versions: [other(1, scores(6))] })).toEqual(["v1 is waiting for review"]);
+    expect(titles({ other_versions: [other(4, scores(9)), other(3, scores(4))] })).toEqual(["v3 is waiting for review"]);
+    expect(titles({ other_versions: [other(4, scores(7))] })).toEqual([]);
+    expect(titles({ other_versions: [other(4, scores(5), { is_candidate: false })] })).toEqual([]);
   });
 
-  it("doesn't ask to review a candidate that scores worse than the live version", () => {
-    const candidate = (rmse: number) => titles({ candidate_version_number: 4, candidate_training_metrics: scores(rmse) });
-    expect(candidate(7)).toEqual([]);
-    expect(candidate(6)).toEqual(["v4 is waiting for review"]);
-    expect(candidate(5)).toEqual(["v4 is waiting for review"]);
+  it("compares versions by their improvement, as they can be validated on different rows", () => {
+    const harder = { mse: 196, rmse: 14, baseline: { rmse: 28 } };
+    expect(titles({ training_metrics: scores(12), other_versions: [other(3, harder)] })).toEqual([
+      "Worse than the baseline",
+      "v3 is waiting for review",
+    ]);
+    const plain = { mse: 49, rmse: 7 };
+    expect(titles({ other_versions: [other(3, plain)] })).toEqual([]);
+    expect(titles({ other_versions: [other(3, plain, { same_target: false })] })).toEqual(["v3 is waiting for review"]);
   });
 
   it("gives a lower bound for the age when the training date wasn't recorded", () => {

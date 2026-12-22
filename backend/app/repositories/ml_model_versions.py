@@ -1,3 +1,4 @@
+from datetime import datetime
 from typing import Iterable, List, Optional
 from uuid import UUID
 
@@ -93,6 +94,7 @@ class MLModelVersionsRepository(DbRepository[MLModelVersion]):
                 MLModelVersion.pkl_file_id,
                 MLModelVersion.pkl_file,
                 MLModelVersion.training_metrics,
+                MLModelVersion.target_variable,
                 MLModelVersion.created_at,
                 MLModelVersion.pipeline_run_id,
                 MLModelVersion.recipe["trained_at"].astext.label("recipe_trained_at"),
@@ -109,21 +111,26 @@ class MLModelVersionsRepository(DbRepository[MLModelVersion]):
         )
         return list(result.all())
 
-    async def run_scores_of_unscored_live_versions(self) -> dict[UUID, dict]:
-        """By model id, for live versions that stored no scores: those of the
-        completed run that made their file. A migrated version doesn't name its run,
-        so the uploaded file's id also finds it."""
+    async def runs_of_live_files(self) -> dict[UUID, tuple[Optional[dict], Optional[datetime]]]:
+        """By model id, for live versions missing their scores or training date: the
+        scores and end of the completed run that made their file. A migrated version
+        doesn't name its run, so the uploaded file's id also finds it. A run can make
+        several files but its output describes one, so the ids must agree when known."""
         output = MLModelPipelineRun.execution_output["output"]
+        run_file = output["pkl_file_id"].astext
         result = await self.db.execute(
-            select(MLModel.id, output["metrics"], output["baseline"])
+            select(MLModel.id, output["metrics"], output["baseline"], MLModelPipelineRun.completed_at)
             .join(MLModelVersion, MLModelVersion.id == MLModel.active_version_id)
             .join(
                 MLModelPipelineRun,
                 and_(
                     MLModelPipelineRun.model_id == MLModel.id,
                     or_(
-                        MLModelPipelineRun.id == MLModelVersion.pipeline_run_id,
-                        output["pkl_file_id"].astext == MLModelVersion.pkl_file_id,
+                        run_file == MLModelVersion.pkl_file_id,
+                        and_(
+                            MLModelPipelineRun.id == MLModelVersion.pipeline_run_id,
+                            or_(run_file.is_(None), MLModelVersion.pkl_file_id.is_(None)),
+                        ),
                     ),
                 ),
             )
@@ -131,15 +138,22 @@ class MLModelVersionsRepository(DbRepository[MLModelVersion]):
                 MLModel.is_deleted == 0,
                 MLModelPipelineRun.is_deleted == 0,
                 MLModelPipelineRun.status == PipelineRunStatus.COMPLETED,
-                # None is stored as JSON null, which IS NULL doesn't match.
-                func.coalesce(func.jsonb_typeof(MLModelVersion.training_metrics), "null") == "null",
+                or_(
+                    # None is stored as JSON null, which IS NULL doesn't match.
+                    func.coalesce(func.jsonb_typeof(MLModelVersion.training_metrics), "null") == "null",
+                    MLModelVersion.source.in_(["migration", "edit"]),
+                ),
             )
             .order_by(MLModelPipelineRun.created_at.asc())
         )
         return {
-            model_id: {**metrics, **({"baseline": baseline} if isinstance(baseline, dict) else {})}
-            for model_id, metrics, baseline in result.all()
-            if isinstance(metrics, dict)
+            model_id: (
+                {**metrics, **({"baseline": baseline} if isinstance(baseline, dict) else {})}
+                if isinstance(metrics, dict)
+                else None,
+                completed_at,
+            )
+            for model_id, metrics, baseline, completed_at in result.all()
         }
 
     async def last_finished_runs(self) -> dict[UUID, tuple]:

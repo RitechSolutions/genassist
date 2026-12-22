@@ -288,6 +288,15 @@ class MLModelVersionRead(BaseModel):
         return cls(**data)
 
 
+class MLModelOtherVersionRead(BaseModel):
+    """A version that isn't live but could be made live (GEN-101)."""
+
+    version_number: int
+    is_candidate: bool = Field(description="True while it waits to be promoted; False when retired.")
+    same_target: bool = Field(description="Whether it predicts the same column as the live version.")
+    training_metrics: Optional[dict] = None
+
+
 class MLModelEvaluationRead(BaseModel):
     """How one model's live (Active) version is doing (GEN-101)."""
 
@@ -314,18 +323,10 @@ class MLModelEvaluationRead(BaseModel):
         default=None, description="How the newest finished pipeline run ended. None when none has finished."
     )
     last_run_ended_at: Optional[datetime] = None
-    candidate_version_number: Optional[int] = Field(
-        default=None, description="The newest version waiting to be promoted, if any."
+    other_versions: list[MLModelOtherVersionRead] = Field(
+        default_factory=list,
+        description="Newest first, the versions that could be made live: open candidates, and retired ones with scores.",
     )
-    candidate_training_metrics: Optional[dict] = Field(default=None, description="That version's scores.")
-    baseline_version_number: Optional[int] = Field(
-        default=None,
-        description=(
-            "When the live version has no baseline: the newest other version that has one and can be "
-            "made live, so the model needn't be retrained to get one."
-        ),
-    )
-    baseline_version_metrics: Optional[dict] = Field(default=None, description="That version's scores.")
 
 
 class MLModelVersionPromote(BaseModel):

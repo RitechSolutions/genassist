@@ -96,6 +96,14 @@ export const changeActiveMLModelVersion = async (
 export const getMLModelVersions = async (modelId: string): Promise<MLModelVersion[]> =>
   (await apiRequest<MLModelVersion[]>("GET", `${BASE}/${modelId}/versions`)) ?? [];
 
+/** A version that isn't live but could be made live (GEN-101). */
+export interface MLModelOtherVersion {
+  version_number: number;
+  is_candidate: boolean;
+  same_target: boolean;
+  training_metrics: Record<string, unknown> | null;
+}
+
 /** How one model's live version is doing (GEN-101); null where not known. */
 export interface MLModelEvaluation {
   model_id: string;
@@ -110,11 +118,8 @@ export interface MLModelEvaluation {
   // The newest finished pipeline run.
   last_run_status: "completed" | "failed" | null;
   last_run_ended_at: string | null;
-  candidate_version_number: number | null;
-  candidate_training_metrics: Record<string, unknown> | null;
-  // When the live version has no baseline: another version that has one.
-  baseline_version_number: number | null;
-  baseline_version_metrics: Record<string, unknown> | null;
+  // Newest first: open candidates, and retired versions with scores.
+  other_versions: MLModelOtherVersion[];
 }
 
 export const getMLModelEvaluations = async (): Promise<MLModelEvaluation[]> =>

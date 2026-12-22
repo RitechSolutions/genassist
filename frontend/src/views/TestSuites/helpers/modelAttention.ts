@@ -54,10 +54,25 @@ export function describeModelAge(
   return daysSince(knownSince, now) > 0 ? `At least ${formatModelAge(knownSince, now)}` : "Training date unknown";
 }
 
-/** Whether a candidate scores worse than the live version, so there is nothing to promote. */
-function scoresWorse(candidate: ModelEvaluationMetrics, live: ModelEvaluationMetrics): boolean {
-  if (candidate.taskType !== live.taskType) return false;
-  const [a, b] = [candidate.metrics, live.metrics];
+interface Scored extends ModelEvaluationMetrics {
+  comparison: BaselineComparison | null;
+}
+
+function score(metrics: Record<string, unknown> | null): Scored {
+  const scores = extractStoredMetrics(metrics);
+  return { ...scores, comparison: compareToBaseline(scores.taskType, scores.metrics, scores.baseline) };
+}
+
+/**
+ * Whether a version scores worse than the live one, so making it live is no advice.
+ * By improvement over each one's own baseline, as they can be validated on different
+ * rows; by the scores themselves when one has no baseline.
+ */
+function scoresWorse(other: Scored, live: Scored, sameTarget: boolean): boolean {
+  if (other.taskType !== live.taskType) return false;
+  if (other.comparison && live.comparison) return other.comparison.improvement < live.comparison.improvement;
+  if (!sameTarget) return false;
+  const [a, b] = [other.metrics, live.metrics];
   if (a.rmse !== undefined && b.rmse !== undefined) return a.rmse > b.rmse;
   return a.accuracy !== undefined && b.accuracy !== undefined && a.accuracy < b.accuracy;
 }
@@ -70,17 +85,19 @@ function hasUnresolvedFailure({ last_run_status, last_run_ended_at, file_added_a
 
 export function evaluateModel(source: MLModelEvaluation, now: Date = new Date()): ModelEvaluation {
   const liveVersion = source.live_version_number;
-  const candidate = source.candidate_version_number;
   const trainedAt = source.trained_at;
   const knownSince = source.file_known_since;
-  const scores = extractStoredMetrics(source.training_metrics);
-  const comparison = compareToBaseline(scores.taskType, scores.metrics, scores.baseline);
-
+  const { comparison, ...scores } = score(source.training_metrics);
+  // Newest first, without those that would be a step back.
+  const options = source.other_versions
+    .map((v) => ({ ...v, ...score(v.training_metrics) }))
+    .filter((v) => liveVersion === null || !scoresWorse(v, { ...scores, comparison }, v.same_target));
+  // Making this one live gives the model a baseline without a retrain.
   const withBaseline =
-    source.baseline_version_number !== null &&
-    !scoresWorse(extractStoredMetrics(source.baseline_version_metrics), scores)
-      ? source.baseline_version_number
-      : null;
+    liveVersion !== null && !comparison
+      ? options.find((v) => v.comparison && v.comparison.grade !== "Worse than baseline")?.version_number
+      : undefined;
+  const candidate = options.find((v) => v.is_candidate)?.version_number;
 
   const serious: AttentionReason[] = [];
   const warnings: AttentionReason[] = [];
@@ -90,7 +107,7 @@ export function evaluateModel(source: MLModelEvaluation, now: Date = new Date())
   if (liveVersion === null) {
     addSerious(
       "No live version",
-      candidate !== null ? `Review and promote v${candidate}.` : "Train the model or upload a file."
+      candidate !== undefined ? `Review and promote v${candidate}.` : "Train the model or upload a file."
     );
   }
   if (comparison?.grade === "Worse than baseline") {
@@ -114,7 +131,7 @@ export function evaluateModel(source: MLModelEvaluation, now: Date = new Date())
   if (liveVersion !== null && !comparison) {
     // Another version has a baseline already; or the live one was validated before
     // baselines were scored; or it was never validated at all.
-    if (withBaseline !== null) {
+    if (withBaseline !== undefined) {
       addWarning(
         `v${liveVersion} has no baseline score`,
         `v${withBaseline} has one. Compare them, then make v${withBaseline} live.`
@@ -129,12 +146,7 @@ export function evaluateModel(source: MLModelEvaluation, now: Date = new Date())
     const atLeast = trainedAt ? "" : "at least ";
     addWarning(`Not retrained for ${atLeast}${formatModelAge(knownSince, now)}`, "Retrain on recent data.");
   }
-  if (
-    liveVersion !== null &&
-    candidate !== null &&
-    candidate !== withBaseline &&
-    !scoresWorse(extractStoredMetrics(source.candidate_training_metrics), scores)
-  ) {
+  if (liveVersion !== null && candidate !== undefined && candidate !== withBaseline) {
     addWarning(`v${candidate} is waiting for review`, "Compare it with the live version.");
   }
 
