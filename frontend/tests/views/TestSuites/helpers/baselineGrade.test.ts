@@ -101,6 +101,15 @@ describe("baselineScoreText", () => {
     expect(baselineScoreText(metrics, baseline, "rmse")).toBe("Baseline 10.2000");
   });
 
+  it("names the baseline when asked to, if it has a name", () => {
+    const baseline = { accuracy: 0.76, label: "Most common class" };
+    expect(baselineScoreText({ accuracy: 0.7933 }, baseline, "accuracy", true)).toBe(
+      "Baseline (Most common class) 0.7600"
+    );
+    expect(baselineScoreText({ accuracy: 0.7933 }, baseline, "accuracy")).toBe("Baseline 0.7600");
+    expect(baselineScoreText({ accuracy: 0.7933 }, { accuracy: 0.76 }, "accuracy", true)).toBe("Baseline 0.7600");
+  });
+
   it("shows a baseline score of 0", () => {
     expect(baselineScoreText({ f1_score: 0.8 }, { f1_score: 0 }, "f1_score")).toBe("Baseline 0.0000");
   });

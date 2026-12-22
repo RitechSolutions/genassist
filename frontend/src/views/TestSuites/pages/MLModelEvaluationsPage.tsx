@@ -132,12 +132,14 @@ function BaselineScore({
   metrics,
   baseline,
   metric,
+  named = false,
 }: {
   metrics: ModelMetrics;
   baseline?: BaselineMetrics;
   metric: keyof ModelMetrics;
+  named?: boolean;
 }) {
-  const text = baselineScoreText(metrics, baseline, metric);
+  const text = baselineScoreText(metrics, baseline, metric, named);
   if (!text || !baseline) return null;
   return (
     <div
@@ -366,6 +368,7 @@ const MLModelEvaluationsPage: React.FC = () => {
                             metrics={entry.metrics}
                             baseline={entry.baseline}
                             metric={rankingMetric(entry.taskType)}
+                            named
                           />
                         )}
                         {gradeByBaseline && entry.comparison && (
@@ -373,7 +376,7 @@ const MLModelEvaluationsPage: React.FC = () => {
                         )}
                         {gradeByBaseline && entry.comparison?.reason && (
                           <div className="text-xs" data-testid="baseline-reason">
-                            vs {entry.comparison.baselineLabel}
+                            Average used because {entry.comparison.reason}
                           </div>
                         )}
                       </td>
@@ -593,6 +596,7 @@ function CompareModelsDialog({
     { label: "Recall", metric: "recall" },
     { label: "F1", metric: "f1_score" },
   ];
+  const baselineNameOf = (modelId: string) => rankings.find((r) => r.model.id === modelId)?.baseline?.label;
 
   return (
     <Dialog open={isOpen} onOpenChange={onOpenChange}>
@@ -617,6 +621,11 @@ function CompareModelsDialog({
                           <Badge variant="secondary">No data</Badge>
                         );
                       })()}
+                      {gradeByBaseline && baselineNameOf(model.id) && (
+                        <span className="font-normal" data-testid="compare-baseline-name">
+                          Baseline: {baselineNameOf(model.id)}
+                        </span>
+                      )}
                     </div>
                   </th>
                 ))}

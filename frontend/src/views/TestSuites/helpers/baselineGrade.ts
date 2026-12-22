@@ -27,15 +27,18 @@ export function rankingMetric(taskType: MLTaskType): "accuracy" | "r2_score" {
 
 /** The baseline's own value for a score, to show next to the model's (GEN-99),
  * e.g. "Baseline 0.9100"; a dash when this baseline has no such score. Null when
- * there is nothing to show: no baseline, or the model has no such score itself. */
+ * there is nothing to show: no baseline, or the model has no such score itself.
+ * With named, it says which baseline: "Baseline (Most common class) 0.7600". */
 export function baselineScoreText(
   metrics: ModelMetrics,
   baseline: BaselineMetrics | undefined,
-  metric: keyof ModelMetrics
+  metric: keyof ModelMetrics,
+  named = false
 ): string | null {
   if (!baseline || metrics[metric] === undefined) return null;
   const value = baseline[metric];
-  return `Baseline ${value === undefined ? "—" : value.toFixed(4)}`;
+  const name = named && baseline.label ? ` (${baseline.label})` : "";
+  return `Baseline${name} ${value === undefined ? "—" : value.toFixed(4)}`;
 }
 
 export type BaselineGradeLabel =
