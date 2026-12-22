@@ -24,6 +24,7 @@ from app.db.models.test_suite import (
     TestToolRuleResultModel,
 )
 from app.services.evaluation_text import (
+    without_prediction_stamp,
     display_name as _display_name,
     normalize_text as _normalize_text,
     reply_text as _reply_text,
@@ -1346,6 +1347,7 @@ class SimpleEvaluatorRegistry:
                 "passed": False,
                 "comment": "Expected both output and reference to be JSON objects.",
             }
+        outputs, reference_outputs = without_prediction_stamp(outputs, reference_outputs)
         passed = outputs == reference_outputs
         return {
             "key": "json_match",

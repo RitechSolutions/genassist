@@ -6,6 +6,7 @@ import asyncio
 import json
 import logging
 import re
+from datetime import datetime, timezone
 from numbers import Number
 from types import SimpleNamespace
 from typing import Any, Dict, List, Optional, Sequence
@@ -1743,6 +1744,50 @@ def _version_record(ml_model: Any, version: Any) -> SimpleNamespace:
     )
 
 
+_MODEL_RECORD_FIELDS = (
+    "id",
+    "name",
+    "pkl_file",
+    "pkl_file_id",
+    "model_type",
+    "features",
+    "target_variable",
+    "inference_params",
+    "updated_at",
+)
+
+
+def _model_record(ml_model: Any) -> SimpleNamespace:
+    """The model row as it was read. Recording a downloaded file refreshes the row,
+    which may by then hold a version promoted meanwhile: a run keeps the file, inputs
+    and settings of the version it started with, and names that one."""
+    return SimpleNamespace(**{field: getattr(ml_model, field, None) for field in _MODEL_RECORD_FIELDS})
+
+
+def _doubt_about_file(version: Any, source_file: Optional[Dict[str, Any]]) -> Optional[str]:
+    """Why the loaded file may not be the version's own, or None. Only a local file used
+    in place can be replaced: ``source_file`` is what it was when it was loaded."""
+    if version is None or version.pkl_file_id or not source_file:
+        return None
+    if version.file_sha256:
+        return None if source_file["sha256"] == version.file_sha256 else "has changed since that version was saved"
+    # A version made by the migration has no checksum. A newer date is no proof (a
+    # copied file gets one too), but the version can't be confirmed either.
+    if version.created_at is not None and source_file["changed_at"] > version.created_at:
+        return "is newer than that version and has no saved checksum to confirm it"
+    return None
+
+
+def _answered_by(version: Any, predicted_at: datetime) -> Dict[str, Any]:
+    """Which version answered and when, for the node's output and each of its rows.
+    model_version is "v<n>", as in Train Model's output."""
+    return {
+        "model_version": f"v{version.version_number}" if version is not None else None,
+        "model_version_id": str(version.id) if version is not None else None,
+        "predicted_at": predicted_at.isoformat(timespec="milliseconds"),
+    }
+
+
 class MLModelInferenceNode(BaseNode):
     """ML Model Inference node that loads and runs predictions using stored ML models."""
 
@@ -1767,7 +1812,19 @@ class MLModelInferenceNode(BaseNode):
                 {
                     "prediction": [1, 0, ...],  # flat list (backward compatible)
                     "prediction_label": ["approved", "denied", ...],
-                    "prediction_details": [{"result": "approved", "label": "approved"}, ...],
+                    "prediction_details": [
+                        {
+                            "result": "approved",
+                            "label": "approved",
+                            "model_version": "v3",
+                            "model_version_id": "...",
+                            "predicted_at": "2026-01-31T09:30:00.000+00:00",
+                        },
+                        ...
+                    ],
+                    "model_version": "v3",  # the version that answered, pinned or Active
+                    "model_version_id": "...",
+                    "predicted_at": "2026-01-31T09:30:00.000+00:00",  # UTC
                     "probabilities": [{...}, {...}, ...],
                     "batch_size": N,
                     ...
@@ -1805,6 +1862,7 @@ class MLModelInferenceNode(BaseNode):
             # whose file and inputs the model row holds. A pinned version is used
             # as it was saved, whatever is Active.
             pinned_version = await self._pinned_version(config.get("modelVersionId"), ml_model, ml_service)
+            answering_version = pinned_version or await self._active_version(ml_model, ml_service)
             cache_key = None
             if pinned_version is not None:
                 ml_model = _version_record(ml_model, pinned_version)
@@ -1814,6 +1872,7 @@ class MLModelInferenceNode(BaseNode):
                 )
                 await self._ensure_version_file(ml_model, pinned_version)
             else:
+                ml_model = _model_record(ml_model)
                 logger.info("Loading ML model %s (ID: %s)", ml_model.name, model_id)
                 # Validate and ensure pkl file exists
                 await self._ensure_pkl_file(ml_model, ml_service)
@@ -1846,6 +1905,13 @@ class MLModelInferenceNode(BaseNode):
                     f"This node is pinned to v{pinned_version.version_number} of {ml_model.name}, which is retired. "
                     "It still runs; choose another version on the node, or let it follow the Active version."
                 )
+            doubt = _doubt_about_file(answering_version, model_response.get("source_file"))
+            if doubt:
+                inference_warnings.append(
+                    f"The file of v{answering_version.version_number} of {ml_model.name} {doubt}, "
+                    "so this prediction doesn't say which version answered."
+                )
+                answering_version = None
             model = model_response.get("model", {})
             metadata = _resolve_artifact_metadata(model_response)
             metadata_is_authoritative = bool(metadata)
@@ -2279,6 +2345,7 @@ class MLModelInferenceNode(BaseNode):
                 class_labels = getattr(model, "classes_", None)
 
                 raw_predictions = model.predict(prediction_input)
+                answered_by = _answered_by(answering_version, datetime.now(timezone.utc))
                 predictions = _prediction_array(raw_predictions)
                 if predictions.ndim == 2 and predictions.shape[1] == 1:
                     predictions = predictions[:, 0]
@@ -2335,6 +2402,8 @@ class MLModelInferenceNode(BaseNode):
                 prediction_values, prediction_labels, prediction_entries = _build_prediction_outputs(
                     predictions, class_labels
                 )
+                for entry in prediction_entries:
+                    entry.update(answered_by)
 
                 result: Dict[str, Any] = {
                     "status": "success",
@@ -2355,6 +2424,8 @@ class MLModelInferenceNode(BaseNode):
                     # {{source.prediction_details[0].result}}. Additive — does not replace
                     # the flat `prediction` field above.
                     "prediction_details": prediction_entries,
+                    # Which version answered and when, also on each entry above.
+                    **answered_by,
                 }
 
                 # Add probabilities and confidence
@@ -2406,6 +2477,23 @@ class MLModelInferenceNode(BaseNode):
         except Exception as e:
             logger.error("Unexpected error in ML model inference: %s", e, exc_info=True)
             raise AppException(error_key=ErrorKey.INTERNAL_ERROR, error_detail=f"ML model inference failed: {e}") from e
+
+    async def _active_version(self, ml_model: Any, ml_service: MLModelsService) -> Any:
+        """The model's Active version, or None when it has none. It is only read to be
+        named in the output, so a version that can't be read never stops a prediction."""
+        version_id = getattr(ml_model, "active_version_id", None)
+        if version_id is None:
+            return None
+        try:
+            return await ml_service.versions.get_version_in_savepoint(ml_model.id, version_id)
+        except Exception as e:
+            logger.warning(
+                "Could not read Active version %s of model %s; the prediction won't name it: %s",
+                version_id,
+                ml_model.id,
+                _summarize_error(e),
+            )
+            return None
 
     async def _pinned_version(self, version_id_value: Any, ml_model: Any, ml_service: MLModelsService) -> Any:
         """The version the node is pinned to, or None when it follows the Active version."""

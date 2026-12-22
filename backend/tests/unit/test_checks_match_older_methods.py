@@ -134,6 +134,19 @@ class TestReplies:
         turn_case = case(expected={"a": 1})
         assert same("json_match", {}, turn_case, trace(output)) == (verdict, verdict)
 
+    def test_json_match_of_a_prediction_ignores_when_it_was_made(self):
+        def output(at, version="v2", result=20):
+            stamp = {"model_version": version, "model_version_id": f"id-{version}", "predicted_at": at}
+            return {"prediction": [result], "prediction_details": [{"result": result, **stamp}], **stamp}
+
+        without_stamp = {"prediction": [20], "prediction_details": [{"result": 20}]}
+        for expected in (output("monday"), without_stamp):
+            assert same("json_match", {}, case(expected=expected), trace(output("tuesday"))) == ("passed", "passed")
+            wrong = trace(output("tuesday", result=10))
+            assert same("json_match", {}, case(expected=expected), wrong) == ("failed", "failed")
+        newer = trace(output("tuesday", version="v3"))
+        assert same("json_match", {}, case(expected=output("monday")), newer) == ("failed", "failed")
+
     def test_json_match_tells_true_from_one(self):
         # Python took True for 1; the check does not, which is stricter.
         assert same("json_match", {}, case(expected={"a": 1}), trace({"a": True})) == ("passed", "failed")

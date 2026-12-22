@@ -7,7 +7,7 @@ importing the test-suite service (which imports the rule modules in turn).
 from __future__ import annotations
 
 import re
-from typing import Any, Dict
+from typing import Any, Dict, Tuple
 
 _UUID_RE = re.compile(
     r"^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$", re.IGNORECASE
@@ -62,3 +62,27 @@ def display_name(value: Any, labels: Dict[str, str], fallback: str = "unknown no
     if suffix and _UUID_RE.match(prefix):
         return suffix
     return fallback if _UUID_RE.match(text) else text
+
+
+# What an ML Model Inference step says about each prediction, besides the prediction.
+_PREDICTION_STAMP = frozenset({"model_version", "model_version_id", "predicted_at"})
+
+
+def without_prediction_stamp(actual: Any, expected: Any) -> Tuple[Any, Any]:
+    """Both JSON values without what differs between two equal predictions: the time,
+    and the version when the expected value was saved without one. A version saved in
+    the expected value is still compared."""
+    if isinstance(actual, list) and isinstance(expected, list) and len(actual) == len(expected):
+        pairs = [without_prediction_stamp(a, e) for a, e in zip(actual, expected, strict=True)]
+        return [a for a, _ in pairs], [e for _, e in pairs]
+    if not isinstance(actual, dict) or not isinstance(expected, dict):
+        return actual, expected
+    actual, expected = dict(actual), dict(expected)
+    if _PREDICTION_STAMP <= actual.keys():
+        for key in _PREDICTION_STAMP:
+            if key == "predicted_at" or key not in expected:
+                actual.pop(key)
+        expected.pop("predicted_at", None)
+    for key in actual.keys() & expected.keys():
+        actual[key], expected[key] = without_prediction_stamp(actual[key], expected[key])
+    return actual, expected

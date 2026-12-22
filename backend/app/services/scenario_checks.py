@@ -13,7 +13,7 @@ from typing import Any, Awaitable, Callable, Dict, Iterable, List, Literal, Opti
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
-from app.services.evaluation_text import names_equal, normalize_text
+from app.services.evaluation_text import names_equal, normalize_text, without_prediction_stamp
 from app.services.rule_scopes import RULE_FAILED, RULE_NOT_EVALUATED, RULE_PASSED
 from app.services.search_checks import article_fact, within_first_phrase
 
@@ -894,7 +894,7 @@ def _value_fact(check: Check, turn: TurnRecord) -> Tuple[Optional[bool], str]:
         if not actual:
             return False, f'There was no value at "{path}".'
         same = normalize_text(found) == expected or (
-            isinstance(found, (dict, list)) and json_equal(found, turn.expected_value)
+            isinstance(found, (dict, list)) and _same_output(found, turn.expected_value)
         )
         return same, f'The value at "{path}" was "{actual}".'
     expected = _plain(check.value)
@@ -903,7 +903,7 @@ def _value_fact(check: Check, turn: TurnRecord) -> Tuple[Optional[bool], str]:
     # JSON typed into the check compares as JSON with an object or list in the turn.
     typed = _json_value(check.value)
     if typed is not None and isinstance(found, (dict, list)):
-        same = json_equal(found, typed)
+        same = _same_output(found, typed)
     else:
         same = actual == expected or (actual.lower() in ("true", "false") and actual.lower() == expected.lower())
     return same, f'The value at "{path}" was "{actual}".'
@@ -1239,7 +1239,12 @@ def contains_expected(turn: TurnRecord) -> bool:
 
 
 def _same_json(turn: TurnRecord, expected: Any) -> bool:
-    return any(json_equal(_json_value(candidate), expected) for candidate in (turn.output, turn.reply))
+    return any(_same_output(_json_value(candidate), expected) for candidate in (turn.output, turn.reply))
+
+
+def _same_output(actual: Any, expected: Any) -> bool:
+    """json_equal, whatever the time a prediction in the output was made."""
+    return json_equal(*without_prediction_stamp(actual, expected))
 
 
 def json_equal(first: Any, second: Any) -> bool:

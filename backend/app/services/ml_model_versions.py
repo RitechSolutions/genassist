@@ -533,6 +533,12 @@ class MLModelVersionsService:
     async def get_version(self, model_id: UUID, version_id: UUID) -> MLModelVersion:
         return await self.repository.get_for_model(model_id, version_id)
 
+    async def get_version_in_savepoint(self, model_id: UUID, version_id: UUID) -> MLModelVersion:
+        """get_version for a caller that goes on when the read fails: a database error
+        is undone alone, and the caller's transaction stays usable."""
+        async with self.repository.db.begin_nested():
+            return await self.repository.get_for_model(model_id, version_id)
+
     async def _active(self, model: MLModel) -> Optional[MLModelVersion]:
         if model.active_version_id is None:
             return None
