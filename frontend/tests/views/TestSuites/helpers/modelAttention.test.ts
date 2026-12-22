@@ -83,6 +83,13 @@ describe("evaluateModel", () => {
       expect(actions(other(4, scores(5.9)), other(3, scores(3)))).toEqual([useV3]);
     });
 
+    it("recommends one version, whatever other candidates have no baseline", () => {
+      const live = { mse: 196, rmse: 14 };
+      const against = (rmse: number, baseline: number) => ({ mse: rmse * rmse, rmse, baseline: { rmse: baseline } });
+      const other_versions = [other(5, { mse: 169, rmse: 13 }), other(4, against(10, 12)), other(3, against(12, 24))];
+      expect(evaluateModel(source({ training_metrics: live, other_versions }), now).attention.map((a) => a.action)).toEqual([useV3]);
+    });
+
     it("doesn't point to one that predicts something else", () => {
       expect(actions(other(3, scores(5), { is_candidate: false, same_target: false }))).toEqual([retrain]);
     });
@@ -127,6 +134,16 @@ describe("evaluateModel", () => {
     const elsewhere = other(4, scores(2), { same_target: false });
     expect(titles({ other_versions: [elsewhere, other(3, scores(5))] })).toEqual(["v3 is waiting for review"]);
     expect(titles({ other_versions: [elsewhere] })).toEqual(["v4 is waiting for review"]);
+  });
+
+  it("never puts forward a candidate that is worse than its own baseline", () => {
+    const by = (rmse: number, baseline: number, method: string) => ({ mse: rmse * rmse, rmse, baseline: { rmse: baseline, method } });
+    const worse = other(3, by(5, 4, "same_time_last_week"));
+    const live = by(6, 10, "average");
+    expect(titles({ training_metrics: live, other_versions: [other(4, by(5.5, 10, "average")), worse] })).toEqual([
+      "v4 is waiting for review",
+    ]);
+    expect(titles({ training_metrics: live, other_versions: [worse] })).toEqual([]);
   });
 
   it("ranks three versions by one measure when their baselines were made in different ways", () => {

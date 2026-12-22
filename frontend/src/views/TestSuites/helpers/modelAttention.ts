@@ -117,13 +117,13 @@ export function evaluateModel(source: MLModelEvaluation, now: Date = new Date())
   const trainedAt = source.trained_at;
   const knownSince = source.file_known_since;
   const { comparison, ...scores } = score(source.training_metrics);
-  // Newest first, without those that would be a step back.
+  // Newest first, without those that would be a step back or lose to a simple guess.
   const options: Option[] = source.other_versions
     .map((v) => ({ ...v, ...score(v.training_metrics) }))
-    .filter((v) =>
-      liveVersion === null
-        ? v.comparison?.grade !== "Worse than baseline"
-        : !scoresWorse(v, { ...scores, comparison }, v.same_target)
+    .filter(
+      (v) =>
+        v.comparison?.grade !== "Worse than baseline" &&
+        (liveVersion === null || !scoresWorse(v, { ...scores, comparison }, v.same_target))
     );
   // Making this one live gives the model a baseline without a retrain. It must predict
   // the same thing, or whatever uses the model would get different answers.
@@ -133,14 +133,16 @@ export function evaluateModel(source: MLModelEvaluation, now: Date = new Date())
           options.filter(
             (v) =>
               v.comparison &&
-              v.comparison.grade !== "Worse than baseline" &&
               v.same_target &&
               (!scores.taskType || v.taskType === scores.taskType)
           ),
           scores.taskType
-        )?.version_number
+        )
       : undefined;
-  const candidate = best(options.filter((v) => v.is_candidate), scores.taskType)?.version_number;
+  // One recommendation per row: a candidate that brings a baseline is the one to review.
+  const candidate = withBaseline?.is_candidate
+    ? undefined
+    : best(options.filter((v) => v.is_candidate), scores.taskType)?.version_number;
 
   const serious: AttentionReason[] = [];
   const warnings: AttentionReason[] = [];
@@ -177,7 +179,7 @@ export function evaluateModel(source: MLModelEvaluation, now: Date = new Date())
     if (withBaseline !== undefined) {
       addWarning(
         `v${liveVersion} has no baseline score`,
-        `v${withBaseline} has one. Compare them, then make v${withBaseline} live.`
+        `v${withBaseline.version_number} has one. Compare them, then make v${withBaseline.version_number} live.`
       );
     } else if (scores.taskType && !scores.baseline) {
       addWarning(`v${liveVersion} has no baseline score`, "Retrain, then promote the new version.");
@@ -189,7 +191,7 @@ export function evaluateModel(source: MLModelEvaluation, now: Date = new Date())
     const atLeast = trainedAt ? "" : "at least ";
     addWarning(`Not retrained for ${atLeast}${formatModelAge(knownSince, now)}`, "Retrain on recent data.");
   }
-  if (liveVersion !== null && candidate !== undefined && candidate !== withBaseline) {
+  if (liveVersion !== null && candidate !== undefined) {
     addWarning(`v${candidate} is waiting for review`, "Compare it with the live version.");
   }
 
