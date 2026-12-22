@@ -92,9 +92,11 @@ export const changeActiveMLModelVersion = async (
   );
 };
 
-/** A model's versions, newest first. */
+/** A model's versions, newest first. A 403 throws: as an empty list, a pinned version would look deleted. */
 export const getMLModelVersions = async (modelId: string): Promise<MLModelVersion[]> =>
-  (await apiRequest<MLModelVersion[]>("GET", `${BASE}/${modelId}/versions`)) ?? [];
+  (await apiRequest<MLModelVersion[]>("GET", `${BASE}/${modelId}/versions`, undefined, {}, {
+    rethrowForbidden: true,
+  })) ?? [];
 
 export const getMLModel = async (id: string): Promise<MLModel | null> => {
    return await apiRequest<MLModel>("GET", `${BASE}/${id}`) ?? null;
