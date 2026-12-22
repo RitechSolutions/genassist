@@ -19,11 +19,13 @@ import {
   ClassificationMetrics,
   getModelEvaluationMetrics,
   MLTaskType,
+  ModelMetrics,
   RegressionMetrics,
 } from "@/views/TestSuites/helpers/mlModelEvaluation";
 import {
   BaselineComparison,
   BaselineMetrics,
+  baselineScoreText,
   compareToBaseline,
   describeBaseline,
 } from "@/views/TestSuites/helpers/baselineGrade";
@@ -90,17 +92,40 @@ interface RankedModel {
   score: number;
   rankInGroup: number;
   comparison: BaselineComparison | null;
-  hasBaseline: boolean;
+  baseline: BaselineMetrics | undefined;
+}
+
+/** The baseline's value for a score, on the same validation rows, shown under the model's. */
+function BaselineScore({
+  metrics,
+  baseline,
+  metric,
+}: {
+  metrics: ModelMetrics;
+  baseline?: BaselineMetrics;
+  metric: keyof ModelMetrics;
+}) {
+  const text = baselineScoreText(metrics, baseline, metric);
+  if (!text || !baseline) return null;
+  return (
+    <div
+      className="text-xs font-normal text-muted-foreground"
+      title={`${describeBaseline(baseline)}, scored on the same validation rows`}
+      data-testid="baseline-score"
+    >
+      {text}
+    </div>
+  );
 }
 
 /** What Compare models shows of a model. */
-type ComparedModel = Pick<RankedModel, "model" | "metrics" | "comparison" | "hasBaseline"> &
+type ComparedModel = Pick<RankedModel, "model" | "metrics" | "comparison" | "baseline"> &
   Partial<Pick<RankedModel, "quality">>;
 
 /** The grade a model shows: against its baseline with the ML redesign on, else the fixed bands. */
 function ModelGrade({ byBaseline, entry }: { byBaseline: boolean; entry: ComparedModel }) {
   return byBaseline ? (
-    <BaselineGradeBadge comparison={entry.comparison} hasBaseline={entry.hasBaseline} />
+    <BaselineGradeBadge comparison={entry.comparison} hasBaseline={!!entry.baseline} />
   ) : entry.quality ? (
     <QualityBadge label={entry.quality} />
   ) : null;
@@ -179,7 +204,7 @@ const MLModelEvaluationsPage: React.FC = () => {
               quality: rating.label,
               score: rating.score,
               comparison,
-              hasBaseline: !!baseline,
+              baseline,
             };
           })
         );
@@ -219,7 +244,7 @@ const MLModelEvaluationsPage: React.FC = () => {
       const evaluation = evaluations?.get(model.id);
       if (!evaluation?.taskType) return [];
       const { metrics, comparison, baseline } = evaluation;
-      return [{ model, metrics, comparison, hasBaseline: !!baseline }];
+      return [{ model, metrics, comparison, baseline }];
     });
   }, [gradeByBaseline, rankings, models, evaluations]);
 
@@ -280,6 +305,8 @@ const MLModelEvaluationsPage: React.FC = () => {
       setIsEvaluating(false);
     }
   };
+
+  const shownBaseline = gradeByBaseline ? result?.baseline : undefined;
 
   return (
     <PageLayout>
@@ -499,13 +526,9 @@ const MLModelEvaluationsPage: React.FC = () => {
 
           {gradeByBaseline && result.baseline && (() => {
             const comparison = compareToBaseline(result.taskType, result.metrics, result.baseline);
-            const baselineScore =
-              result.taskType === "regression"
-                ? `RMSE ${formatMetric(result.baseline.rmse)}, R² ${formatMetric(result.baseline.r2_score)}`
-                : `Accuracy ${formatMetric(result.baseline.accuracy)}, F1 ${formatMetric(result.baseline.f1_score)}`;
             return (
               <div className="px-6 py-3 border-b text-sm text-muted-foreground" data-testid="baseline-comparison">
-                Baseline ({result.baseline.label ? describeBaseline(result.baseline) : "naive forecast"}, same validation rows): {baselineScore}.
+                Baseline ({result.baseline.label ? describeBaseline(result.baseline) : "naive forecast"}, scored on the same validation rows).
                 {comparison && <span className="font-medium text-foreground"> {comparison.text}.</span>}
               </div>
             );
@@ -513,19 +536,19 @@ const MLModelEvaluationsPage: React.FC = () => {
 
           {result.taskType === "regression" && (
             <div className="grid grid-cols-2 sm:grid-cols-4 divide-x divide-border">
-              <MetricTile label="RMSE" value={formatMetric(result.metrics.rmse)} />
-              <MetricTile label="MAE" value={formatMetric(result.metrics.mae)} />
-              <MetricTile label="R²" value={formatMetric(result.metrics.r2_score)} />
-              <MetricTile label="MSE" value={formatMetric(result.metrics.mse)} />
+              <MetricTile label="RMSE" metric="rmse" metrics={result.metrics} baseline={shownBaseline} />
+              <MetricTile label="MAE" metric="mae" metrics={result.metrics} baseline={shownBaseline} />
+              <MetricTile label="R²" metric="r2_score" metrics={result.metrics} baseline={shownBaseline} />
+              <MetricTile label="MSE" metric="mse" metrics={result.metrics} baseline={shownBaseline} />
             </div>
           )}
 
           {result.taskType === "classification" && (
             <div className="grid grid-cols-2 sm:grid-cols-4 divide-x divide-border">
-              <MetricTile label="Accuracy" value={formatMetric(result.metrics.accuracy)} />
-              <MetricTile label="Precision" value={formatMetric(result.metrics.precision)} />
-              <MetricTile label="Recall" value={formatMetric(result.metrics.recall)} />
-              <MetricTile label="F1" value={formatMetric(result.metrics.f1_score)} />
+              <MetricTile label="Accuracy" metric="accuracy" metrics={result.metrics} baseline={shownBaseline} />
+              <MetricTile label="Precision" metric="precision" metrics={result.metrics} baseline={shownBaseline} />
+              <MetricTile label="Recall" metric="recall" metrics={result.metrics} baseline={shownBaseline} />
+              <MetricTile label="F1" metric="f1_score" metrics={result.metrics} baseline={shownBaseline} />
             </div>
           )}
 
@@ -572,16 +595,17 @@ function CompareModelsDialog({
   rankings: ComparedModel[];
   gradeByBaseline: boolean;
 }) {
-  const rows: Array<{ label: string; get: (m: RegressionMetrics & ClassificationMetrics) => string }> = [
-    { label: "RMSE", get: (m) => formatMetric(m.rmse) },
-    { label: "MAE", get: (m) => formatMetric(m.mae) },
-    { label: "R²", get: (m) => formatMetric(m.r2_score) },
-    { label: "MSE", get: (m) => formatMetric(m.mse) },
-    { label: "Accuracy", get: (m) => formatMetric(m.accuracy) },
-    { label: "Precision", get: (m) => formatMetric(m.precision) },
-    { label: "Recall", get: (m) => formatMetric(m.recall) },
-    { label: "F1", get: (m) => formatMetric(m.f1_score) },
+  const rows: Array<{ label: string; metric: keyof ModelMetrics }> = [
+    { label: "RMSE", metric: "rmse" },
+    { label: "MAE", metric: "mae" },
+    { label: "R²", metric: "r2_score" },
+    { label: "MSE", metric: "mse" },
+    { label: "Accuracy", metric: "accuracy" },
+    { label: "Precision", metric: "precision" },
+    { label: "Recall", metric: "recall" },
+    { label: "F1", metric: "f1_score" },
   ];
+  const baselineNameOf = (modelId: string) => rankings.find((r) => r.model.id === modelId)?.baseline?.label;
 
   return (
     <Dialog open={isOpen} onOpenChange={onOpenChange}>
@@ -606,6 +630,11 @@ function CompareModelsDialog({
                           <Badge variant="secondary">No data</Badge>
                         );
                       })()}
+                      {gradeByBaseline && baselineNameOf(model.id) && (
+                        <span className="font-normal" data-testid="compare-baseline-name">
+                          Baseline: {baselineNameOf(model.id)}
+                        </span>
+                      )}
                     </div>
                   </th>
                 ))}
@@ -613,17 +642,17 @@ function CompareModelsDialog({
             </thead>
             <tbody className="divide-y divide-border">
               {rows.map((row) => {
-                const values = models.map((model) => {
-                  const entry = rankings.find((r) => r.model.id === model.id);
-                  return entry ? row.get(entry.metrics) : "—";
-                });
-                if (values.every((v) => v === "—")) return null;
+                const entries = models.map((model) => rankings.find((r) => r.model.id === model.id));
+                if (entries.every((entry) => entry?.metrics[row.metric] === undefined)) return null;
                 return (
                   <tr key={row.label}>
                     <td className="py-2 pr-4 text-muted-foreground">{row.label}</td>
-                    {values.map((value, i) => (
+                    {entries.map((entry, i) => (
                       <td key={models[i].id} className="py-2 px-4 font-medium">
-                        {value}
+                        {formatMetric(entry?.metrics[row.metric])}
+                        {gradeByBaseline && entry && (
+                          <BaselineScore metrics={entry.metrics} baseline={entry.baseline} metric={row.metric} />
+                        )}
                       </td>
                     ))}
                   </tr>
@@ -637,11 +666,22 @@ function CompareModelsDialog({
   );
 }
 
-function MetricTile({ label, value }: { label: string; value: string }) {
+function MetricTile({
+  label,
+  metric,
+  metrics,
+  baseline,
+}: {
+  label: string;
+  metric: keyof ModelMetrics;
+  metrics: ModelMetrics;
+  baseline?: BaselineMetrics;
+}) {
   return (
     <div className="px-6 py-4">
       <div className="text-xs font-medium text-muted-foreground">{label}</div>
-      <div className="text-lg font-semibold">{value}</div>
+      <div className="text-lg font-semibold">{formatMetric(metrics[metric])}</div>
+      <BaselineScore metrics={metrics} baseline={baseline} metric={metric} />
     </div>
   );
 }
