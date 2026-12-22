@@ -16,7 +16,7 @@ from app.core.exceptions.exception_classes import AppException
 from app.core.utils.storage_path import path_relative_to_tenant_root
 from app.core.utils.training_upload import is_stored_training_upload
 from app.db.models.file import FileModel
-from app.db.models.ml_model import MLModel
+from app.db.models.ml_model import MLModel, MLModelVersion
 from app.repositories.ml_models import MLModelsRepository
 from app.schemas.ml_model import (
     FEATURE_DEFAULTS_PARAM,
@@ -39,6 +39,7 @@ from app.services.ml_model_versions import (
     VersionOrigin,
     VERSIONED_FIELDS,
     remove_files_after_commit,
+    same_json,
     versioned_values,
 )
 
@@ -499,18 +500,23 @@ class MLModelsService:
         if changes:
             await self.repository.update(model.id, changes)
 
+    async def waiting_upload(self, model: MLModel) -> Optional[MLModelVersion]:
+        """The newest uploaded file waiting to be promoted, on a model that serves
+        nothing yet; None when the model has an Active version or no such file."""
+        if self.versions is None or model.active_version_id is not None or model.pkl_file_id or model.pkl_file:
+            return None
+        return next(
+            (v for v in await self.versions.list_versions(model.id) if v.stage == "candidate" and v.source == "upload"),
+            None,
+        )
+
     async def with_waiting_file(self, model: MLModel, ml_model_update: MLModelUpdate) -> Optional[MLModelUpdate]:
         """An edit of the inputs or settings of a model whose uploaded file still waits
         to be promoted, with that file added, so the edit becomes a candidate too.
         Saved on the row alone, it would be lost when the older candidate is promoted.
         None when the model has an Active version, no such file, or nothing changed.
         """
-        if self.versions is None or model.active_version_id is not None or model.pkl_file_id or model.pkl_file:
-            return None
-        waiting = next(
-            (v for v in await self.versions.list_versions(model.id) if v.stage == "candidate" and v.source == "upload"),
-            None,
-        )
+        waiting = await self.waiting_upload(model)
         if waiting is None:
             return None
         sent = ml_model_update.model_dump(exclude_unset=True)
@@ -518,7 +524,7 @@ class MLModelsService:
             _model_type_value(sent["model_type"]) == _model_type_value(waiting.model_type)
         )
         if same_type and all(
-            field not in sent or (sent[field] or None) == (getattr(waiting, field) or None)
+            field not in sent or same_json(sent[field] or None, getattr(waiting, field) or None)
             for field in ("features", "target_variable", "inference_params")
         ):
             return None

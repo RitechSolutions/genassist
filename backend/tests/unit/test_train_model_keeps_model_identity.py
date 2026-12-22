@@ -104,6 +104,7 @@ def _ml_service(existing=None, by_name=None):
     ml_service.get_by_id = AsyncMock(return_value=existing)
     ml_service.get_by_name = AsyncMock(return_value=by_name)
     ml_service.update = AsyncMock(return_value=existing or by_name)
+    ml_service.waiting_upload = AsyncMock(return_value=None)
     ml_service.register_candidate = AsyncMock(
         return_value=SimpleNamespace(id=uuid.uuid4(), version_number=2, stage="candidate")
     )
@@ -516,6 +517,9 @@ class FakeRegistry:
         self.rows = {}
         self.clock = 0
         self.candidates = []
+
+    async def waiting_upload(self, model):
+        return None
 
     def add(self, description, target_variable="y"):
         row = SimpleNamespace(

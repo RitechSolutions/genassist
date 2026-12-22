@@ -3,7 +3,7 @@ import React from "react";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/label";
 import { cn } from "@/lib/utils";
-import { defaultFieldError, readDefaultField } from "../helpers/featureDefaults";
+import { defaultFieldError, enteredText, readDefaultField } from "../helpers/featureDefaults";
 
 /** One default value field per model feature. */
 export const FeatureDefaultFields: React.FC<{
@@ -24,8 +24,9 @@ export const FeatureDefaultFields: React.FC<{
     ) : (
       <div className="mt-3 grid max-h-96 grid-cols-1 gap-3 overflow-y-auto p-1 sm:grid-cols-2">
         {features.map((feature, index) => {
-          const error = defaultFieldError(texts[feature] ?? "");
-          const isText = !error && typeof readDefaultField(texts[feature] ?? "") === "string";
+          const text = enteredText(texts, feature);
+          const error = defaultFieldError(text);
+          const isText = !error && typeof readDefaultField(text) === "string";
           return (
           <div key={feature} className="min-w-0 space-y-1">
             <Label htmlFor={`feature-default-${index}`} className="block truncate text-xs" title={feature}>
@@ -33,7 +34,7 @@ export const FeatureDefaultFields: React.FC<{
             </Label>
             <Input
               id={`feature-default-${index}`}
-              value={texts[feature] ?? ""}
+              value={text}
               placeholder="No default"
               aria-invalid={!!error}
               aria-describedby={error || isText ? `feature-default-${index}-note` : undefined}

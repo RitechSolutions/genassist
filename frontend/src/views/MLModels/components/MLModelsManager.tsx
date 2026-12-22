@@ -41,7 +41,14 @@ import {
   uploadModelFile,
 } from "@/services/mlModels";
 import { MLModelType, MODEL_TYPE_OPTIONS, modelTypeLabel } from "../helpers/modelTypes";
-import { defaultFieldError, defaultFieldTexts, FeatureDefault, readDefaultFields } from "../helpers/featureDefaults";
+import {
+  defaultFieldError,
+  defaultFieldTexts,
+  enteredText,
+  FeatureDefault,
+  readDefaultFields,
+} from "../helpers/featureDefaults";
+import { targetToSave } from "../helpers/targetVariable";
 import { useModelFileUpload } from "../helpers/useModelFileUpload";
 import { FeatureDefaultFields } from "./FeatureDefaultFields";
 import { ModelFilePicker } from "./ModelFilePicker";
@@ -316,7 +323,7 @@ const MLModelsManager: React.FC = () => {
       next.featureDefaultsJson =
         error instanceof Error ? error.message : "Enter a valid JSON object.";
     }
-    if (redesign && features.some((name) => defaultFieldError(values.featureDefaultTexts[name] ?? "")))
+    if (redesign && features.some((name) => defaultFieldError(enteredText(values.featureDefaultTexts, name))))
       next.featureDefaultTexts = "Correct the marked default values.";
     setErrors(next);
     return Object.keys(next).length === 0;
@@ -372,8 +379,7 @@ const MLModelsManager: React.FC = () => {
         name: values.name.trim(),
         description: values.description.trim(),
         model_type: values.model_type,
-        // As the file records it, spaces included, since the server compares them.
-        target_variable: fileDetails?.target_variable ?? values.target_variable.trim(),
+        target_variable: targetToSave(values.target_variable, fileDetails?.target_variable, editingItem?.target_variable),
         features,
         // An unchanged file isn't sent: this copy of the model may be older than its last promote.
         ...(fileUnchanged ? {} : { pkl_file: pklFile, pkl_file_id: pklFileId }),

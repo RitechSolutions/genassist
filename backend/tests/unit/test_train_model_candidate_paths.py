@@ -19,6 +19,7 @@ import pytest
 
 from app.db.models.workflow import WorkflowModel
 from tests.unit.test_ml_model_versions_service import (  # noqa: F401  (fixtures)
+    _create,
     _pipeline_run,
     _services,
     _versions,
@@ -165,3 +166,40 @@ async def test_with_the_switch_off_a_pipeline_run_is_still_a_candidate(sessions,
     assert candidate.pipeline_run_id is not None
     assert any(w.startswith("v2 is a candidate") for w in warnings)
     assert promoted[0] == candidate.id
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("switch_on", [True, False])
+@pytest.mark.parametrize("path", ["by_id", "pipeline_run"])
+async def test_a_run_does_not_go_live_over_an_uploaded_file_waiting_to_be_promoted(
+    sessions, monkeypatch, tmp_path, switch_on, path
+):
+    pkl = tmp_path / "model.pkl"
+    pkl.write_bytes(b"synthetic model bytes")
+    async with sessions() as session:
+        service, versions = _services(session)
+        _patch_dependencies(monkeypatch, service, ml_redesign=switch_on)
+        workflow = WorkflowModel(name="synthetic workflow", version="1", nodes=[], edges=[])
+        session.add(workflow)
+        await session.flush()
+        model = await service.create(_create(), file_as_candidate=True)
+        node = _make_node(workflow.id)
+        node.state.initial_values = {"model_id": str(model.id)}
+        if path == "pipeline_run":
+            node.state.initial_values["pipeline_run_id"] = str((await _pipeline_run(session, model.id)).id)
+        await session.commit()
+
+        _, _, error, warnings = await _train(node, str(pkl), str(model.id))
+        await session.commit()
+        assert error is None
+        await session.refresh(model)
+        uploaded, trained = await _versions(session, model.id)
+        if not switch_on:
+            assert model.active_version_id == trained.id
+            return
+        assert model.active_version_id is None and model.pkl_file_id is None
+        assert (uploaded.stage, trained.stage) == ("candidate", "candidate")
+        assert any("no Active version" in warning for warning in warnings)
+
+        await versions.promote(model.id, uploaded.id, expect="promote")
+        assert model.active_version_id == uploaded.id

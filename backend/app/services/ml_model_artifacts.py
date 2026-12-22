@@ -11,6 +11,7 @@ from uuid import UUID
 from app.core.exceptions.error_messages import ErrorKey
 from app.core.exceptions.exception_classes import AppException
 from app.core.utils.ml_model_feature_contract import (
+    _lightgbm_feature_name,
     _match_registered_feature_names,
     _model_feature_count,
     _normalize_estimator_feature_names,
@@ -418,7 +419,10 @@ def file_feature_names(contract: ModelArtifactContract, registered: Optional[Seq
     registered names: LightGBM writes "lag 24" as "lag_24", and workflows send "lag 24"."""
     names = list(contract.features or [])
     if names and registered and contract.feature_order_source == "estimator":
-        return _match_registered_feature_names(names, list(registered), contract.module_root) or names
+        # Name by name, so an input added or dropped doesn't rename the others.
+        written = {_lightgbm_feature_name(name): name for name in registered}
+        if contract.module_root == "lightgbm":
+            return [name if name in registered else written.get(name, name) for name in names]
     return names
 
 

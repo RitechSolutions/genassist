@@ -3,6 +3,7 @@ import {
   defaultFieldError,
   defaultFieldText,
   defaultFieldTexts,
+  enteredText,
   readDefaultField,
   readDefaultFields,
 } from "@/views/MLModels/helpers/featureDefaults";
@@ -45,6 +46,14 @@ describe("defaultFieldError", () => {
   });
   it.each(["", "0", "north", '"null"', "nullable"])("accepts %j", (raw) => {
     expect(defaultFieldError(raw)).toBeUndefined();
+  });
+});
+
+describe("enteredText", () => {
+  it("reads an input named like an object's own members as empty until it is filled in", () => {
+    expect(enteredText({}, "constructor")).toBe("");
+    expect(defaultFieldError(enteredText({}, "toString"))).toBeUndefined();
+    expect(enteredText({ constructor: "3" } as unknown as Record<string, string>, "constructor")).toBe("3");
   });
 });
 

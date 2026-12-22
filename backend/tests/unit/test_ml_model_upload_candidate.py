@@ -98,6 +98,10 @@ class TestTypeReadFromTheFile:
         )
         assert file_feature_names(contract, ["hour", "lag 24"]) == ["lag 24", "hour"]
         assert file_feature_names(contract, ["other"]) == ["lag_24", "hour"]
+        # An input added or dropped in the new file doesn't rename the others.
+        assert file_feature_names(contract, ["lag 24"]) == ["lag 24", "hour"]
+        assert file_feature_names(contract, ["hour", "lag 24", "day"]) == ["lag 24", "hour"]
+        assert file_feature_names(contract, ["lag 24", "lag_24"]) == ["lag_24", "hour"]
         assert file_feature_names(contract) == ["lag_24", "hour"]
 
 
@@ -176,6 +180,15 @@ class TestNewModel:
                 assert await service.with_waiting_file(model, MLModelUpdate(**edit)) is not None
 
     @pytest.mark.asyncio
+    async def test_true_instead_of_one_is_a_change(self, sessions):  # noqa: F811
+        async with sessions() as session:
+            service, _ = _services(session)
+            model, _ = await _upload(service, inference_params={"featureDefaults": {"a": 1}})
+            for value, changed in ((True, True), (1, False), (1.0, False)):
+                edit = MLModelUpdate(inference_params={"featureDefaults": {"a": value}})
+                assert (await service.with_waiting_file(model, edit) is not None) is changed
+
+    @pytest.mark.asyncio
     async def test_inference_says_there_is_no_active_version(self, monkeypatch):
         monkeypatch.setattr(
             "app.modules.workflow.engine.nodes.ml.ml_model_inference_node.local_model_file", AsyncMock(return_value=None)
@@ -234,6 +247,45 @@ class TestNewFileForAModel:
 
             assert model.pkl_file_id == v2.pkl_file_id
             assert model.inference_params == {"featureDefaults": {"a": 5, "b": 2}, "useTrainingFills": True}
+
+    @pytest.mark.asyncio
+    async def test_promote_keeps_true_entered_with_the_file_over_one(self, sessions):  # noqa: F811
+        async with sessions() as session:
+            service, versions = _services(session)
+            model = await service.create(_create(inference_params={"featureDefaults": {"a": 1}}))
+            edit = MLModelUpdate(pkl_file_id=_new_file(), inference_params={"featureDefaults": {"a": True}})
+            await service.update_with_candidate(model.id, edit)
+            v2 = (await _versions(session, model.id))[-1]
+            await service.update(model.id, MLModelUpdate(inference_params={"featureDefaults": {"a": 2}}))
+
+            await versions.promote(model.id, v2.id)
+
+            assert model.inference_params["featureDefaults"]["a"] is True
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("corrected", [True, False])
+    async def test_promote_follows_a_correction_when_the_active_version_has_no_history(
+        self, sessions, monkeypatch, corrected  # noqa: F811
+    ):
+        """The model's version went Active before the promotion history was kept."""
+        async with sessions() as session:
+            service, versions = _services(session)
+            model = await service.create(_create(inference_params={"featureDefaults": {"a": 1, "b": 1}}))
+            v1_id, listed = model.active_version_id, versions.repository.list_promotions
+
+            async def without_v1(model_id):
+                return [entry for entry in await listed(model_id) if entry.to_version_id != v1_id]
+
+            monkeypatch.setattr(versions.repository, "list_promotions", without_v1)
+            edit = MLModelUpdate(pkl_file_id=_new_file(), inference_params={"featureDefaults": {"a": 5, "b": 1}})
+            await service.update_with_candidate(model.id, edit)
+            v2 = (await _versions(session, model.id))[-1]
+            if corrected:
+                await service.update(model.id, MLModelUpdate(inference_params={"featureDefaults": {"a": 2, "b": 2}}))
+
+            await versions.promote(model.id, v2.id)
+
+            assert model.inference_params == {"featureDefaults": {"a": 5, "b": 2 if corrected else 1}}
 
     @pytest.mark.asyncio
     async def test_a_type_the_file_contradicts_is_refused_and_nothing_is_saved(self, sessions, monkeypatch):  # noqa: F811

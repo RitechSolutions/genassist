@@ -43,6 +43,10 @@ export const defaultFieldTexts = (
 ): Record<string, string> =>
   Object.fromEntries(Object.entries(defaults ?? {}).map(([name, value]) => [name, defaultFieldText(value)]));
 
+/** The text in a feature's field. A feature can be named like something every object has ("constructor"). */
+export const enteredText = (texts: Record<string, string>, feature: string): string =>
+  Object.prototype.hasOwnProperty.call(texts, feature) ? texts[feature] : "";
+
 /** The defaults to save: one per feature whose field is filled in. */
 export const readDefaultFields = (
   features: string[],
@@ -50,7 +54,7 @@ export const readDefaultFields = (
 ): Record<string, FeatureDefault> => {
   const defaults: [string, FeatureDefault][] = [];
   for (const name of features) {
-    const value = readDefaultField(Object.prototype.hasOwnProperty.call(texts, name) ? texts[name] : "");
+    const value = readDefaultField(enteredText(texts, name));
     if (value !== undefined) defaults.push([name, value]);
   }
   return Object.fromEntries(defaults);

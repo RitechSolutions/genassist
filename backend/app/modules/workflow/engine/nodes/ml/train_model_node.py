@@ -3271,11 +3271,14 @@ class TrainModelNode(BaseNode):
                     "the trained file is kept for Promote and no model was changed.",
                     registration_warnings,
                 )
-            if (
-                existing is not None
-                and getattr(existing, "active_version_id", None)
-                and (self._pipeline_run_id() is not None or await _ml_redesign_on())
-            ):
+            has_active = getattr(existing, "active_version_id", None) is not None
+            keep_as_candidate = False
+            if has_active:
+                keep_as_candidate = self._pipeline_run_id() is not None or await _ml_redesign_on()
+            elif existing is not None and await _ml_redesign_on():
+                # Its first version is an uploaded file someone has yet to promote.
+                keep_as_candidate = await ml_service.waiting_upload(existing) is not None
+            if keep_as_candidate:
                 # A retrain keeps its result as a candidate: the model's Active
                 # version, and so what Inference serves, changes only when
                 # someone promotes the version (or its run). Pipeline runs always
@@ -3285,7 +3288,8 @@ class TrainModelNode(BaseNode):
                 # also when the run was given the model (model_id) without being
                 # a pipeline run.
                 # A model with no Active version yet has nothing to keep serving,
-                # so it goes Active below too.
+                # so it goes Active below too, unless an uploaded file waits to be
+                # promoted: a run must not make that choice, nor retire the file.
                 if trained_by is not None and _owner(existing) != _owner_key(trained_by):
                     # A model found by name (one from before nodes owned their
                     # models, or a copy's) becomes this node's, as a retrain that
@@ -3303,8 +3307,12 @@ class TrainModelNode(BaseNode):
                 self._remember_version(version)
                 number = getattr(version, "version_number", None)
                 registration_warnings.append(
-                    f"{f'v{number}' if number else 'The new version'} is a candidate: Inference keeps "
-                    "using the model's Active version until it is promoted."
+                    f"{f'v{number}' if number else 'The new version'} is a candidate: "
+                    + (
+                        "Inference keeps using the model's Active version until it is promoted."
+                        if has_active
+                        else "the model has no Active version, so Inference can't use it until one is promoted."
+                    )
                 )
                 return str(existing.id), resolved_pkl_file_id, None, registration_warnings
             if existing:
