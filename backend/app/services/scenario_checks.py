@@ -881,7 +881,7 @@ def turn_fact(check: Check, targets: Targets, turn: TurnRecord) -> Tuple[Optiona
     if key not in turn.state:
         return False, f"{key} was not set."
     actual = turn.state.get(key)
-    return same_value(actual, check.value), f'{key} was "{_value_text(actual)}".'
+    return _same_state(actual, check.value), f'{key} was "{_value_text(actual)}".'
 
 
 def _value_fact(check: Check, turn: TurnRecord) -> Tuple[Optional[bool], str]:
@@ -1220,6 +1220,18 @@ def same_value(actual: Any, expected: Any) -> bool:
         return float(first) == float(second)
     except ValueError:
         return False
+
+
+def _same_state(actual: Any, expected: Any) -> bool:
+    """same_value, whatever the time a prediction kept in the state was made. The
+    prediction may be kept as an object, or as its JSON text."""
+    if same_value(actual, expected) or same_value(*without_prediction_stamp(actual, expected)):
+        return True
+    kept, wanted = _json_value(actual), _json_value(expected)
+    if kept is None or wanted is None:
+        return False
+    bare, wanted = without_prediction_stamp(kept, wanted)
+    return bare != kept and json_equal(bare, wanted)
 
 
 def _canonical_json(value: Any) -> str:

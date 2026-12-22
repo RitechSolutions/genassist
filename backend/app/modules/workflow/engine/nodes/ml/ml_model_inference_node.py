@@ -1864,13 +1864,14 @@ class MLModelInferenceNode(BaseNode):
             pinned_version = await self._pinned_version(config.get("modelVersionId"), ml_model, ml_service)
             answering_version = pinned_version or await self._active_version(ml_model, ml_service)
             cache_key = None
+            file_warning: Optional[str] = None
             if pinned_version is not None:
                 ml_model = _version_record(ml_model, pinned_version)
                 cache_key = f"{model_id}:{pinned_version.id}"
                 logger.info(
                     "Loading ML model %s (ID: %s), pinned to v%s", ml_model.name, model_id, pinned_version.version_number
                 )
-                await self._ensure_version_file(ml_model, pinned_version)
+                file_warning = await self._ensure_version_file(ml_model, pinned_version)
             else:
                 ml_model = _model_record(ml_model)
                 logger.info("Loading ML model %s (ID: %s)", ml_model.name, model_id)
@@ -1912,6 +1913,8 @@ class MLModelInferenceNode(BaseNode):
                     "so this prediction doesn't say which version answered."
                 )
                 answering_version = None
+            elif file_warning:
+                inference_warnings.append(file_warning)
             model = model_response.get("model", {})
             metadata = _resolve_artifact_metadata(model_response)
             metadata_is_authoritative = bool(metadata)
@@ -2525,7 +2528,10 @@ class MLModelInferenceNode(BaseNode):
         # Pinning serves a version in a running workflow, so it may only pick one
         # that has been through a promotion: a candidate is promoted first, with
         # the promote permission and its checks, never put live by a pin.
-        if version.stage != "active" and not await versions.has_been_active(version):
+        # The model row says which version is Active (a stored stage never does), and
+        # one that went Active before the history was kept has no entry in it.
+        is_active = version.id == ml_model.active_version_id
+        if not is_active and not await versions.has_been_active(version):
             raise AppException(
                 error_key=ErrorKey.ML_MODEL_VERSION_NOT_PROMOTABLE,
                 error_detail=(
@@ -2535,9 +2541,10 @@ class MLModelInferenceNode(BaseNode):
             )
         return version
 
-    async def _ensure_version_file(self, record: Any, version: Any) -> None:
+    async def _ensure_version_file(self, record: Any, version: Any) -> Optional[str]:
         """Find the pinned version's file locally, downloading an uploaded one first.
-        Sets the record's path; nothing is saved on the model."""
+        Sets the record's path; nothing is saved on the model. Returns a warning when
+        the file can't be confirmed as the version's own."""
         path = await local_version_file(record.id, version)
         if path is None:
             raise AppException(
@@ -2547,7 +2554,7 @@ class MLModelInferenceNode(BaseNode):
         record.pkl_file = str(path)
         if version.pkl_file_id:
             # An uploaded file never changes under its id.
-            return
+            return None
         # A local file used in place (a version saved before versions kept their own
         # copy, or one whose copy failed) can be replaced under the same name. The
         # cached copy goes stale with the file, and a file that no longer matches the
@@ -2556,7 +2563,16 @@ class MLModelInferenceNode(BaseNode):
         if record.updated_at is None or changed_at > record.updated_at:
             record.updated_at = changed_at
         expected = getattr(version, "file_sha256", None)
-        if expected and await asyncio.to_thread(file_digest, path) != expected:
+        if not expected:
+            # A version made by the migration has no checksum. A newer date is no proof
+            # that the file was replaced (a copied file gets one too), so it still runs.
+            if version.created_at is not None and changed_at > version.created_at:
+                return (
+                    f"The file of v{version.version_number} of {record.name} is newer than that version and has "
+                    "no saved checksum to confirm it, so it may have been replaced since."
+                )
+            return None
+        if await asyncio.to_thread(file_digest, path) != expected:
             raise AppException(
                 error_key=ErrorKey.ML_MODEL_VERSION_NOT_FOUND,
                 error_detail=(
@@ -2565,6 +2581,7 @@ class MLModelInferenceNode(BaseNode):
                     "follow the Active version."
                 ),
             )
+        return None
 
     async def _ensure_pkl_file(self, ml_model: Any, ml_service: MLModelsService) -> None:
         """

@@ -290,12 +290,12 @@ export const MLModelInferenceDialog: React.FC<
                     {versionOptionLabel(version)}
                   </SelectItem>
                 ))}
-                {values.modelVersionId && versions && !pinnedVersion && (
+                {values.modelVersionId && !pinnedVersion && (
                   <SelectItem value={values.modelVersionId}>
                     {data.modelVersionNumber !== undefined
                       ? `v${data.modelVersionNumber}`
-                      : "Pinned version"}{" "}
-                    · not found
+                      : "Pinned version"}
+                    {versions ? " · not found" : ""}
                   </SelectItem>
                 )}
               </SelectContent>

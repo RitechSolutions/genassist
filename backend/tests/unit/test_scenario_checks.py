@@ -1,5 +1,6 @@
 """Should / Should not checks: the model, sentences and grading, without a run."""
 import asyncio
+import json
 from unittest.mock import AsyncMock
 
 import pytest
@@ -237,6 +238,21 @@ class TestOneTurn:
         item = check(kind="state_equals", key="counter", value="2")
         assert turn_fact(item, Targets(), turn(state={"counter": 2}))[0] is True
         assert turn_fact(item, Targets(), turn(state={})) == (False, "counter was not set.")
+
+    @pytest.mark.parametrize("kept", [json.dumps, lambda rows: rows, str])
+    def test_a_prediction_kept_in_the_state_ignores_when_it_was_made(self, kept):
+        def rows(at, version="v2", result=20):
+            stamp = {"model_version": version, "model_version_id": f"id-{version}", "predicted_at": at}
+            return [{"result": result, "label": None, **(stamp if at else {})}]
+
+        for saved, other_version in ((rows("monday"), False), (rows(None), True)):
+            value = saved if kept(saved) is saved else kept(saved)
+            item = check(kind="state_equals", key="rows", value=json.dumps(value) if value is saved else value)
+            facts = [
+                turn_fact(item, Targets(), turn(state={"rows": kept(found)}))[0]
+                for found in (rows("tuesday"), rows("tuesday", result=10), rows("tuesday", version="v3"))
+            ]
+            assert facts == [True, False, other_version]
 
     def test_values_compare_without_case_or_number_format(self):
         assert same_value(" Refund ", "refund")

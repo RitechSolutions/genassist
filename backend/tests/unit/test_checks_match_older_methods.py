@@ -172,6 +172,61 @@ class TestReplies:
             other_version = "failed" if saved_with_stamp else "passed"
             assert verdicts == [("passed", "passed"), ("failed", "failed"), (other_version, other_version)]
 
+    @pytest.mark.parametrize("written", [str, json.dumps, lambda rows: json.dumps(rows, indent=2, sort_keys=True)])
+    @pytest.mark.parametrize("technique", ["exact_match", "contains", "field_equals", "json_match"])
+    def test_predictions_inside_other_text_ignore_when_they_were_made(self, technique, written):
+        def reply(at, version="v2", result=20):
+            stamp = {"model_version": version, "model_version_id": f"id-{version}", "predicted_at": at}
+            rows = [{"result": result, "label": None, **(stamp if at else {})}]
+            return {"answer" if technique == "json_match" else "message": f"Rows: {written(rows)}, it's done"}
+
+        for saved_at, other_version in (("monday", "failed"), (None, "passed")):
+            saved = reply(saved_at)
+            saved = saved if technique == "json_match" else saved["message"]
+            verdicts = [
+                same(technique, {}, case(expected=saved), trace(turn))
+                for turn in (reply("tuesday"), reply("tuesday", result=10), reply("tuesday", version="v3"))
+            ]
+            assert verdicts == [("passed", "passed"), ("failed", "failed"), (other_version, other_version)]
+
+    @pytest.mark.parametrize("written", [str, json.dumps])
+    def test_a_row_copied_from_an_earlier_output_is_found(self, written):
+        def row(at, version="v2"):
+            stamp = {"model_version": version, "model_version_id": f"id-{version}", "predicted_at": at}
+            return {"result": 20, "label": None, **stamp}
+
+        for copied in (written(row("monday")), written(row("monday")).split(", ", 2)[2]):
+            for turn, verdict in ((row("tuesday"), "passed"), (row("tuesday", version="v3"), "failed")):
+                reply = {"message": f"Rows: {written([row('sunday', version='v1'), turn])}"}
+                assert same("contains", {}, case(expected=copied), trace(reply)) == (verdict, verdict)
+        whole = {"prediction": [20], "prediction_details": [row("tuesday")], **row("tuesday")}
+        assert same("contains", {}, case(expected=str(row("monday"))), trace(whole)) == ("passed", "passed")
+
+    @pytest.mark.parametrize("technique", ["exact_match", "contains", "json_match"])
+    def test_a_pinned_version_retired_since_does_not_change_the_result(self, technique):
+        def output(at, *warnings):
+            stamp = {"model_version": "v1", "model_version_id": "id-v1", "predicted_at": at}
+            return {"prediction": [20], **({"warnings": list(warnings)} if warnings else {}), **stamp}
+
+        retired = "This node is pinned to v1 of Demo, which is retired. It still runs; choose another version."
+        for before, after, verdict in (
+            (output("monday"), output("tuesday", retired), "passed"),
+            (output("monday", retired), output("tuesday"), "passed"),
+            (output("monday", "Defaults used."), output("tuesday", "Defaults used.", retired), "passed"),
+            (output("monday"), output("tuesday", "Defaults used."), "failed"),
+        ):
+            expected = before if technique == "json_match" else str(before)
+            assert same(technique, {}, case(expected=expected), trace(after)) == (verdict, verdict)
+
+    def test_the_time_alone_or_in_other_text_is_still_compared(self):
+        stamp = {"model_version": "v2", "model_version_id": "id", "predicted_at": "tuesday"}
+        reply = {"message": f"Rows: {json.dumps([{'result': 20, **stamp}])}"}
+        assert same("contains", {}, case(expected='"predicted_at": "monday"'), trace(reply)) == ("failed", "failed")
+        other = {"message": 'Rows: [{"a": 1, "predicted_at": "tuesday"}]'}
+        expected = 'Rows: [{"a": 1, "predicted_at": "monday"}]'
+        for technique in ("exact_match", "contains"):
+            assert same(technique, {}, case(expected=expected), trace(other)) == ("failed", "failed")
+
     def test_part_of_a_prediction_is_found_as_before(self):
         stamp = {"model_version": "v2", "model_version_id": "id", "predicted_at": "now"}
         output = {"prediction": [20], "prediction_details": [{"result": 20, "label": None, **stamp}], **stamp}
