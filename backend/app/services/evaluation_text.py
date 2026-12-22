@@ -6,6 +6,8 @@ importing the test-suite service (which imports the rule modules in turn).
 
 from __future__ import annotations
 
+import ast
+import json
 import re
 from typing import Any, Dict, Tuple
 
@@ -86,3 +88,52 @@ def without_prediction_stamp(actual: Any, expected: Any) -> Tuple[Any, Any]:
     for key in actual.keys() & expected.keys():
         actual[key], expected[key] = without_prediction_stamp(actual[key], expected[key])
     return actual, expected
+
+
+def same_output_text(actual: Any, expected: Any) -> bool:
+    """Whether an output reads exactly as the expected text. An output holding predictions
+    is read without their time, and without their version when the expected text has none."""
+    text = reply_text(actual)
+    if text and text == normalize_text(expected):
+        return True
+    saved = _as_structure(expected)
+    if saved is None:
+        return False
+    bare, wanted = without_prediction_stamp(actual, saved)
+    # Only predictions get this second reading; any other text is compared as it is.
+    return bare != actual and normalize_text(bare) == normalize_text(wanted)
+
+
+def output_text_contains(actual: Any, expected: Any) -> bool:
+    """Whether the expected text is in an output, ignoring case, with predictions read
+    as same_output_text reads them."""
+    wanted = normalize_text(expected).casefold()
+    if wanted in reply_text(actual).casefold() or same_output_text(actual, expected):
+        return True
+    bare = _bare_predictions(actual)
+    return bare != actual and wanted in reply_text(bare).casefold()
+
+
+def _bare_predictions(value: Any) -> Any:
+    if isinstance(value, list):
+        return [_bare_predictions(item) for item in value]
+    if not isinstance(value, dict):
+        return value
+    stamp = _PREDICTION_STAMP if _PREDICTION_STAMP <= value.keys() else frozenset()
+    return {key: _bare_predictions(item) for key, item in value.items() if key not in stamp}
+
+
+def _as_structure(value: Any) -> Any:
+    """The object or list a value is, or that its text writes as JSON or as an output is shown."""
+    if isinstance(value, list) or (isinstance(value, dict) and not isinstance(value.get("value", value.get("text")), str)):
+        return value
+    text = normalize_text(value)
+    if text[:1] not in ("{", "["):
+        return None
+    for read in (json.loads, ast.literal_eval):
+        try:
+            found = read(text)
+        except (ValueError, SyntaxError, TypeError, MemoryError, RecursionError):
+            continue
+        return found if isinstance(found, (dict, list)) else None
+    return None

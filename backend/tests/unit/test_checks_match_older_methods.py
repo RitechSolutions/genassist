@@ -4,6 +4,7 @@ The older methods grade as the runner graded them. Their checks come from the co
 the same turn, read as the run reads it.
 """
 import asyncio
+import json
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, patch
 
@@ -146,6 +147,42 @@ class TestReplies:
             assert same("json_match", {}, case(expected=expected), wrong) == ("failed", "failed")
         newer = trace(output("tuesday", version="v3"))
         assert same("json_match", {}, case(expected=output("monday")), newer) == ("failed", "failed")
+
+    @pytest.mark.parametrize("written", [str, json.dumps])
+    @pytest.mark.parametrize("saved_with_stamp", [True, False])
+    @pytest.mark.parametrize("technique, field", [
+        ("exact_match", None), ("contains", None), ("field_equals", None),
+        ("field_equals", "outputs"), ("field_equals", "outputs.prediction_details"),
+    ])
+    def test_text_checks_of_a_prediction_ignore_when_it_was_made(self, technique, field, saved_with_stamp, written):
+        def output(at, version="v2", result=20):
+            stamp = {"model_version": version, "model_version_id": f"id-{version}", "predicted_at": at}
+            stamp = stamp if saved_with_stamp or at != "monday" else {}
+            return {"prediction": [result], "prediction_details": [{"result": result, **stamp}], **stamp}
+
+        saved = output("monday")
+        saved = written(saved["prediction_details"] if field == "outputs.prediction_details" else saved)
+        typed = {"field": field, "expected": saved} if technique == "field_equals" else {}
+        # Against the expected reply, and against a value typed into the method.
+        for config in ({key: value for key, value in typed.items() if key != "expected"}, typed):
+            verdicts = [
+                same(technique, config, case(expected=saved), trace(turn))
+                for turn in (output("tuesday"), output("tuesday", result=10), output("tuesday", version="v3"))
+            ]
+            other_version = "failed" if saved_with_stamp else "passed"
+            assert verdicts == [("passed", "passed"), ("failed", "failed"), (other_version, other_version)]
+
+    def test_part_of_a_prediction_is_found_as_before(self):
+        stamp = {"model_version": "v2", "model_version_id": "id", "predicted_at": "now"}
+        output = {"prediction": [20], "prediction_details": [{"result": 20, "label": None, **stamp}], **stamp}
+        for expected, verdict in (("[{'result': 20, 'label': None}]", "passed"), ("[{'result': 10", "failed")):
+            assert same("contains", {}, case(expected=expected), trace(output)) == (verdict, verdict)
+
+    @pytest.mark.parametrize("technique", ["exact_match", "contains"])
+    def test_an_output_without_predictions_is_compared_as_it_is(self, technique):
+        output = {"answer": 1, "predicted_at": "tuesday"}
+        expected = str({"answer": 1, "predicted_at": "monday"})
+        assert same(technique, {}, case(expected=expected), trace(output)) == ("failed", "failed")
 
     def test_json_match_tells_true_from_one(self):
         # Python took True for 1; the check does not, which is stricter.
