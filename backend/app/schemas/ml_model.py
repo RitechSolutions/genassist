@@ -323,6 +323,9 @@ class MLModelEvaluationRead(BaseModel):
         default=None, description="How the newest finished pipeline run ended. None when none has finished."
     )
     last_run_ended_at: Optional[datetime] = None
+    last_trained_at: Optional[datetime] = Field(
+        default=None, description="When any of its versions was last trained. None when no training date was recorded."
+    )
     other_versions: list[MLModelOtherVersionRead] = Field(
         default_factory=list,
         description="Newest first, the versions that could be made live: open candidates, and retired ones with scores.",

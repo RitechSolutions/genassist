@@ -1968,6 +1968,21 @@ class TestEvaluations:
         ]
 
     @pytest.mark.asyncio
+    async def test_the_last_training_counts_versions_that_are_not_offered(self, sessions):
+        """An edit gets a higher number without a training; a retired version without scores was still trained."""
+        later = self.OLD + timedelta(days=30)
+        async with sessions() as session:
+            model = await self._model(
+                session,
+                {"created_at": self.OLD},
+                {"stage": "retired", "created_at": later},
+                {"source": "edit", "created_at": later + timedelta(days=30)},
+                active=1,
+            )
+            result = await self._evaluation(session, model)
+        assert (result.trained_at, result.last_trained_at) == (self.OLD, later)
+
+    @pytest.mark.asyncio
     async def test_a_model_without_versions_is_listed_and_a_deleted_one_is_not(self, sessions):
         async with sessions() as session:
             empty, deleted = await self._model(session), await self._model(session)

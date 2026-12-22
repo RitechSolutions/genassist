@@ -593,6 +593,7 @@ class MLModelVersionsService:
                 "model_id": model_id,
                 "last_run_status": status,
                 "last_run_ended_at": ended_at,
+                "last_trained_at": max(filter(None, map(_trained_at, filter(_can_go_live, versions))), default=None),
                 "other_versions": [
                     {
                         "version_number": v.version_number,

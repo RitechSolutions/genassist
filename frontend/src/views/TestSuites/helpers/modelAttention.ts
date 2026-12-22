@@ -140,13 +140,14 @@ export function evaluateModel(source: MLModelEvaluation, now: Date = new Date())
         )
       : undefined;
   // The version named above is the one to review. Only a candidate that wasn't in that choice, for
-  // having no baseline, is also named, if it could replace the live version and scores better.
-  const candidate = best(
-    options.filter(
-      (v) => v.is_candidate && (!withBaseline || (v.same_target && !v.comparison && scoresWorse(withBaseline, v, true)))
-    ),
-    scores.taskType
-  )?.version_number;
+  // having no baseline, is also named, if it could replace the live version and scores better. Next
+  // to a retired version, one whose scores can't be compared is still waiting too.
+  const worthNaming = (v: Option): boolean => {
+    if (!withBaseline) return true;
+    if (!v.same_target || v.comparison) return false;
+    return withBaseline.is_candidate ? scoresWorse(withBaseline, v, true) : !scoresWorse(v, withBaseline, true);
+  };
+  const candidate = best(options.filter((v) => v.is_candidate && worthNaming(v)), scores.taskType)?.version_number;
 
   const serious: AttentionReason[] = [];
   const warnings: AttentionReason[] = [];
@@ -192,12 +193,17 @@ export function evaluateModel(source: MLModelEvaluation, now: Date = new Date())
     }
   }
   if (knownSince && daysSince(knownSince, now) >= STALE_AFTER_DAYS) {
+    // It may have been retrained since, with the result waiting or scoring worse.
+    const lastTrained = source.last_trained_at;
+    const retrained = lastTrained !== null && new Date(lastTrained) > new Date(knownSince);
     const atLeast = trainedAt ? "" : "at least ";
-    const age = `${atLeast}${formatModelAge(knownSince, now)}`;
-    // It may well be retrained regularly, with the results waiting or scoring worse.
-    if (liveVersion !== null && source.other_versions.some((v) => v.version_number > liveVersion)) {
-      addWarning(`The live version is ${age} old`, "Check the newer versions before retraining.");
+    if (retrained && daysSince(lastTrained, now) < STALE_AFTER_DAYS) {
+      addWarning(
+        `The live version is ${atLeast}${formatModelAge(knownSince, now)} old`,
+        "Check the newer versions before retraining."
+      );
     } else {
+      const age = retrained ? formatModelAge(lastTrained, now) : `${atLeast}${formatModelAge(knownSince, now)}`;
       addWarning(`Not retrained for ${age}`, "Retrain on recent data.");
     }
   }

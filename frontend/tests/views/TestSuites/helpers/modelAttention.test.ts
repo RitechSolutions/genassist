@@ -21,6 +21,7 @@ const source = (over: Partial<MLModelEvaluation> = {}): MLModelEvaluation => ({
   file_added_at: "2026-12-10T12:00:00Z",
   last_run_status: null,
   last_run_ended_at: null,
+  last_trained_at: null,
   other_versions: [],
   file_known_since: over.trained_at ?? "2026-12-10T12:00:00Z",
   ...over,
@@ -117,6 +118,15 @@ describe("evaluateModel", () => {
       expect(evaluateModel(source({ training_metrics: live, other_versions }), now).attention.map((a) => a.action)).toEqual([useV3]);
     });
 
+    it("still mentions a waiting candidate without scores next to a retired version", () => {
+      const live = { mse: 196, rmse: 14 };
+      const other_versions = [other(6, {}), other(3, scores(8), { is_candidate: false })];
+      expect(evaluateModel(source({ training_metrics: live, other_versions }), now).attention.map((a) => a.title)).toEqual([
+        "v2 has no baseline score",
+        "v6 is waiting for review",
+      ]);
+    });
+
     it("doesn't point to one that predicts something else", () => {
       expect(actions(other(3, scores(5), { is_candidate: false, same_target: false }))).toEqual([retrain]);
     });
@@ -204,12 +214,17 @@ describe("evaluateModel", () => {
     expect(titles({ other_versions: [other(3, plain, { same_target: false })] })).toEqual(["v3 is waiting for review"]);
   });
 
-  it("doesn't call a model with newer versions not retrained", () => {
-    const old = { trained_at: "2026-01-01T00:00:00Z", file_known_since: "2026-01-01T00:00:00Z" };
-    expect(titles(old)[0]).toMatch(/^Not retrained for /);
-    const [reason] = evaluateModel(source({ ...old, other_versions: [other(9, scores(9))] }), now).attention;
-    expect(reason.title).toMatch(/^The live version is .+ old$/);
-    expect(reason.action).toBe("Check the newer versions before retraining.");
+  it("tells an old live version from a model that isn't retrained", () => {
+    const ago = (days: number) => new Date(now.getTime() - days * 86_400_000).toISOString();
+    const warnings = (over: Partial<MLModelEvaluation>) =>
+      evaluateModel(source({ trained_at: ago(300), file_known_since: ago(300), ...over }), now).attention;
+    expect(warnings({ last_trained_at: ago(5) })).toEqual([
+      { level: "warning", title: "The live version is 9 months old", action: "Check the newer versions before retraining." },
+    ]);
+    expect(warnings({ last_trained_at: ago(130) })[0].title).toBe("Not retrained for 4 months");
+    for (const last_trained_at of [ago(300), null]) {
+      expect(warnings({ last_trained_at, other_versions: [other(9, scores(9))] })[0].title).toBe("Not retrained for 9 months");
+    }
   });
 
   it("gives a lower bound for the age when the training date wasn't recorded", () => {

@@ -118,6 +118,8 @@ export interface MLModelEvaluation {
   // The newest finished pipeline run.
   last_run_status: "completed" | "failed" | null;
   last_run_ended_at: string | null;
+  // The newest training of any version, live or not.
+  last_trained_at: string | null;
   // Newest first: open candidates, and retired versions with scores.
   other_versions: MLModelOtherVersion[];
 }

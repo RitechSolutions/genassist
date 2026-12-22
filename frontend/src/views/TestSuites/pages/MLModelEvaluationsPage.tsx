@@ -404,13 +404,23 @@ const MLModelEvaluationsPage: React.FC = () => {
             </Button>
           </div>
         ) : gradeByBaseline ? (
-          <ModelEvaluationsTable
-            models={filteredModels}
-            evaluations={evaluations}
-            selectedIds={selectedIds}
-            onToggle={toggleSelected}
-            onDelete={setModelPendingDelete}
-          />
+          <>
+            {evaluationsQuery.isError && (
+              <div className="flex items-center justify-between gap-3 border-b px-6 py-3" role="alert">
+                <p className="text-sm text-destructive">Couldn't refresh the evaluations. These may be out of date.</p>
+                <Button variant="outline" size="sm" onClick={() => void evaluationsQuery.refetch()}>
+                  Try again
+                </Button>
+              </div>
+            )}
+            <ModelEvaluationsTable
+              models={filteredModels}
+              evaluations={evaluations}
+              selectedIds={selectedIds}
+              onToggle={toggleSelected}
+              onDelete={setModelPendingDelete}
+            />
+          </>
         ) : (
           <div className="overflow-x-auto">
             <table className="w-full text-sm">
