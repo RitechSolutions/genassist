@@ -139,9 +139,11 @@ export function evaluateModel(source: MLModelEvaluation, now: Date = new Date())
           scores.taskType
         )
       : undefined;
-  // A candidate named above is the one to review, unless another one scores better.
+  // A candidate named above is the one to review. Only one that wasn't in that choice, for
+  // having no baseline, is also named, if it could replace the live version and scores better.
+  const named = withBaseline?.is_candidate ? withBaseline : null;
   const candidate = best(
-    options.filter((v) => v.is_candidate && (!withBaseline?.is_candidate || scoresWorse(withBaseline, v, v.same_target))),
+    options.filter((v) => v.is_candidate && (!named || (v.same_target && !v.comparison && scoresWorse(named, v, true)))),
     scores.taskType
   )?.version_number;
 

@@ -100,6 +100,17 @@ describe("evaluateModel", () => {
       ]);
     });
 
+    it("mentions no second candidate that predicts something else or has a baseline too", () => {
+      const by = (rmse: number, baseline: number, method: string) => ({ mse: rmse * rmse, rmse, baseline: { rmse: baseline, method } });
+      const actionsFor = (...other_versions: MLModelOtherVersion[]) =>
+        evaluateModel(source({ training_metrics: { mse: 196, rmse: 14 }, other_versions }), now).attention.map((a) => a.action);
+      const useV4 = "v4 has one. Compare them, then make v4 live.";
+      const v4 = other(4, by(8, 10, "average"));
+      expect(actionsFor(other(5, by(2, 5, "average"), { same_target: false }), v4)).toEqual([useV4]);
+      expect(actionsFor(other(5, { mse: 4, rmse: 2 }, { same_target: false }), v4)).toEqual([useV4]);
+      expect(actionsFor(v4, other(3, by(9, 18, "average")), other(1, by(10, 12, "same_time_last_week")))).toEqual([useV4]);
+    });
+
     it("doesn't point to one that predicts something else", () => {
       expect(actions(other(3, scores(5), { is_candidate: false, same_target: false }))).toEqual([retrain]);
     });
