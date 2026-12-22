@@ -37,12 +37,21 @@ DEFAULT_FOLDS = 5
 MIN_ROWS_PER_FOLD = 2
 # Scoring must not make a long training run much longer: at most this many
 # rows are cross-validated (a sample, or the latest rows of time-based data),
-# and no new fold starts after this many seconds. The folds already scored
-# are kept.
+# and no fold starts that isn't expected to end within this many seconds. The
+# folds already scored are kept.
 MAX_ROWS = 20_000
 # Carries each row's date through the row cap; never a feature.
 _DATE_COLUMN = "__cross_validation_date__"
 TIME_BUDGET_SECONDS = 600
+# The model is saved after it is scored, so scoring leaves this much of the
+# task's time limit for that.
+SAVE_RESERVE_SECONDS = 300
+
+# Why a model has no cross-validation scores, as told in the run's warnings.
+TOO_FEW_ROWS = "there are too few training rows"
+TOO_FEW_DATES = "the training rows have too few different dates for time-ordered folds (after any gap)"
+OUT_OF_TIME = "training folds of this model would take too long"
+FOLDS_FAILED = "its folds failed; the training log says why"
 
 
 def _splitter(
@@ -59,13 +68,11 @@ def _splitter(
     return KFold(n_splits=folds, shuffle=True, random_state=random_seed)
 
 
-def _time_folds(dates: pd.Series, folds: int, gap_days: Optional[float]) -> Optional[list]:
+def _time_folds(dates: pd.Series, folds: int, gap_days: Optional[float]) -> list:
     """Time-ordered folds over the rows' dates: rows that share a date stay in one
     fold, and training rows dated within gap_days before a fold's first date are
-    left out, as the time-based validation split does. None when a row has no date."""
+    left out, as the time-based validation split does. Every row must have a date."""
     dates = pd.to_datetime(dates, errors="coerce").reset_index(drop=True)
-    if dates.isna().any():
-        return None
     unique_dates = np.sort(dates.unique())
     folds = min(folds, len(unique_dates) - 1)
     if folds < 2:
@@ -113,8 +120,10 @@ def score_by_cross_validation(
     max_folds: int = DEFAULT_FOLDS,
     row_dates: Optional[pd.Series] = None,
     gap_days: Optional[float] = None,
-) -> Optional[Dict[str, Any]]:
-    """Cross-validation scores for model on X and y, with how they were made, or None when they can't be made.
+    fit_seconds: Optional[float] = None,
+    seconds_left: Optional[float] = None,
+) -> Dict[str, Any]:
+    """Cross-validation scores for model on X and y, with how they were made, or the reason they can't be made.
 
     Args:
         model: The fitted model; only its type and parameters are used.
@@ -130,15 +139,21 @@ def score_by_cross_validation(
             the target's real units, as a validation split's are.
         max_folds: The most folds to use.
         row_dates: For time-based data, each row's date (in the order of X): folds
-            follow the dates, so rows sharing a date stay together.
+            follow the dates, so rows sharing a date stay together. A row with no
+            date can't be placed in time and is left out.
         gap_days: For time-based data with row_dates, the days of training rows
             left out before each fold, as the validation split's gap.
+        fit_seconds: How long fitting the model on every row took, to tell
+            whether a fold still fits in the time left.
+        seconds_left: What is left of the running task's time limit.
 
     Returns:
         {"metrics": the same metrics a validation split gives, "scoring": {"method",
-        "folds" (the folds scored), and "rows" when only some rows were used}},
-        or None. A fold that fails (for example, its training rows miss a class
-        the model needs) is left out; fewer than 2 folds scored gives None.
+        "folds" (the folds scored), and "rows" when only some rows were used},
+        "undated_rows": the rows left out for having no date}, or {"reason": why
+        there are no scores}. A fold that fails (for example, its training rows
+        miss a class the model needs) is left out; fewer than 2 folds scored
+        gives no scores.
     """
     X = X.reset_index(drop=True)
     y = pd.Series(np.asarray(y)).reset_index(drop=True)
@@ -153,9 +168,16 @@ def score_by_cross_validation(
         else None
     )
     all_rows = len(X)
+    undated_rows = 0
     if dates is not None:
+        dates = pd.to_datetime(dates, errors="coerce")
+        dated = dates.notna()
+        undated_rows = int((~dated).sum())
+        if undated_rows:
+            X, y, dates = (values[dated].reset_index(drop=True) for values in (X, y, dates))
+            baseline = baseline[dated].reset_index(drop=True) if baseline is not None else None
         # In date order, so the row cap keeps the latest rows.
-        order = np.argsort(pd.to_datetime(dates, errors="coerce").to_numpy(), kind="stable")
+        order = np.argsort(dates.to_numpy(), kind="stable")
         X = X.assign(**{_DATE_COLUMN: dates}).iloc[order].reset_index(drop=True)
         y = y.iloc[order].reset_index(drop=True)
         baseline = baseline.iloc[order].reset_index(drop=True) if baseline is not None else None
@@ -166,21 +188,34 @@ def score_by_cross_validation(
     folds = fold_count(len(X), max_folds)
     if not folds:
         logger.info("Too few rows (%d) to score the model by cross-validation", len(X))
-        return None
+        return {"reason": TOO_FEW_DATES if undated_rows else TOO_FEW_ROWS}
 
     predicted_rows: list[np.ndarray] = []
     predictions: list[np.ndarray] = []
     started = time.monotonic()
+    budget = TIME_BUDGET_SECONDS
+    if seconds_left is not None:
+        budget = min(budget, seconds_left - SAVE_RESERVE_SECONDS)
     try:
-        splits = _time_folds(dates, folds, gap_days) if dates is not None else None
-        if splits is None:
+        if dates is not None:
+            splits = _time_folds(dates, folds, gap_days)
+            if len(splits) < 2:
+                return {"reason": TOO_FEW_DATES}
+        else:
             splits = list(_splitter(is_classification, is_time_based, y, folds, random_seed).split(X, y))
     except Exception as split_error:
         logger.warning(f"Could not split the rows for cross-validation: {split_error}")
-        return None
+        return {"reason": FOLDS_FAILED}
+    # A running fit can't be stopped, so a fold only starts when it should end in time.
+    seconds_per_row = (fit_seconds or 0) / all_rows
+    out_of_time = False
     for fold, (train_index, test_index) in enumerate(splits, start=1):
-        if predicted_rows and time.monotonic() - started > TIME_BUDGET_SECONDS:
+        fold_started = time.monotonic()
+        # One fold gives no scores, so the first must leave time for a second.
+        needed = max(1, 2 - len(predicted_rows)) * seconds_per_row * len(train_index)
+        if fold_started - started + needed > budget:
             logger.info("Cross-validation stopped after %d of %d folds (time budget)", fold - 1, len(splits))
+            out_of_time = True
             break
         try:
             fold_model = clone(model)
@@ -189,11 +224,12 @@ def score_by_cross_validation(
         except Exception as fold_error:  # the other folds still score the model
             logger.warning(f"Cross-validation fold {fold} could not be scored: {fold_error}")
             continue
+        seconds_per_row = (time.monotonic() - fold_started) / len(train_index)
         predicted_rows.append(test_index)
         predictions.append(fold_predictions)
     if len(predicted_rows) < 2:
         logger.warning("Fewer than 2 cross-validation folds could be scored; the model is not scored")
-        return None
+        return {"reason": OUT_OF_TIME if out_of_time else FOLDS_FAILED}
 
     rows = np.concatenate(predicted_rows)
     y_pred = np.concatenate(predictions)
@@ -206,8 +242,8 @@ def score_by_cross_validation(
         metrics = baselines.score_predictions(y_true, y_pred, is_classification)
     except Exception as score_error:
         logger.warning(f"Could not score the cross-validation predictions: {score_error}")
-        return None
+        return {"reason": FOLDS_FAILED}
     scoring: Dict[str, Any] = {"method": CROSS_VALIDATION, "folds": len(predicted_rows)}
     if len(X) < all_rows:
         scoring["rows"] = len(X)
-    return {"metrics": metrics, "scoring": scoring}
+    return {"metrics": metrics, "scoring": scoring, "undated_rows": undated_rows}

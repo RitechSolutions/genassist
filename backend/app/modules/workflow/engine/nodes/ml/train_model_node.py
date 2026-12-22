@@ -10,6 +10,7 @@ import os
 import pickle
 from pathlib import Path
 import re
+import time
 from typing import Any, Dict, List, Optional
 from uuid import UUID
 
@@ -45,6 +46,7 @@ from sklearn.preprocessing import (
 from app.core.exceptions.error_messages import ErrorKey
 from app.core.exceptions.exception_classes import AppException
 from app.core.project_path import DATA_VOLUME
+from app.core.utils import task_deadline
 from app.core.utils.uuid_utils import coerce_uuid
 from app.modules.workflow.engine.base_node import BaseNode
 from app.modules.workflow.engine.nodes.ml import baselines
@@ -914,13 +916,16 @@ class TrainModelNode(BaseNode):
             # both splits; removal drops training rows only. This must run
             # before imputation/encoding/scaling below since it can change
             # which rows/values those steps see.
+            outlier_rows_removed = 0
             if outlier_handling:
+                rows_before_outliers = len(X_train)
                 X_train, y_train, X_val, y_val, baseline_train, baseline_val, outlier_warnings = (
                     self._handle_outliers(
                         X_train, y_train, X_val, y_val, outlier_handling, baseline_train, baseline_val
                     )
                 )
                 dropped_row_warnings.extend(outlier_warnings)
+                outlier_rows_removed = rows_before_outliers - len(X_train)
 
             # Apply per-column missing-value overrides (drop_column/drop_rows/
             # impute_*). Fill values are computed from the training split
@@ -1192,6 +1197,7 @@ class TrainModelNode(BaseNode):
             # Both run in a worker thread so a long fit never blocks the event
             # loop, and use at most ML_TRAINING_MAX_CORES cores.
             search_metadata = None
+            fit_started = time.monotonic()
             if hyperparameter_optimization != "none":
                 # Checks that need the task and the training split (e.g. a
                 # scoring metric of the wrong kind), even when there is nothing
@@ -1255,6 +1261,10 @@ class TrainModelNode(BaseNode):
             # target (y_val_actual) with predictions reconstructed via
             # baseline_val, so reported metrics are comparable to a model
             # trained directly on the real-unit target.
+            fit_seconds = time.monotonic() - fit_started
+            if optimization_result is not None:
+                # One model of the search, which trains several at a time.
+                fit_seconds *= min(1.0, hpo_module.training_cores() / max(search_plan["fits"], 1))
             metrics = {}
             if X_val is not None and y_val is not None:
                 training_progress.report("evaluating", "Evaluating on the validation split", 85)
@@ -1289,8 +1299,10 @@ class TrainModelNode(BaseNode):
                     reconstruct_baseline=baseline_train if target_transform is not None else None,
                     row_dates=row_dates.reindex(train_row_ids) if row_dates is not None else None,
                     gap_days=split_gap_days,
+                    fit_seconds=fit_seconds,
+                    seconds_left=task_deadline.seconds_left(),
                 )
-                if cv_result:
+                if "metrics" in cv_result:
                     metrics = cv_result["metrics"]
                     scoring = cv_result["scoring"]
                     if optimization_result is not None:
@@ -1307,14 +1319,19 @@ class TrainModelNode(BaseNode):
                         + (", the same rows its parameters were tuned on" if scoring.get("tuned") else "")
                         + ". Set a Validation Split to score it on rows it wasn't trained on."
                     )
+                    if cv_result["undated_rows"]:
+                        scoring_warning += (
+                            f" {cv_result['undated_rows']:,} row(s) with no date were left out of the scoring."
+                        )
+                    if outlier_rows_removed:
+                        scoring_warning += (
+                            f" The {outlier_rows_removed:,} row(s) removed as outliers weren't scored either, "
+                            "so the scores can look better than on new data."
+                        )
                 else:
-                    too_few_rows = not cross_validation.fold_count(min(len(X_train), cross_validation.MAX_ROWS))
                     scoring_warning = (
-                        "No validation rows, and too few training rows to score the model by "
-                        "cross-validation, so this version has no scores."
-                        if too_few_rows
-                        else "No validation rows, and the model couldn't be scored by cross-validation "
-                        "(its folds failed; the training log says why), so this version has no scores."
+                        "No validation rows, and the model couldn't be scored by cross-validation "
+                        f"({cv_result['reason']}), so this version has no scores."
                     )
 
             # A naive forecast scored on the same validation rows (GEN-81,

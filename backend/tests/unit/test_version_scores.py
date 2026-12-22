@@ -243,7 +243,8 @@ def test_time_folds_keep_shared_dates_together_and_leave_the_gap_out():
 
 @pytest.mark.asyncio
 async def test_a_run_whose_folds_all_fail_says_so_and_not_that_it_had_too_few_rows(tmp_path, registered, monkeypatch):
-    monkeypatch.setattr(cross_validation, "score_by_cross_validation", lambda *args, **kwargs: None)
+    monkeypatch.setattr(cross_validation, "score_by_cross_validation", lambda *args, **kwargs: {"reason": cross_validation.FOLDS_FAILED}
+    )
 
     result = await _train(tmp_path, _regression_rows(), validationSplit=0)
 
@@ -291,8 +292,85 @@ def test_no_fold_starts_after_the_time_budget(monkeypatch):
     X = pd.DataFrame({"x": np.arange(50, dtype=float)})
     y = 2 * X["x"]
 
-    # One fold is scored, then the budget stops it: too few folds to keep.
-    assert cross_validation.score_by_cross_validation(LinearRegression(), X, y, is_classification=False) is None
+    scored = cross_validation.score_by_cross_validation(LinearRegression(), X, y, is_classification=False)
+    assert scored == {"reason": cross_validation.OUT_OF_TIME}
+
+
+@pytest.mark.parametrize(
+    ("fit_seconds", "seconds_left", "scores"),
+    [
+        (1, None, True),  # outside a task
+        (200, 7200, True),
+        (400, 7200, False),  # two folds take longer than the budget
+        (100, 420, False),  # not enough left once saving has its share
+        (0.01, 200, False),  # only the time saving needs is left
+    ],
+)
+def test_no_fold_starts_that_would_not_end_in_time(fit_seconds, seconds_left, scores):
+    from sklearn.linear_model import LinearRegression
+
+    X = pd.DataFrame({"x": np.arange(50, dtype=float)})
+    scored = cross_validation.score_by_cross_validation(
+        LinearRegression(), X, 2 * X["x"], is_classification=False, fit_seconds=fit_seconds, seconds_left=seconds_left
+    )
+    assert ("metrics" in scored) is scores
+    assert scores or scored["reason"] == cross_validation.OUT_OF_TIME
+
+
+def test_a_task_with_a_time_limit_tells_what_is_left_of_it():
+    from app.core.utils.task_deadline import seconds_left
+    from app.tasks.base import run_async_in_celery
+
+    async def left():
+        return seconds_left()
+
+    assert 50 < run_async_in_celery(left(), timeout=60) <= 60
+    assert run_async_in_celery(left()) is None
+    assert seconds_left() is None
+
+
+def test_rows_with_no_date_are_left_out_and_the_gap_still_applies():
+    days = np.arange(60)
+    X = pd.DataFrame({"day": days.astype(float)})
+    dates = pd.Series(pd.Timestamp("2025-01-01") + pd.to_timedelta(days, unit="D"))
+    dates[[5, 30, 59]] = pd.NaT
+    seen: list = []
+
+    scored = cross_validation.score_by_cross_validation(
+        _RecordsFolds(seen), X, pd.Series(days, dtype=float), is_classification=False, is_time_based=True,
+        row_dates=dates, gap_days=3,
+    )
+
+    assert scored["scoring"] == {"method": "cross_validation", "folds": 5, "rows": 57}
+    assert scored["undated_rows"] == 3
+    for train_days, test_days in seen:
+        assert max(train_days) < min(test_days) - 3
+        assert not {5, 30, 59} & (train_days | test_days)
+
+
+@pytest.mark.parametrize("gap_days", [0, 100])
+def test_too_few_dates_is_told_apart_from_failed_folds(gap_days):
+    from sklearn.linear_model import LinearRegression
+
+    days = np.arange(60) % (2 if gap_days == 0 else 30)
+    X = pd.DataFrame({"x": np.arange(60, dtype=float)})
+    scored = cross_validation.score_by_cross_validation(
+        LinearRegression(), X, X["x"], is_classification=False, is_time_based=True, gap_days=gap_days,
+        row_dates=pd.Series(pd.Timestamp("2025-01-01") + pd.to_timedelta(days, unit="D")),
+    )
+    assert scored == {"reason": cross_validation.TOO_FEW_DATES}
+
+
+@pytest.mark.asyncio
+async def test_the_warning_says_that_removed_outliers_and_undated_rows_were_not_scored(tmp_path, registered):
+    df = _regression_rows()
+    df.loc[3, "x"] = 500.0
+    remove = [{"columnName": "x", "strategy": "remove_outliers", "method": "iqr"}]
+
+    result = await _train(tmp_path, df, validationSplit=0, outlierHandling=remove)
+
+    (warning,) = [w for w in result["warnings"] if "cross-validation" in w]
+    assert "removed as outliers weren't scored" in warning
 
 
 def test_fold_count_uses_fewer_folds_for_few_rows():
