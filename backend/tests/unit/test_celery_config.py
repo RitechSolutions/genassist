@@ -160,6 +160,18 @@ def test_frequent_scheduled_ticks_expire_before_the_next_one(celery_conf):
         assert entry["options"]["expires"] < entry["schedule"], name
 
 
+def test_transcriptions_fire_hourly_and_file_imports_every_quarter_hour(celery_conf):
+    beat = celery_conf.beat_schedule or {}
+    for name, minutes in (
+        ("transcribe-s3-files", {0}),
+        ("transcribe-audio-files-from-smb", {0}),
+        ("import-s3-files", {0, 15, 30, 45}),
+        ("import-sharepoint-files-to-kb", {0, 15, 30, 45}),
+    ):
+        schedule = beat[name]["schedule"]
+        assert (schedule.minute, schedule.hour) == (minutes, set(range(24))), name
+
+
 def test_redelivery_delay_sits_between_task_timeout_and_reconciler(celery_conf):
     """Redelivery must never duplicate a running 2h job, and must precede the reconciler"""
     two_hours = 2 * 60 * 60
