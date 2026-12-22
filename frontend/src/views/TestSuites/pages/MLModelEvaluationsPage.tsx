@@ -27,6 +27,7 @@ import {
   BaselineMetrics,
   baselineScoreText,
   rankingMetric,
+  compareByBaseline,
   compareToBaseline,
   describeBaseline,
 } from "@/views/TestSuites/helpers/baselineGrade";
@@ -232,11 +233,8 @@ const MLModelEvaluationsPage: React.FC = () => {
           .sort((a, b) => {
             if (a.taskType !== b.taskType) return a.taskType.localeCompare(b.taskType);
             if (gradeByBaseline) {
-              // Improvement over each model's own baseline compares across
-              // datasets; models without one come last.
-              const ai = a.comparison?.improvement ?? Number.NEGATIVE_INFINITY;
-              const bi = b.comparison?.improvement ?? Number.NEGATIVE_INFINITY;
-              if (ai !== bi) return bi - ai;
+              const byBaseline = compareByBaseline(a, b);
+              if (byBaseline !== 0) return byBaseline;
             }
             return b.score - a.score;
           });

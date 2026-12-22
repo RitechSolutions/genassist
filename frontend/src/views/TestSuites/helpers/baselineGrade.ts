@@ -108,6 +108,24 @@ export function compareToBaseline(
   return null;
 }
 
+export interface RankableModel {
+  taskType: MLTaskType;
+  metrics: ModelMetrics;
+  comparison: BaselineComparison | null;
+}
+
+/** Best first, for models of one task type. Improvement over each model's own
+ * baseline compares across datasets; models without one come last. Ties go to
+ * the score the rankings show, so the order never contradicts the column. */
+export function compareByBaseline(a: RankableModel, b: RankableModel): number {
+  const improvementA = a.comparison?.improvement ?? Number.NEGATIVE_INFINITY;
+  const improvementB = b.comparison?.improvement ?? Number.NEGATIVE_INFINITY;
+  if (improvementA !== improvementB) return improvementB - improvementA;
+  const shownA = a.metrics[rankingMetric(a.taskType)] ?? Number.NEGATIVE_INFINITY;
+  const shownB = b.metrics[rankingMetric(b.taskType)] ?? Number.NEGATIVE_INFINITY;
+  return shownA === shownB ? 0 : shownB - shownA;
+}
+
 const isRecord = (value: unknown): value is Record<string, unknown> =>
   typeof value === "object" && value !== null && !Array.isArray(value);
 
