@@ -18,6 +18,26 @@ export function describeBaseline(baseline: BaselineMetrics): string {
   return baseline.reason ? `${label}, because ${baseline.reason}` : label;
 }
 
+/** The score the rankings show next to the baseline's. It has to agree with the
+ * grade: accuracy is what classifiers are graded on (F1 can move the other way
+ * on uneven classes), and R² orders models as RMSE does on the same rows. */
+export function rankingMetric(taskType: MLTaskType): "accuracy" | "r2_score" {
+  return taskType === "classification" ? "accuracy" : "r2_score";
+}
+
+/** The baseline's own value for a score, to show next to the model's (GEN-99),
+ * e.g. "Baseline 0.9100"; a dash when this baseline has no such score. Null when
+ * there is nothing to show: no baseline, or the model has no such score itself. */
+export function baselineScoreText(
+  metrics: ModelMetrics,
+  baseline: BaselineMetrics | undefined,
+  metric: keyof ModelMetrics
+): string | null {
+  if (!baseline || metrics[metric] === undefined) return null;
+  const value = baseline[metric];
+  return `Baseline ${value === undefined ? "—" : value.toFixed(4)}`;
+}
+
 export type BaselineGradeLabel =
   | "Much better than baseline"
   | "Better than baseline"
