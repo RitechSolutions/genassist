@@ -111,6 +111,12 @@ describe("evaluateModel", () => {
       expect(actionsFor(v4, other(3, by(9, 18, "average")), other(1, by(10, 12, "same_time_last_week")))).toEqual([useV4]);
     });
 
+    it("mentions no worse candidate next to a retired version with a baseline", () => {
+      const live = { mse: 196, rmse: 14 };
+      const other_versions = [other(6, { mse: 169, rmse: 13 }), other(3, scores(8), { is_candidate: false })];
+      expect(evaluateModel(source({ training_metrics: live, other_versions }), now).attention.map((a) => a.action)).toEqual([useV3]);
+    });
+
     it("doesn't point to one that predicts something else", () => {
       expect(actions(other(3, scores(5), { is_candidate: false, same_target: false }))).toEqual([retrain]);
     });
@@ -196,6 +202,14 @@ describe("evaluateModel", () => {
     const plain = { mse: 49, rmse: 7 };
     expect(titles({ other_versions: [other(3, plain)] })).toEqual([]);
     expect(titles({ other_versions: [other(3, plain, { same_target: false })] })).toEqual(["v3 is waiting for review"]);
+  });
+
+  it("doesn't call a model with newer versions not retrained", () => {
+    const old = { trained_at: "2026-01-01T00:00:00Z", file_known_since: "2026-01-01T00:00:00Z" };
+    expect(titles(old)[0]).toMatch(/^Not retrained for /);
+    const [reason] = evaluateModel(source({ ...old, other_versions: [other(9, scores(9))] }), now).attention;
+    expect(reason.title).toMatch(/^The live version is .+ old$/);
+    expect(reason.action).toBe("Check the newer versions before retraining.");
   });
 
   it("gives a lower bound for the age when the training date wasn't recorded", () => {

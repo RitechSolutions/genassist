@@ -139,11 +139,12 @@ export function evaluateModel(source: MLModelEvaluation, now: Date = new Date())
           scores.taskType
         )
       : undefined;
-  // A candidate named above is the one to review. Only one that wasn't in that choice, for
+  // The version named above is the one to review. Only a candidate that wasn't in that choice, for
   // having no baseline, is also named, if it could replace the live version and scores better.
-  const named = withBaseline?.is_candidate ? withBaseline : null;
   const candidate = best(
-    options.filter((v) => v.is_candidate && (!named || (v.same_target && !v.comparison && scoresWorse(named, v, true)))),
+    options.filter(
+      (v) => v.is_candidate && (!withBaseline || (v.same_target && !v.comparison && scoresWorse(withBaseline, v, true)))
+    ),
     scores.taskType
   )?.version_number;
 
@@ -192,7 +193,13 @@ export function evaluateModel(source: MLModelEvaluation, now: Date = new Date())
   }
   if (knownSince && daysSince(knownSince, now) >= STALE_AFTER_DAYS) {
     const atLeast = trainedAt ? "" : "at least ";
-    addWarning(`Not retrained for ${atLeast}${formatModelAge(knownSince, now)}`, "Retrain on recent data.");
+    const age = `${atLeast}${formatModelAge(knownSince, now)}`;
+    // It may well be retrained regularly, with the results waiting or scoring worse.
+    if (liveVersion !== null && source.other_versions.some((v) => v.version_number > liveVersion)) {
+      addWarning(`The live version is ${age} old`, "Check the newer versions before retraining.");
+    } else {
+      addWarning(`Not retrained for ${age}`, "Retrain on recent data.");
+    }
   }
   if (liveVersion !== null && candidate !== undefined) {
     addWarning(`v${candidate} is waiting for review`, "Compare it with the live version.");
