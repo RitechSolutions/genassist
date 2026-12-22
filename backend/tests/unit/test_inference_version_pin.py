@@ -10,6 +10,7 @@ Model files are not opened: the model manager is a stub that answers with a
 model predicting a number tied to the file it was asked for. Synthetic models only.
 """
 
+import os
 import uuid
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock
@@ -182,6 +183,17 @@ class TestPinned:
 
         assert _prediction(pinned) == [1.0]
         assert _prediction(following) == [2.0]
+
+    @pytest.mark.asyncio
+    async def test_the_active_version_runs_without_a_history_entry(self, sessions, no_file_reads, manager, monkeypatch):
+        """A version that went Active before the promotion history was kept."""
+        async with sessions() as session:
+            models, model, _ = await _with_candidate(session, manager)
+            # History entries can't be deleted, so the lookup answers as without one.
+            monkeypatch.setattr(models.versions, "has_been_active", AsyncMock(return_value=False))
+            result = await _run(monkeypatch, models, model.id, model.active_version_id)
+
+        assert _prediction(result) == [1.0]
 
     @pytest.mark.asyncio
     async def test_a_candidate_that_was_never_active_is_refused(self, sessions, no_file_reads, manager, monkeypatch):
@@ -433,7 +445,7 @@ class TestLocalFileUsedInPlace:
         assert "has been replaced since that version was saved" in error.value.error_detail
 
     @pytest.mark.asyncio
-    async def test_no_saved_checksum_means_no_check(self, monkeypatch, tmp_path):
+    async def test_a_newer_file_without_a_checksum_runs_with_a_warning(self, monkeypatch, tmp_path):
         from app.modules.workflow.engine.nodes.ml.ml_model_inference_node import _version_record
 
         path = tmp_path / "model.pkl"
@@ -443,8 +455,14 @@ class TestLocalFileUsedInPlace:
         node = MLModelInferenceNode("ml1", {"id": "ml1", "type": "mlModelInferenceNode", "data": {}}, MagicMock())
         record = _version_record(SimpleNamespace(id=uuid.uuid4(), name="m"), version)
 
-        await node._ensure_version_file(record, version)
+        warning = await node._ensure_version_file(record, version)
         assert record.pkl_file == str(path)
+        assert "no saved checksum" in warning
+
+        # A file from before the version is the one it was saved with.
+        before = version.created_at.timestamp() - 60
+        os.utime(path, (before, before))
+        assert await node._ensure_version_file(record, version) is None
 
 
 def test_exported_templates_drop_a_pinned_version():
