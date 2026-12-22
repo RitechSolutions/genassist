@@ -123,6 +123,27 @@ describe("evaluateModel", () => {
     expect(titles({ other_versions: [other(4, scores(5), { is_candidate: false })] })).toEqual([]);
   });
 
+  it("names a candidate that can replace the live version before a better one that can't", () => {
+    const elsewhere = other(4, scores(2), { same_target: false });
+    expect(titles({ other_versions: [elsewhere, other(3, scores(5))] })).toEqual(["v3 is waiting for review"]);
+    expect(titles({ other_versions: [elsewhere] })).toEqual(["v4 is waiting for review"]);
+  });
+
+  it("ranks three versions by one measure when their baselines were made in different ways", () => {
+    const by = (rmse: number, baseline: number, method: string) => ({ mse: rmse * rmse, rmse, baseline: { rmse: baseline, method } });
+    const versions = [
+      other(5, by(6, 10, "average")),
+      other(4, by(5, 6.25, "same_time_last_week")),
+      other(3, by(5.5, 7, "average")),
+    ];
+    const live = { mse: 49, rmse: 7 };
+    for (const other_versions of [versions, [...versions].reverse()]) {
+      expect(evaluateModel(source({ training_metrics: live, other_versions }), now).attention[0].action).toBe(
+        "v4 has one. Compare them, then make v4 live."
+      );
+    }
+  });
+
   it("compares versions by their improvement, as they can be validated on different rows", () => {
     const harder = { mse: 196, rmse: 14, baseline: { rmse: 28 } };
     expect(titles({ training_metrics: scores(12), other_versions: [other(3, harder)] })).toEqual([

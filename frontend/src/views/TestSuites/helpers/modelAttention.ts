@@ -85,12 +85,25 @@ function scoresWorse(one: Scored, other: Scored, sameTarget: boolean): boolean {
   return a.accuracy !== undefined && b.accuracy !== undefined && a.accuracy < b.accuracy;
 }
 
-/** The best-scoring version, the newest of equals; one without scores only if none has any. */
-function best(options: Option[]): Option | undefined {
-  return options.reduce<Option | undefined>((top, v) => {
-    if (!top || (!top.taskType && v.taskType)) return v;
-    return scoresWorse(top, v, top.same_target && v.same_target) ? v : top;
-  }, undefined);
+/**
+ * The best-scoring version, the newest of equals. One that predicts what the live version
+ * does comes before any that doesn't, and one with scores before one without. All are
+ * ranked by one measure: improvement if their baselines were made the same way, else score.
+ */
+function best(options: Option[], liveTask: Scored["taskType"]): Option | undefined {
+  const replacements = options.filter((v) => v.same_target);
+  const pool = replacements.length ? replacements : options;
+  const scored = pool.filter((v) => v.taskType);
+  if (!scored.length) return pool[0];
+  const task = scored.some((v) => v.taskType === liveTask) ? liveTask : scored[0].taskType;
+  const ranked = scored.filter((v) => v.taskType === task);
+  const byImprovement = ranked.every((v) => v.comparison && v.baseline?.method === ranked[0].baseline?.method);
+  const rank = (v: Option): number => {
+    if (byImprovement) return v.comparison?.improvement ?? -Infinity;
+    if (!v.same_target) return 0; // Scores of different columns don't compare.
+    return v.metrics.rmse !== undefined ? -v.metrics.rmse : v.metrics.accuracy ?? -Infinity;
+  };
+  return ranked.reduce((top, v) => (rank(v) > rank(top) ? v : top));
 }
 
 /** The last finished run failed, and no newer file has gone live since. */
@@ -123,10 +136,11 @@ export function evaluateModel(source: MLModelEvaluation, now: Date = new Date())
               v.comparison.grade !== "Worse than baseline" &&
               v.same_target &&
               (!scores.taskType || v.taskType === scores.taskType)
-          )
+          ),
+          scores.taskType
         )?.version_number
       : undefined;
-  const candidate = best(options.filter((v) => v.is_candidate))?.version_number;
+  const candidate = best(options.filter((v) => v.is_candidate), scores.taskType)?.version_number;
 
   const serious: AttentionReason[] = [];
   const warnings: AttentionReason[] = [];
