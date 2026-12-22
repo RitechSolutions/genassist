@@ -4,6 +4,14 @@
  * the random seed. Reads defensively: a recipe is stored JSON.
  */
 
+import type { MLTaskType, ModelMetrics } from "@/views/TestSuites/helpers/mlModelEvaluation";
+import {
+  BaselineComparison,
+  compareToBaseline,
+  describeBaseline,
+  extractBaseline,
+} from "@/views/TestSuites/helpers/baselineGrade";
+
 export interface RecipeRow {
   label: string;
   value: string;
@@ -200,9 +208,40 @@ function scoresSection(metrics: unknown, scoreNote?: string | null): RecipeSecti
   return scoreNote ? [{ title: "Scores", rows: [{ label: "Not scored", value: scoreNote }] }] : [];
 }
 
-/** The Scores section followed by the recipe's sections. */
+function taskTypeOf(metrics: Json): MLTaskType | null {
+  if (typeof metrics.rmse === "number") return "regression";
+  if (typeof metrics.accuracy === "number") return "classification";
+  return null;
+}
+
+/** How the version did against the baseline stored with it (GEN-98), or null
+ * when it has none or the two share no score. */
+export function baselineComparison(metrics: unknown): BaselineComparison | null {
+  const m = record(metrics);
+  return compareToBaseline(taskTypeOf(m), m as ModelMetrics, extractBaseline(m.baseline));
+}
+
+/** The baseline scored on the version's validation rows (GEN-81, GEN-98):
+ * which one it is, its scores, and how the version compares. Empty without one. */
+export function baselineRows(metrics: unknown): RecipeRow[] {
+  const baseline = extractBaseline(record(metrics).baseline);
+  if (!baseline) return [];
+  const comparison = baselineComparison(metrics);
+  return [
+    { label: "Compared with", value: describeBaseline(baseline) },
+    ...scoreRows(baseline),
+    ...(comparison ? [{ label: "Model vs baseline", value: `${comparison.grade} (${comparison.text})` }] : []),
+  ];
+}
+
+/** The Scores and Baseline sections followed by the recipe's sections. */
 export function versionSections(metrics: unknown, recipe: unknown, scoreNote?: string | null): RecipeSection[] {
-  return [...scoresSection(metrics, scoreNote), ...recipeSections(recipe)];
+  const baseline = baselineRows(metrics);
+  return [
+    ...scoresSection(metrics, scoreNote),
+    ...(baseline.length > 0 ? [{ title: "Baseline (same validation rows)", rows: baseline }] : []),
+    ...recipeSections(recipe),
+  ];
 }
 
 export interface ComparedRow {
