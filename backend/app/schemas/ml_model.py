@@ -288,6 +288,38 @@ class MLModelVersionRead(BaseModel):
         return cls(**data)
 
 
+class MLModelEvaluationRead(BaseModel):
+    """How one model's live (Active) version is doing (GEN-101)."""
+
+    model_id: UUID
+    live_version_number: Optional[int] = Field(default=None, description="None when no version is Active.")
+    training_metrics: Optional[dict] = Field(
+        default=None, description="The live version's own scores, with its baseline when one was scored."
+    )
+    trained_at: Optional[datetime] = Field(
+        default=None, description="When the live version's file was trained. None when that wasn't recorded."
+    )
+    file_added_at: Optional[datetime] = Field(
+        default=None,
+        description="When the live version's file was trained, or else uploaded. None when neither is known.",
+    )
+    file_known_since: Optional[datetime] = Field(
+        default=None,
+        description=(
+            "trained_at, or else the earliest date the live version's file is known to have existed, "
+            "so it was trained then or before. Set for every live version."
+        ),
+    )
+    last_run_status: Optional[Literal["completed", "failed"]] = Field(
+        default=None, description="How the newest finished pipeline run ended. None when none has finished."
+    )
+    last_run_ended_at: Optional[datetime] = None
+    candidate_version_number: Optional[int] = Field(
+        default=None, description="The newest version waiting to be promoted, if any."
+    )
+    candidate_training_metrics: Optional[dict] = Field(default=None, description="That version's scores.")
+
+
 class MLModelVersionPromote(BaseModel):
     """Promote or Roll back a version."""
 

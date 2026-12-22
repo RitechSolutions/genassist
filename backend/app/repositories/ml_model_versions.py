@@ -2,7 +2,7 @@ from typing import Iterable, List, Optional
 from uuid import UUID
 
 from injector import inject
-from sqlalchemy import func, or_, update
+from sqlalchemy import and_, func, or_, update
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.future import select
 
@@ -10,7 +10,7 @@ from app.core.exceptions.error_messages import ErrorKey
 from app.core.exceptions.exception_classes import AppException
 from app.db.models.file import FileModel
 from app.db.models.ml_model import MLModel, MLModelPromotion, MLModelVersion
-from app.db.models.ml_model_pipeline import MLModelPipelineRun
+from app.db.models.ml_model_pipeline import MLModelPipelineRun, PipelineRunStatus
 from app.db.models.workflow import WorkflowModel
 from app.repositories.db_repository import DbRepository
 
@@ -77,6 +77,88 @@ class MLModelVersionsRepository(DbRepository[MLModelVersion]):
             .order_by(MLModelVersion.version_number.desc())
         )
         return list(result.scalars().all())
+
+    async def evaluation_versions(self) -> list:
+        """Every live model with each of its versions, oldest first, and when the
+        version's run completed. A model without versions has one row with none."""
+        result = await self.db.execute(
+            select(
+                MLModel.id.label("model_id"),
+                MLModel.active_version_id,
+                MLModelVersion.id.label("version_id"),
+                MLModelVersion.version_number,
+                MLModelVersion.stage,
+                MLModelVersion.source,
+                MLModelVersion.file_sha256,
+                MLModelVersion.pkl_file_id,
+                MLModelVersion.pkl_file,
+                MLModelVersion.training_metrics,
+                MLModelVersion.created_at,
+                MLModelVersion.pipeline_run_id,
+                MLModelVersion.recipe["trained_at"].astext.label("recipe_trained_at"),
+                MLModelPipelineRun.completed_at.label("run_completed_at"),
+            )
+            .select_from(MLModel)
+            .outerjoin(
+                MLModelVersion, and_(MLModelVersion.model_id == MLModel.id, MLModelVersion.is_deleted == 0)
+            )
+            .outerjoin(MLModelPipelineRun, MLModelPipelineRun.id == MLModelVersion.pipeline_run_id)
+            .where(MLModel.is_deleted == 0)
+            .order_by(MLModel.id, MLModelVersion.version_number.asc())
+        )
+        return list(result.all())
+
+    async def run_scores_of_unscored_live_versions(self) -> dict[UUID, dict]:
+        """By model id, for live versions that stored no scores: those of the
+        completed run that made their file. A migrated version doesn't name its run,
+        so the uploaded file's id also finds it."""
+        output = MLModelPipelineRun.execution_output["output"]
+        result = await self.db.execute(
+            select(MLModel.id, output["metrics"], output["baseline"])
+            .join(MLModelVersion, MLModelVersion.id == MLModel.active_version_id)
+            .join(
+                MLModelPipelineRun,
+                and_(
+                    MLModelPipelineRun.model_id == MLModel.id,
+                    or_(
+                        MLModelPipelineRun.id == MLModelVersion.pipeline_run_id,
+                        output["pkl_file_id"].astext == MLModelVersion.pkl_file_id,
+                    ),
+                ),
+            )
+            .where(
+                MLModel.is_deleted == 0,
+                MLModelPipelineRun.is_deleted == 0,
+                MLModelPipelineRun.status == PipelineRunStatus.COMPLETED,
+                # None is stored as JSON null, which IS NULL doesn't match.
+                func.coalesce(func.jsonb_typeof(MLModelVersion.training_metrics), "null") == "null",
+            )
+            .order_by(MLModelPipelineRun.created_at.asc())
+        )
+        return {
+            model_id: {**metrics, **({"baseline": baseline} if isinstance(baseline, dict) else {})}
+            for model_id, metrics, baseline in result.all()
+            if isinstance(metrics, dict)
+        }
+
+    async def last_finished_runs(self) -> dict[UUID, tuple]:
+        """Each model's newest completed or failed run by model id: its status and when it ended."""
+        result = await self.db.execute(
+            select(
+                MLModelPipelineRun.model_id,
+                MLModelPipelineRun.status,
+                func.coalesce(
+                    MLModelPipelineRun.completed_at, MLModelPipelineRun.started_at, MLModelPipelineRun.created_at
+                ),
+            )
+            .distinct(MLModelPipelineRun.model_id)
+            .where(
+                MLModelPipelineRun.is_deleted == 0,
+                MLModelPipelineRun.status.in_([PipelineRunStatus.COMPLETED, PipelineRunStatus.FAILED]),
+            )
+            .order_by(MLModelPipelineRun.model_id, MLModelPipelineRun.created_at.desc())
+        )
+        return {model_id: (status.value, ended_at) for model_id, status, ended_at in result.all()}
 
     async def uploaded_file_names(self, file_ids: Iterable[UUID]) -> dict[UUID, str]:
         """File Manager names by file id, in one query. A deleted file keeps its
