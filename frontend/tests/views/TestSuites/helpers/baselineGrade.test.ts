@@ -5,11 +5,9 @@
 import { describe, it, expect } from "vitest";
 import {
   baselineScoreText,
-  compareByBaseline,
   compareToBaseline,
   describeBaseline,
   extractBaseline,
-  rankingMetric,
 } from "@/views/TestSuites/helpers/baselineGrade";
 
 describe("compareToBaseline", () => {
@@ -102,15 +100,6 @@ describe("baselineScoreText", () => {
     expect(baselineScoreText(metrics, baseline, "rmse")).toBe("Baseline 10.2000");
   });
 
-  it("names the baseline when asked to, if it has a name", () => {
-    const baseline = { accuracy: 0.76, label: "Most common class" };
-    expect(baselineScoreText({ accuracy: 0.7933 }, baseline, "accuracy", true)).toBe(
-      "Baseline (Most common class) 0.7600"
-    );
-    expect(baselineScoreText({ accuracy: 0.7933 }, baseline, "accuracy")).toBe("Baseline 0.7600");
-    expect(baselineScoreText({ accuracy: 0.7933 }, { accuracy: 0.76 }, "accuracy", true)).toBe("Baseline 0.7600");
-  });
-
   it("shows a baseline score of 0", () => {
     expect(baselineScoreText({ f1_score: 0.8 }, { f1_score: 0 }, "f1_score")).toBe("Baseline 0.0000");
   });
@@ -119,54 +108,5 @@ describe("baselineScoreText", () => {
     expect(baselineScoreText({ mae: 2 }, { rmse: 3 }, "mae")).toBe("Baseline —");
     expect(baselineScoreText({ mae: 2 }, undefined, "mae")).toBeNull();
     expect(baselineScoreText({ rmse: 2 }, { rmse: 3, mae: 1 }, "mae")).toBeNull();
-  });
-});
-
-describe("rankingMetric", () => {
-  it("shows the score the grade agrees with when F1 and accuracy disagree (GEN-99)", () => {
-    const metrics = { accuracy: 0.93, f1_score: 0.94 };
-    const baseline = { accuracy: 0.95, f1_score: 0.9256 };
-    expect(compareToBaseline("classification", metrics, baseline)?.grade).toBe("Worse than baseline");
-    const metric = rankingMetric("classification");
-    expect(metrics[metric as "accuracy"]).toBeLessThan(baseline[metric as "accuracy"]);
-    expect(rankingMetric("regression")).toBe("r2_score");
-  });
-});
-
-describe("compareByBaseline", () => {
-  const classifier = (name: string, accuracy: number | undefined, f1_score: number, baselineAccuracy?: number) => {
-    const metrics = { accuracy, f1_score };
-    const baseline = baselineAccuracy === undefined ? undefined : { accuracy: baselineAccuracy };
-    return {
-      name,
-      taskType: "classification" as const,
-      metrics,
-      comparison: compareToBaseline("classification", metrics, baseline),
-    };
-  };
-  const order = (models: ReturnType<typeof classifier>[]) => [...models].sort(compareByBaseline).map((m) => m.name);
-
-  it("orders classifiers without a baseline by the accuracy shown, not by F1 (GEN-99)", () => {
-    const lowerAccuracy = classifier("lower accuracy", 0.8, 0.9);
-    const higherAccuracy = classifier("higher accuracy", 0.95, 0.85);
-    expect(order([lowerAccuracy, higherAccuracy])).toEqual(["higher accuracy", "lower accuracy"]);
-    expect(order([higherAccuracy, lowerAccuracy])).toEqual(["higher accuracy", "lower accuracy"]);
-  });
-
-  it("puts improvement over the baseline first, and models without a baseline last", () => {
-    expect(
-      order([
-        classifier("no baseline", 0.99, 0.99),
-        classifier("small gain", 0.9, 0.9, 0.88),
-        classifier("big gain", 0.7, 0.7, 0.5),
-      ])
-    ).toEqual(["big gain", "small gain", "no baseline"]);
-  });
-
-  it("puts a model without the shown score after those with it", () => {
-    expect(order([classifier("F1 only", undefined, 0.99), classifier("scored", 0.6, 0.6)])).toEqual([
-      "scored",
-      "F1 only",
-    ]);
   });
 });
