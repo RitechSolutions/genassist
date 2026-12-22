@@ -58,6 +58,7 @@ from app.modules.workflow.engine.utils import has_volatile_template_vars
 from app.schemas.file import FileBase, FileUploadResponse
 from app.schemas.ml_model import (
     MLModelCreate,
+    MLModelEvaluationRead,
     MLModelFileDetails,
     MLModelRead,
     MLModelUpdate,
@@ -146,6 +147,16 @@ async def create_ml_model(
         ml_model, notices=notices, file_as_candidate=await flags.is_enabled(ML_REDESIGN_FLAG)
     )
     return await _model_read(service, created, notices)
+
+
+# Above "/{ml_model_id}", which would otherwise take "evaluations" as an id.
+@router.get("/evaluations", response_model=list[MLModelEvaluationRead], dependencies=[
+    Depends(auth),
+    Depends(permissions(P.MlModel.READ))
+])
+async def list_ml_model_evaluations(versions: MLModelVersionsService = Injected(MLModelVersionsService)):
+    """How every model's live version is doing: its scores, age, last run and waiting candidate."""
+    return await versions.evaluations()
 
 
 @router.get("/{ml_model_id}", response_model=MLModelRead, dependencies=[
