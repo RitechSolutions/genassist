@@ -90,6 +90,16 @@ describe("evaluateModel", () => {
       expect(evaluateModel(source({ training_metrics: live, other_versions }), now).attention.map((a) => a.action)).toEqual([useV3]);
     });
 
+    it("still mentions a candidate that scores better but has no baseline", () => {
+      const weaker = other(4, { mse: 169, rmse: 13, baseline: { rmse: 12.6 } });
+      const better = other(5, { mse: 64, rmse: 8 });
+      const live = { mse: 196, rmse: 14 };
+      expect(evaluateModel(source({ training_metrics: live, other_versions: [better, weaker] }), now).attention.map((a) => a.title)).toEqual([
+        "v2 has no baseline score",
+        "v5 is waiting for review",
+      ]);
+    });
+
     it("doesn't point to one that predicts something else", () => {
       expect(actions(other(3, scores(5), { is_candidate: false, same_target: false }))).toEqual([retrain]);
     });

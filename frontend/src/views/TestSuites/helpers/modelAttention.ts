@@ -139,10 +139,11 @@ export function evaluateModel(source: MLModelEvaluation, now: Date = new Date())
           scores.taskType
         )
       : undefined;
-  // One recommendation per row: a candidate that brings a baseline is the one to review.
-  const candidate = withBaseline?.is_candidate
-    ? undefined
-    : best(options.filter((v) => v.is_candidate), scores.taskType)?.version_number;
+  // A candidate named above is the one to review, unless another one scores better.
+  const candidate = best(
+    options.filter((v) => v.is_candidate && (!withBaseline?.is_candidate || scoresWorse(withBaseline, v, v.same_target))),
+    scores.taskType
+  )?.version_number;
 
   const serious: AttentionReason[] = [];
   const warnings: AttentionReason[] = [];
