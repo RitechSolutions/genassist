@@ -130,6 +130,11 @@ export const ModelVersions: React.FC<{
 
   return (
     <>
+      {!versions.some((v) => v.stage === "active") && (
+        <p className="mb-3 rounded-md border border-amber-300 bg-amber-50 p-3 text-sm dark:bg-amber-500/10">
+          No version is Active, so workflows can't use this model yet. Promote a version to put it live.
+        </p>
+      )}
       <div className="mb-2 flex items-center justify-between gap-2">
         <p className="text-xs text-muted-foreground">Tick two versions to compare their files, inputs, scores and recipes.</p>
         <Button

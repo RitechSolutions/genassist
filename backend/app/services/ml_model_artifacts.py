@@ -4,7 +4,7 @@ import logging
 import os
 import stat
 import tempfile
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import Any, Callable, Optional, Sequence
 from uuid import UUID
 
@@ -58,6 +58,67 @@ class ModelArtifactContract:
     feature_count: int
     module_root: str = ""
     feature_order_source: str = "artifact_metadata"
+    # The registry's model type (a ModelType value), None when the file doesn't tell.
+    model_type: Optional[str] = None
+
+
+# Estimator class to registry model type. Only classes the restricted loader accepts;
+# one that fits no single type (SGDClassifier, say) is left out.
+_MODEL_TYPE_BY_CLASS = {
+    "XGBClassifier": "xgboost",
+    "XGBRegressor": "xgboost",
+    "LGBMClassifier": "lightgbm",
+    "LGBMRegressor": "lightgbm",
+    "CatBoostClassifier": "catboost",
+    "CatBoostRegressor": "catboost",
+    "RandomForestClassifier": "random_forest",
+    "RandomForestRegressor": "random_forest",
+    "ExtraTreesClassifier": "extra_trees",
+    "ExtraTreesRegressor": "extra_trees",
+    "GradientBoostingClassifier": "gradient_boosting",
+    "GradientBoostingRegressor": "gradient_boosting",
+    "HistGradientBoostingClassifier": "gradient_boosting",
+    "HistGradientBoostingRegressor": "gradient_boosting",
+    "DecisionTreeClassifier": "decision_tree",
+    "DecisionTreeRegressor": "decision_tree",
+    "LinearRegression": "linear_regression",
+    "Ridge": "ridge_regression",
+    "Lasso": "lasso_regression",
+    "ElasticNet": "elastic_net",
+    "LogisticRegression": "logistic_regression",
+    "SVC": "svm",
+    "SVR": "svm",
+    "KNeighborsClassifier": "knn",
+    "KNeighborsRegressor": "knn",
+    "MLPClassifier": "neural_network",
+    "MLPRegressor": "neural_network",
+}
+_MODEL_TYPES = frozenset(_MODEL_TYPE_BY_CLASS.values())
+# How deep a Pipeline, a search or a target transform may wrap the model.
+_MAX_WRAPPERS = 5
+
+
+def _estimator_model_type(model: Any) -> Optional[str]:
+    """The registry type of a fitted model, looking inside a Pipeline (its last step),
+    a grid search (its best model) and a target transform."""
+    for _ in range(_MAX_WRAPPERS):
+        module_root = type(model).__module__.split(".", 1)[0]
+        name = type(model).__name__
+        if module_root == "lightgbm" and name == "Booster":
+            return "lightgbm"
+        if module_root in ("sklearn", "xgboost", "lightgbm", "catboost") and name in _MODEL_TYPE_BY_CLASS:
+            return _MODEL_TYPE_BY_CLASS[name]
+        steps = getattr(model, "steps", None)
+        if name == "Pipeline" and isinstance(steps, list) and steps:
+            last = steps[-1]
+            model = last[1] if isinstance(last, (list, tuple)) and len(last) == 2 else None
+        elif name == "GridSearchCV":
+            model = getattr(model, "best_estimator_", None)
+        elif name == "TransformedTargetRegressor":
+            model = getattr(model, "regressor_", None)
+        else:
+            return None
+    return None
 
 
 def _artifact_error(detail: str) -> AppException:
@@ -138,9 +199,13 @@ def extract_model_artifact_contract(artifact: Any) -> ModelArtifactContract:
         normalized,
         error_key=ErrorKey.ML_MODEL_ARTIFACT_INVALID,
     )
-    if metadata:
-        return _extract_metadata_contract(metadata)
-    return _extract_raw_model_contract(normalized["model"])
+    contract = (
+        _extract_metadata_contract(metadata) if metadata else _extract_raw_model_contract(normalized["model"])
+    )
+    saved_type = metadata.get("model_type") if metadata else None
+    known = isinstance(saved_type, str) and saved_type in _MODEL_TYPES
+    model_type = saved_type if known else _estimator_model_type(normalized["model"])
+    return replace(contract, model_type=model_type)
 
 
 # Module-level so tests can fake the size of the open file without patching os.
@@ -333,6 +398,8 @@ class RegistryContractCheck:
 
     features: tuple[str, ...]
     notices: tuple[str, ...] = ()
+    # The type the file is, None when it doesn't tell.
+    model_type: Optional[str] = None
 
 
 def _full_order_notice(order: Sequence[str]) -> str:
@@ -344,6 +411,15 @@ def _full_order_notice(order: Sequence[str]) -> str:
     if len(notice) > _MAX_DETAIL_LENGTH:
         notice = notice[: _MAX_DETAIL_LENGTH - 1] + "…"
     return notice
+
+
+def file_feature_names(contract: ModelArtifactContract, registered: Optional[Sequence[str]] = None) -> list[str]:
+    """The file's inputs in its order. Inputs the model is registered with keep their
+    registered names: LightGBM writes "lag 24" as "lag_24", and workflows send "lag 24"."""
+    names = list(contract.features or [])
+    if names and registered and contract.feature_order_source == "estimator":
+        return _match_registered_feature_names(names, list(registered), contract.module_root) or names
+    return names
 
 
 def validate_registry_contract(
@@ -409,7 +485,9 @@ def validate_registry_contract(
         notices.append(
             f"The model file does not record its target, so the target {target}could not be checked against it."
         )
-    return RegistryContractCheck(features=tuple(file_order), notices=tuple(notices))
+    return RegistryContractCheck(
+        features=tuple(file_order), notices=tuple(notices), model_type=contract.model_type
+    )
 
 
 def sha256_of_file(path: str) -> str:

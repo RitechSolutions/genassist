@@ -1,8 +1,10 @@
 """Who may put an ML model live by hand (GEN-91, scope item 1.10).
 
 With the ML redesign switch on, putting a different model file live needs
-promote:ml_model: promoting a pipeline run, or an edit that replaces the
-model's file. Off, it needs update:ml_model, as before. Admins hold "*". A
+promote:ml_model: promoting a version or a pipeline run, or an edit that
+removes the model's file. An edit that brings a new file only makes a
+candidate, so update:ml_model is enough. Off, a new file goes live and needs
+update:ml_model, as before. Admins hold "*". A
 scheduled run put live automatically runs in the pipeline task, not through
 these routes, so it needs neither.
 
@@ -67,3 +69,9 @@ def replaces_model_file(sent: dict, current: Optional[Any]) -> bool:
     if current.pkl_file_id:
         return False
     return "pkl_file" in sent and not _same(sent["pkl_file"], current.pkl_file)
+
+
+def brings_new_model_file(sent: dict, current: Any) -> bool:
+    """Whether an edit attaches a file the model doesn't serve yet, rather than
+    removing the one it has."""
+    return replaces_model_file(sent, current) and bool(sent.get("pkl_file_id") or sent.get("pkl_file"))

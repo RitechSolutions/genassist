@@ -219,6 +219,35 @@ export const uploadModelFile = async (
   }
 };
 
+/** What an uploaded model file says about itself (GET /ml-models/upload/{id}/details). */
+export interface UploadedModelDetails {
+  // In the order the model was trained on.
+  features: string[];
+  target_variable: string | null;
+  model_type: MLModel["model_type"] | null;
+  // The details the file doesn't say, for the person to enter.
+  unreadable: ("target_variable" | "model_type")[];
+}
+
+/**
+ * Reads a just-uploaded .pkl. A file no model could use is refused with the reason.
+ * Pass the model it is for, so inputs that model already has keep their names.
+ */
+export const getUploadedModelDetails = async (
+  fileId: string,
+  modelId?: string,
+): Promise<UploadedModelDetails> => {
+  const details = await apiRequest<UploadedModelDetails>(
+    "GET",
+    `${BASE}/upload/${encodeURIComponent(fileId)}/details`,
+    undefined,
+    { params: { model_id: modelId } },
+    { rethrowForbidden: true },
+  );
+  if (!details) throw new Error("The model file could not be read. Try again.");
+  return details;
+};
+
 /** How much data a Data Preprocessing step removed (collect_step_reports in the backend). */
 export interface PreprocessingStepReport {
   stepId: string;

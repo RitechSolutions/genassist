@@ -25,6 +25,7 @@ from app.core.exceptions.exception_classes import AppException
 from app.core.utils.model_validator import ML_MODELS_DIR, resolve_model_path
 from app.db.models.ml_model import PROMOTION_ACTIONS, MLModel, MLModelPromotion, MLModelVersion
 from app.repositories.ml_model_versions import MLModelVersionsRepository
+from app.schemas.ml_model import FEATURE_DEFAULTS_PARAM
 
 logger = logging.getLogger(__name__)
 
@@ -233,6 +234,43 @@ def _current_settings(active: Any, version: Any) -> Optional[dict]:
     merged = merge_model_inference_params(
         active.inference_params, version.features or [], own.get(_RATIO_BASELINE_PARAM)
     )
+    return merged if merged != (version.inference_params or None) else None
+
+
+def _settings_by_key(params: Any) -> dict:
+    """Inference settings with each feature's default as a setting of its own."""
+    settings = dict(params) if isinstance(params, dict) else {}
+    defaults = settings.pop(FEATURE_DEFAULTS_PARAM, None)
+    by_key = {(name,): value for name, value in settings.items()}
+    if isinstance(defaults, dict):
+        by_key.update({(FEATURE_DEFAULTS_PARAM, name): value for name, value in defaults.items()})
+    return by_key
+
+
+def _uploaded_settings(active: Any, version: Any, active_at_upload: Any) -> Optional[dict]:
+    """The inference settings a promoted upload should serve with, when they differ
+    from its own. What the person set with the file is kept; a setting they left as
+    it was follows the Active version, where it may have been corrected since."""
+    if active is None or active_at_upload is None:
+        return None
+    from app.services.ml_models import _RATIO_BASELINE_PARAM, merge_model_inference_params
+
+    own, before, live = (
+        _settings_by_key(item.inference_params) for item in (version, active_at_upload, active)
+    )
+    missing = object()
+    params: dict = {}
+    for key in {**live, **own}:
+        value = own.get(key, missing)
+        if value == before.get(key, missing):
+            value = live.get(key, missing)
+        if value is missing:
+            continue
+        if len(key) == 2:
+            params.setdefault(FEATURE_DEFAULTS_PARAM, {})[key[1]] = value
+        else:
+            params[key[0]] = value
+    merged = merge_model_inference_params(params, version.features or [], own.get((_RATIO_BASELINE_PARAM,)))
     return merged if merged != (version.inference_params or None) else None
 
 
@@ -457,7 +495,12 @@ class MLModelVersionsService:
                 status_code=409,
                 error_detail=f"{name} " + "; ".join(differences) + ".",
             )
-        settings = _current_settings(active, version) if action != "roll_back" else None
+        if action == "roll_back":
+            settings = None
+        elif version.source == "upload":
+            settings = _uploaded_settings(active, version, await self._active_at_creation(version))
+        else:
+            settings = _current_settings(active, version)
         await self.activate(model_id, version.id)
         # A newer model is live: older candidates are no longer on offer.
         await self.retire_candidates_before(model_id, version)
@@ -473,6 +516,19 @@ class MLModelVersionsService:
             model.inference_params = settings
             await self.record_version(model, VersionOrigin(source="edit"))
         return entry
+
+    async def _active_at_creation(self, version: MLModelVersion) -> Optional[MLModelVersion]:
+        """The version that was Active when ``version`` was made, None when there was none."""
+        older = {
+            v.id: v
+            for v in await self.repository.list_for_model(version.model_id)
+            if v.version_number < version.version_number
+        }
+        for entry in await self.repository.list_promotions(version.model_id):
+            if entry.to_version_id in older and entry.created_at <= version.created_at:
+                return older[entry.to_version_id]
+        # The migration's version was Active before the history existed.
+        return next((v for v in older.values() if v.source == "migration"), None)
 
     async def has_been_active(self, version: MLModelVersion) -> bool:
         """Whether the version was ever the model's Active version, so making it
