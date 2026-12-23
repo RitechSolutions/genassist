@@ -1,7 +1,9 @@
 import { beforeAll, describe, expect, it } from "vitest";
 import type { Node } from "reactflow";
 import type { FieldSchema } from "@/interfaces/dynamicFormSchemas.interface";
+import { createPreprocessingStep } from "@/views/AIAgents/Workflows/nodeDialogs/training/preprocessingConfig";
 import { registerAllNodeTypes } from "@/views/AIAgents/Workflows/nodeTypes";
+import { DEFAULT_SWITCH_CASES, nextSwitchCaseId } from "@/views/AIAgents/Workflows/nodeTypes/router/switchCases";
 import nodeRegistry from "@/views/AIAgents/Workflows/registry/nodeRegistry";
 import { designGraph } from "@/views/Templates/templateDetail";
 import {
@@ -128,6 +130,18 @@ describe("blockTexts", () => {
     expect(blockTexts(input, schemas)).toEqual([{ label: "Input fields", value: "jane.doe@example.com" }]);
   });
 
+  it.each([
+    ["apiToolNode", "parameters", "Parameter names"],
+    ["sqlNode", "parameters", "Parameter names"],
+    ["workflowExecutorNode", "inputParameters", "Input parameter names"],
+    ["mlModelInferenceNode", "inferenceInputs", "Inference input names"],
+    ["trainModelNode", "modelParameters", "Model parameter names"],
+  ])("lists the names in a %s's %s as typed, even without values", (type, key, label) => {
+    const block = node("b", type, { name: "Block", [key]: { "jane.doe@example.com": "", "": "" } });
+
+    expect(blockTexts(block, schemas)).toEqual([{ label, value: "jane.doe@example.com" }]);
+  });
+
   it("lists entries of a list by number and leaves out their ids", () => {
     const route = node("s", "switchNode", {
       name: "Topic",
@@ -142,6 +156,30 @@ describe("blockTexts", () => {
     expect(texts).toContainEqual({ label: "Cases › 1 › Label", value: "Refunds" });
     expect(texts).toContainEqual({ label: "Cases › 1 › Value", value: "refund" });
     expect(texts.some((text) => text.value.startsWith("case_"))).toBe(false);
+  });
+
+  it("lists ids the author typed, as in Zendesk's custom fields", () => {
+    const ticket = node("z", "zendeskTicketNode", {
+      name: "Ticket",
+      custom_fields: [
+        { id: "360012345678", value: "vip" },
+        { id: "", value: "" },
+      ],
+    });
+
+    expect(blockTexts(ticket, schemas)).toEqual([
+      { label: "Custom fields › 1 › Id", value: "360012345678" },
+      { label: "Custom fields › 1 › Value", value: "vip" },
+    ]);
+  });
+
+  it.each([
+    ["switchNode", nextSwitchCaseId(DEFAULT_SWITCH_CASES), (id: string) => ({ cases: [{ id }] })],
+    ["trainModelNode", `feature_${Date.now()}`, (id: string) => ({ featureEngineering: [{ id }] })],
+    ["preprocessingNode", createPreprocessingStep("remove_duplicates").id, (id: string) => ({ preprocessingConfig: { steps: [{ id }] } })],
+  ])("leaves out an id the builder made in a %s, but not one typed there", (type, made, settings) => {
+    expect(blockTexts(node("n", type, settings(made)), schemas)).toEqual([]);
+    expect(blockTexts(node("n", type, settings("Jane Doe")), schemas).map((text) => text.value)).toEqual(["Jane Doe"]);
   });
 
   it("matches a form's dotted names, so picked values stay out", () => {
@@ -224,6 +262,7 @@ describe("agentTexts and sampleTexts", () => {
     expect(sampleTexts({ message: "What do I owe?", account_id: "", attachments: [] })).toEqual([
       { label: "Message", value: "What do I owe?" },
     ]);
+    expect(sampleTexts({ cases: [{ id: "case_1042" }] })).toEqual([{ label: "Cases › 1 › Id", value: "case_1042" }]);
     expect(sampleTexts(undefined)).toEqual([]);
   });
 });

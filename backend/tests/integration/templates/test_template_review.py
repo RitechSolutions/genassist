@@ -4,6 +4,7 @@ import pytest
 FLAG = "feature.templateMarketplace"
 TEMPLATES = "/api/genagent/templates"
 AGENTS = "/api/genagent/agents/configs"
+WORKFLOWS = "/api/genagent/workflow"
 
 
 @pytest.fixture
@@ -30,7 +31,7 @@ def marketplace_on(admin_client):
 
 
 @pytest.fixture
-def own_template(admin_client, marketplace_on):
+def own_agent(admin_client, marketplace_on):
     agent = admin_client.post(
         AGENTS,
         json={
@@ -40,12 +41,17 @@ def own_template(admin_client, marketplace_on):
             "possible_queries": ["What can you do?"],
         },
     ).json()
-    saved = admin_client.post(f"{TEMPLATES}/from-agent", json={"agent_id": agent["id"], "title": "Support desk"})
+    yield agent
+    admin_client.delete(f"{AGENTS}/{agent['id']}")
+
+
+@pytest.fixture
+def own_template(admin_client, own_agent):
+    saved = admin_client.post(f"{TEMPLATES}/from-agent", json={"agent_id": own_agent["id"], "title": "Support desk"})
     assert saved.status_code == 201, saved.text
     yield saved.json()["id"]
     # Deleting the template also withdraws whatever the test left in the review queue.
     admin_client.delete(f"{TEMPLATES}/{saved.json()['id']}")
-    admin_client.delete(f"{AGENTS}/{agent['id']}")
 
 
 def _submit(admin_client, template_id):
@@ -95,3 +101,18 @@ def test_callers_without_the_approve_permission_cannot_open_a_submission(admin_c
 
     signed_out = admin_client.get(f"{TEMPLATES}/review/{pending}", headers={"Authorization": ""})
     assert signed_out.status_code == 401, signed_out.text
+
+
+def test_a_design_with_a_block_the_page_cannot_show_is_not_submitted(admin_client, own_agent, request):
+    workflow = admin_client.get(f"{WORKFLOWS}/{own_agent['workflow_id']}").json()
+    hidden = {"id": 7, "type": "pythonCodeNode", "position": {"x": 0, "y": 0}, "data": {"code": "result = 1"}}
+    edited = {**workflow, "nodes": [*workflow["nodes"], hidden]}
+    assert admin_client.put(f"{WORKFLOWS}/{workflow['id']}", json=edited).status_code == 200
+    # Saved now, so the template has the hidden block.
+    template_id = request.getfixturevalue("own_template")
+
+    refused = admin_client.post(f"{TEMPLATES}/{template_id}/publish")
+
+    assert (refused.status_code, refused.json()["error_key"]) == (400, "TEMPLATE_NODE_IDS_INVALID")
+    card = next(item for item in admin_client.get(TEMPLATES).json() if item["id"] == template_id)
+    assert card["publish_status"] is None

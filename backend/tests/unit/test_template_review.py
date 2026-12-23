@@ -83,10 +83,12 @@ def _row(status, *, is_deleted=0, graph=None):
     )
 
 
-def _service(shared_row):
+def _service(shared_row, private_row=None):
     master = AsyncMock()
     master.get_by_id.return_value = shared_row
-    service = TemplateService(repository=AsyncMock(), workflow_service=AsyncMock(), agent_config_service=AsyncMock())
+    repository = AsyncMock()
+    repository.get_locked.return_value = private_row
+    service = TemplateService(repository=repository, workflow_service=AsyncMock(), agent_config_service=AsyncMock())
 
     @asynccontextmanager
     async def master_repo():
@@ -136,3 +138,41 @@ async def test_only_a_submission_waiting_for_review_opens(row):
         await _service(row).get_pending(row.id if row else uuid4())
 
     assert (exc.value.status_code, exc.value.error_key) == (404, ErrorKey.TEMPLATE_NOT_FOUND)
+
+
+UNSHOWABLE_DESIGNS = pytest.mark.parametrize(
+    "nodes",
+    [
+        [{"id": 7, "type": "pythonCodeNode"}],
+        [{"type": "pythonCodeNode"}],
+        [{"id": "a", "type": "pythonCodeNode"}, {"id": "a", "type": "chatOutputNode"}],
+        ["pythonCodeNode"],
+    ],
+    ids=["number as id", "no id", "shared id", "not a block"],
+)
+
+
+@pytest.mark.asyncio
+@UNSHOWABLE_DESIGNS
+async def test_a_design_the_review_page_cannot_show_is_not_submitted(nodes):
+    template = _row(TemplateStatus.PRIVATE, graph={"nodes": nodes, "edges": []})
+
+    with pytest.raises(AppException) as exc:
+        await _service(None, template).publish(template.id, template.created_by)
+
+    assert (exc.value.status_code, exc.value.error_key) == (400, ErrorKey.TEMPLATE_NODE_IDS_INVALID)
+
+
+@pytest.mark.asyncio
+@UNSHOWABLE_DESIGNS
+async def test_a_submission_the_review_page_cannot_show_can_only_be_rejected(nodes):
+    submission = _row(TemplateStatus.PENDING, graph={"nodes": nodes, "edges": []})
+    service = _service(submission)
+
+    with pytest.raises(AppException) as exc:
+        await service.approve(submission.id, uuid4())
+    assert (exc.value.status_code, exc.value.error_key) == (400, ErrorKey.TEMPLATE_NODE_IDS_INVALID)
+    assert submission.status == TemplateStatus.PENDING
+
+    await service.reject(submission.id, uuid4(), "Give each block its own ID")
+    assert submission.status == TemplateStatus.REJECTED

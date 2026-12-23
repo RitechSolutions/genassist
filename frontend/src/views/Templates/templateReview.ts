@@ -49,8 +49,22 @@ type Path = (string | number)[];
 // The builder writes these itself, so nobody typed them.
 const BUILDER_KEYS = new Set(["handlers", "aiChange"]);
 
-// Input and output field names the author added.
-const SCHEMA_KEYS: Record<string, string> = { inputSchema: "Input fields", outputSchema: "Output fields" };
+// How the builder writes the ids of a block's list entries. Any other id was typed, as in Zendesk's custom fields.
+const BUILDER_IDS = new Map([
+  ["switchNode", /^case_\d+$/],
+  ["trainModelNode", /^feature_\d+$/],
+  ["preprocessingNode", /^step_\d+_[a-z0-9]+$/],
+]);
+
+// Settings keyed by names the author chose. The names are listed as typed, even with nothing set.
+const NAMED_KEYS: Record<string, string> = {
+  inputSchema: "Input fields",
+  outputSchema: "Output fields",
+  parameters: "Parameter names",
+  inputParameters: "Input parameter names",
+  inferenceInputs: "Inference input names",
+  modelParameters: "Model parameter names",
+};
 
 // The kind of a field in an input schema or form, picked from a fixed list.
 const FIELD_KINDS = new Set(["string", "number", "boolean", "object", "array", "any", "text", "textarea", "select", "date"]);
@@ -84,6 +98,7 @@ interface Walk {
   labelFor: (path: Path) => string;
   // The value a new block starts with, so text nobody changed isn't listed.
   stockAt: (path: Path) => unknown;
+  builderId?: RegExp;
   out: ReviewText[];
 }
 
@@ -127,10 +142,8 @@ const collect = (value: unknown, path: Path, walk: Walk): void => {
   }
 
   if (isRecord(value)) {
-    const inList = typeof path[path.length - 1] === "number";
     for (const [key, item] of Object.entries(value)) {
-      // A list entry's id tells the entries apart, as in a switch's cases.
-      if (inList && key === "id") continue;
+      if (key === "id" && walk.builderId?.test(String(item))) continue;
       collect(item, [...path, key], walk);
     }
   }
@@ -169,15 +182,16 @@ export const blockTexts = (node: Node, schemas: NodeSchemas | undefined): Review
     fieldAt: formField(fields),
     labelFor: pathLabel,
     stockAt: (path) => stockValue(stock, path),
+    builderId: BUILDER_IDS.get(node.type ?? ""),
     out: [],
   };
   for (const [key, value] of inFormOrder(data, fields)) {
     // The name titles the block's section.
     if (key === "name" || BUILDER_KEYS.has(key)) continue;
-    const stockSchema = stockValue(stock, [key]);
-    if (key in SCHEMA_KEYS && isRecord(value)) {
-      const added = Object.keys(value).filter((name) => !isRecord(stockSchema) || !(name in stockSchema));
-      if (added.length > 0) walk.out.push({ label: SCHEMA_KEYS[key], value: added.join("\n") });
+    const stockNames = stockValue(stock, [key]);
+    if (key in NAMED_KEYS && isRecord(value)) {
+      const added = Object.keys(value).filter((name) => name.trim() && (!isRecord(stockNames) || !(name in stockNames)));
+      if (added.length > 0) walk.out.push({ label: NAMED_KEYS[key], value: added.join("\n") });
     }
     collect(value, [key], walk);
   }

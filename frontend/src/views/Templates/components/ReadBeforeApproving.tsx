@@ -20,7 +20,7 @@ function Texts({ texts }: { texts: ReviewText[] }) {
     <dl className="space-y-2.5">
       {texts.map((text, index) => (
         <div key={`${text.label}-${index}`}>
-          <dt className="text-xs font-medium text-muted-foreground">{text.label}</dt>
+          <dt className="break-words text-xs font-medium text-muted-foreground">{text.label}</dt>
           <dd className="mt-1 max-h-60 overflow-auto whitespace-pre-wrap break-words rounded-md bg-muted/60 px-2.5 py-2 font-mono text-xs leading-relaxed text-foreground">
             {text.value}
           </dd>
@@ -77,9 +77,9 @@ function BlockGroup({ block, selected, onShow }: { block: ReviewBlock; selected:
           cn("mt-0.5 h-4 w-4 shrink-0", getNodeIconColor(definition?.category ?? ""))
         )}
         <span className="min-w-0">
-          <span className="block truncate text-sm font-medium text-foreground">{block.block}</span>
+          <span className="block break-words text-sm font-medium text-foreground">{block.block}</span>
           {block.block !== block.typeLabel && (
-            <span className="block truncate text-xs text-muted-foreground">{block.typeLabel}</span>
+            <span className="block break-words text-xs text-muted-foreground">{block.typeLabel}</span>
           )}
         </span>
       </button>

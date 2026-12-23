@@ -213,7 +213,7 @@ export default function TemplateDetailPage({ review = false }: TemplateDetailPag
               </h1>
               {template.category ? (
                 <p
-                  className="text-[11px] font-bold uppercase tracking-wide"
+                  className="break-words text-[11px] font-bold uppercase tracking-wide"
                   style={{ color: "var(--cat)" }}
                 >
                   {template.category}
@@ -223,7 +223,7 @@ export default function TemplateDetailPage({ review = false }: TemplateDetailPag
           </div>
           <p
             className={cn(
-              "mt-3 max-w-3xl text-sm animate-fade-up",
+              "mt-3 max-w-3xl break-words text-sm animate-fade-up",
               template.description ? "text-muted-foreground" : "italic text-muted-foreground/60"
             )}
           >
