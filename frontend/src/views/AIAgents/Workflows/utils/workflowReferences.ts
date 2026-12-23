@@ -1,5 +1,6 @@
 import { Node } from "reactflow";
 import { getNodeDisplayName } from "./nodeDeletion";
+import { clearPinnedVersion } from "../nodeDialogs/mlModelInferenceVersion";
 
 // Objects a node points at by id. Each environment has its own rows.
 export type ReferenceKind =
@@ -158,7 +159,11 @@ export const REFERENCE_FIELDS: Record<string, ReferenceField[]> = {
       label: "ML model",
       kind: "mlModel",
       nameKey: "modelName",
-      onReplace: matchInputs("inferenceInputs"),
+      onReplace: (data, target) => {
+        matchInputs("inferenceInputs")(data, target);
+        // A pinned version belongs to the model being replaced.
+        clearPinnedVersion(data);
+      },
     },
   ],
   workflowExecutorNode: [

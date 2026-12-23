@@ -384,6 +384,42 @@ class TestTraceAwareEvaluators:
         assert metrics["json_match"]["comment"] is None
 
 
+class TestJsonMatchOfPredictions:
+    """The Inference step's output holds the time, which is never the same twice."""
+
+    STAMP = {"model_version": "v2", "model_version_id": "id-2", "predicted_at": "2026-01-31T09:30:00.000+00:00"}
+    PREDICTION = {"prediction": [20], "prediction_details": [{"result": 20, "label": None}]}
+
+    def _stamped(self, **changes):
+        stamp = {**self.STAMP, **changes}
+        return {"prediction": [20], "prediction_details": [{"result": 20, "label": None, **stamp}], **stamp}
+
+    async def _match(self, outputs, reference):
+        metrics = await SimpleEvaluatorRegistry().evaluate(
+            ["json_match"], inputs={}, outputs=outputs, reference_outputs=reference
+        )
+        return metrics["json_match"]
+
+    @pytest.mark.asyncio
+    async def test_the_time_is_not_compared(self):
+        later = self._stamped(predicted_at="2026-02-01T10:00:00.000+00:00")
+        assert (await self._match(later, self._stamped()))["passed"] is True
+
+    @pytest.mark.asyncio
+    async def test_an_expected_output_saved_without_the_version_still_matches(self):
+        assert (await self._match(self._stamped(), self.PREDICTION))["passed"] is True
+
+    @pytest.mark.asyncio
+    async def test_another_version_or_prediction_does_not_match(self):
+        assert (await self._match(self._stamped(model_version="v3"), self._stamped()))["passed"] is False
+        assert (await self._match({**self._stamped(), "prediction": [10]}, self.PREDICTION))["passed"] is False
+
+    @pytest.mark.asyncio
+    async def test_other_outputs_with_such_a_field_are_compared_in_full(self):
+        result = await self._match({"predicted_at": "a"}, {"predicted_at": "b"})
+        assert result["passed"] is False
+
+
 class TestHumanInputPauseEvaluation:
     @pytest.mark.asyncio
     async def test_output_checks_are_not_evaluated_but_process_checks_continue(self):

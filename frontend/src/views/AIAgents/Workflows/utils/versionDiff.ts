@@ -49,6 +49,7 @@ const INTERNAL_ID_KEYS = new Set([
   'app_settings_id',
   'dataSourceId',
   'modelId',
+  'modelVersionId',
   'workflowId',
   'agentId',
   'fileId',

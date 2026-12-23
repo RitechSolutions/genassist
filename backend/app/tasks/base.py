@@ -4,6 +4,7 @@ from datetime import datetime
 import logging
 from typing import Callable, List, Any, Awaitable, Coroutine, Optional
 
+from app.core.utils.task_deadline import set_time_limit
 from app.services.tenant import TenantService
 from app.core.tenant_scope import (
     set_tenant_context,
@@ -68,6 +69,7 @@ def run_async_in_celery(
         try:
             if timeout is None:
                 return await coro
+            set_time_limit(timeout)
             return await asyncio.wait_for(coro, timeout=timeout)
         except asyncio.TimeoutError:
             logger.error(

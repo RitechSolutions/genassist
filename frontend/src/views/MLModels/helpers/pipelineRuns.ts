@@ -294,6 +294,16 @@ export function isRunWaitingForPromote(
   );
 }
 
+/** The stage of the version this run made, or null when it has none (it made no model file,
+ * it ran before versions were kept, or the versions aren't loaded). */
+export function runVersionStage(
+  run: Pick<PipelineRun, "id">,
+  versions: Pick<MLModelVersion, "pipeline_run_id" | "stage">[] | null | undefined
+): MLModelVersion["stage"] | null {
+  const made = (versions ?? []).filter((v) => v.pipeline_run_id === run.id);
+  return (made.find((v) => v.stage === "active") ?? made[0])?.stage ?? null;
+}
+
 /** Whether this run used the pipeline configuration that is the model's default. */
 export function isRunDefaultPipeline(
   run: PipelineRun,

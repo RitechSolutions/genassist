@@ -33,6 +33,10 @@ export interface MLModelVersion {
   target_variable: string;
   inference_params?: Record<string, unknown> | null;
   training_metrics?: Record<string, unknown> | null;
+  // Whether the version has scores; migrated versions with none are "migrated".
+  score_status?: "scored" | "not_scored" | "migrated";
+  // How the scores were made when not by a validation split, or why there are none.
+  score_note?: string | null;
   source: "migration" | "training" | "upload" | "edit";
   trained_by_workflow_id?: string | null;
   trained_by_workflow_version?: string | null;
@@ -92,9 +96,38 @@ export const changeActiveMLModelVersion = async (
   );
 };
 
-/** A model's versions, newest first. */
+/** A saved workflow version whose Inference nodes use a model. */
+export interface MLModelUsageWorkflow {
+  workflow_id: string;
+  name: string;
+  version: string;
+  agent_id?: string | null;
+  agent_name?: string | null;
+  // False for a saved version that nothing runs; only versions in use block a delete.
+  in_use: boolean;
+  // version_id: the version the node is pinned to; null when it follows Active.
+  nodes: { id: string; name: string; version_id?: string | null }[];
+}
+
+/** Where a model is used. ``hidden`` counts the workflows this user can't see. */
+export interface MLModelUsedBy {
+  workflows: MLModelUsageWorkflow[];
+  hidden: { in_use: boolean; version_ids: (string | null)[] }[];
+  pipelines: { id: string; workflow_name?: string | null; workflow_version?: string | null; scheduled: boolean }[];
+}
+
+export const getMLModelUsedBy = async (modelId: string): Promise<MLModelUsedBy> => {
+  const usedBy = await apiRequest<MLModelUsedBy>("GET", `${BASE}/${modelId}/used-by`);
+  // An empty answer (a refused request) must not read as "nothing uses it".
+  if (!usedBy) throw new Error("Couldn't load where this model is used.");
+  return usedBy;
+};
+
+/** A model's versions, newest first. A 403 throws: as an empty list, a pinned version would look deleted. */
 export const getMLModelVersions = async (modelId: string): Promise<MLModelVersion[]> =>
-  (await apiRequest<MLModelVersion[]>("GET", `${BASE}/${modelId}/versions`)) ?? [];
+  (await apiRequest<MLModelVersion[]>("GET", `${BASE}/${modelId}/versions`, undefined, {}, {
+    rethrowForbidden: true,
+  })) ?? [];
 
 /** A version that isn't live but could be made live (GEN-101). */
 export interface MLModelOtherVersion {

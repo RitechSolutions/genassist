@@ -27,8 +27,18 @@ import {
   SelectValue,
 } from "@/components/select";
 
-import { FeatureFlags } from "@/config/featureFlags";
+import {
+  Dialog,
+  DialogContent,
+  DialogDescription,
+  DialogFooter,
+  DialogHeader,
+  DialogTitle,
+} from "@/components/dialog";
 import { useFeatureFlagVisible } from "@/components/featureFlag";
+import { FeatureFlags } from "@/config/featureFlags";
+import { extractErrorMessage } from "@/helpers/apiError";
+
 import { MLModel } from "@/interfaces/ml-model.interface";
 import {
   createMLModel,
@@ -53,6 +63,8 @@ import { useModelFileUpload } from "../helpers/useModelFileUpload";
 import { FeatureDefaultFields } from "./FeatureDefaultFields";
 import { ModelFilePicker } from "./ModelFilePicker";
 import { ModelFileReadStatus } from "./ModelFileReadStatus";
+import { inUse, isUsed, usedByQuery } from "../helpers/usedBy";
+import { UsedByList } from "./UsedBy";
 import {
   buildInferenceParams,
   inferenceParamsUpdate,
@@ -196,6 +208,18 @@ const MLModelsManager: React.FC = () => {
   const [modelToDelete, setModelToDelete] = useState<MLModel | null>(null);
   const [isDeleteDialogOpen, setIsDeleteDialogOpen] = useState(false);
   const [isDeleting, setIsDeleting] = useState(false);
+  // Behind the ML redesign switch the workflows that use the model are shown before
+  // the delete; the server refuses the delete either way.
+  const showUsedBy = useFeatureFlagVisible(FeatureFlags.WORKFLOW.ML_REDESIGN);
+  const usedByResult = useQuery({
+    ...usedByQuery(modelToDelete?.id),
+    enabled: showUsedBy && isDeleteDialogOpen && modelToDelete !== null,
+    retry: false,
+    gcTime: 0,
+  });
+  const checkingUse = showUsedBy && usedByResult.isPending;
+  const usedByInUse = usedByResult.data ? inUse(usedByResult.data) : null;
+  const blocksDelete = showUsedBy && usedByInUse !== null && isUsed(usedByInUse);
 
   const {
     data: models = [],
@@ -466,8 +490,9 @@ const MLModelsManager: React.FC = () => {
       await deleteMLModel(modelToDelete.id);
       toast.success("ML model deleted successfully.");
       void refetch();
-    } catch {
-      toast.error("Failed to delete ML model.");
+    } catch (error) {
+      // A model in use is refused with the workflows that use it.
+      toast.error(extractErrorMessage(error, "Failed to delete ML model."), { duration: 8000 });
     } finally {
       setIsDeleting(false);
       setIsDeleteDialogOpen(false);
@@ -831,8 +856,25 @@ const MLModelsManager: React.FC = () => {
         )}
       </div>
 
+      <Dialog open={isDeleteDialogOpen && blocksDelete} onOpenChange={setIsDeleteDialogOpen}>
+        <DialogContent className="max-h-[85vh] max-w-lg overflow-y-auto">
+          <DialogHeader>
+            <DialogTitle>"{modelToDelete?.name}" is in use</DialogTitle>
+            <DialogDescription>
+              Remove it from these workflows' ML Model Inference nodes before you delete it.
+            </DialogDescription>
+          </DialogHeader>
+          {usedByInUse && <UsedByList usedBy={{ ...usedByInUse, pipelines: [] }} />}
+          <DialogFooter className="mt-4">
+            <Button type="button" variant="outline" onClick={() => setIsDeleteDialogOpen(false)}>
+              Close
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
+
       <ConfirmDialog
-        isOpen={isDeleteDialogOpen}
+        isOpen={isDeleteDialogOpen && !checkingUse && !blocksDelete}
         onOpenChange={setIsDeleteDialogOpen}
         onConfirm={handleDelete}
         isInProgress={isDeleting}

@@ -204,6 +204,22 @@ def test_switch_case_update_recomputes_handles_and_drops_stale_edges():
     assert {e["sourceHandle"] for e in draft.edges if e["source"] == switch["id"]} == {"output_case_2"}
 
 
+def test_changing_an_inference_nodes_model_drops_its_pinned_version():
+    draft = WorkflowDraft()
+    draft.add_node("chatInputNode", "Start")
+    draft.add_node("mlModelInferenceNode", "Predict", {"modelId": "model-a"}, connect_from="n1")
+    # The canvas pinned the node to one of model A's versions.
+    draft.find("n2")["data"].update({"modelVersionId": "version-of-a", "modelVersionNumber": 2})
+
+    draft.update_node("n2", {"inferenceInputs": {"hour": "5"}})
+    assert draft.find("n2")["data"]["modelVersionId"] == "version-of-a"
+
+    draft.set_field("n2", "modelId", "model-b")
+    data = draft.find("n2")["data"]
+    assert data["modelId"] == "model-b"
+    assert "modelVersionId" not in data and "modelVersionNumber" not in data
+
+
 def test_removing_a_tool_removes_the_node_it_runs():
     draft = chatbot()
     result = draft.add_tool("n2", "knowledgeBaseNode", "Search", "Search the docs.")
