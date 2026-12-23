@@ -6,7 +6,6 @@ import os
 from typing import TYPE_CHECKING, Any, Dict, Optional
 from urllib.parse import urlparse
 import copy
-from botocore.config import Config
 import httpx
 from injector import inject
 if TYPE_CHECKING:  # type hints only — langchain_core.language_models pulls torch/transformers
@@ -145,7 +144,6 @@ async def build_chat_model(
         # langchain-aws 1.2.0 doesn't list Nova 2 Lite as streaming-capable and would answer streamed turns in one piece.
         if "nova-2-lite" in (model_name or "").lower():
             cd["disable_streaming"] = False
-        cd["config"] = Config(read_timeout=300)
         # Use the Converse API instead of the legacy InvokeModel path so inference params
         # (max_tokens, temperature) are normalized into inferenceConfig across model
         # families. Nova rejects a top-level max_tokens on InvokeModel; Converse handles
