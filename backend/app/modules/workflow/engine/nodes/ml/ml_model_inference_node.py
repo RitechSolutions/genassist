@@ -2,10 +2,12 @@
 ML Model Inference node implementation using the BaseNode class.
 """
 
+import asyncio
 import json
 import logging
 import re
 from numbers import Number
+from types import SimpleNamespace
 from typing import Any, Dict, List, Optional, Sequence
 from uuid import UUID
 
@@ -36,7 +38,13 @@ from app.modules.workflow.engine.nodes.ml.ml_utils import (
 )
 from app.modules.workflow.engine.nodes.ml.training_checks import decode_target_classes
 from app.schemas.ml_model import FEATURE_DEFAULTS_PARAM, TRAINING_FILLS_PARAM
-from app.services.ml_model_manager import get_ml_model_manager, local_model_file
+from app.services.ml_model_manager import (
+    file_changed_at,
+    file_digest,
+    get_ml_model_manager,
+    local_model_file,
+    local_version_file,
+)
 from app.services.ml_models import MLModelsService
 
 logger = logging.getLogger(__name__)
@@ -1718,6 +1726,23 @@ def _build_probability_outputs(
     return probability_outputs, confidences
 
 
+def _version_record(ml_model: Any, version: Any) -> SimpleNamespace:
+    """The model as a pinned version describes it: that version's file, type,
+    inputs, target and inference settings, under the model's id and name."""
+    return SimpleNamespace(
+        id=ml_model.id,
+        name=ml_model.name,
+        pkl_file=version.pkl_file,
+        pkl_file_id=version.pkl_file_id,
+        model_type=version.model_type,
+        features=version.features,
+        target_variable=version.target_variable,
+        inference_params=version.inference_params,
+        # A version doesn't change once saved; its cached copy never goes stale.
+        updated_at=version.created_at,
+    )
+
+
 class MLModelInferenceNode(BaseNode):
     """ML Model Inference node that loads and runs predictions using stored ML models."""
 
@@ -1776,19 +1801,36 @@ class MLModelInferenceNode(BaseNode):
                     error_key=ErrorKey.ML_MODEL_NOT_FOUND, error_detail=f"ML model with ID {model_id} not found"
                 )
 
-            logger.info("Loading ML model %s (ID: %s)", ml_model.name, model_id)
-
-            # Validate and ensure pkl file exists
-            await self._ensure_pkl_file(ml_model, ml_service)
+            # With no version chosen the node follows the model's Active version,
+            # whose file and inputs the model row holds. A pinned version is used
+            # as it was saved, whatever is Active.
+            pinned_version = await self._pinned_version(config.get("modelVersionId"), ml_model, ml_service)
+            cache_key = None
+            file_warning: Optional[str] = None
+            if pinned_version is not None:
+                ml_model = _version_record(ml_model, pinned_version)
+                cache_key = f"{model_id}:{pinned_version.id}"
+                logger.info(
+                    "Loading ML model %s (ID: %s), pinned to v%s", ml_model.name, model_id, pinned_version.version_number
+                )
+                file_warning = await self._ensure_version_file(ml_model, pinned_version)
+            else:
+                logger.info("Loading ML model %s (ID: %s)", ml_model.name, model_id)
+                # Validate and ensure pkl file exists
+                await self._ensure_pkl_file(ml_model, ml_service)
 
             # Get model from cache or load it (using the ML Model Manager)
             try:
                 model_manager = get_ml_model_manager()
+                model_kwargs: Dict[str, Any] = {}
+                if cache_key is not None:
+                    model_kwargs["cache_key"] = cache_key
                 model_response = await model_manager.get_model(
                     model_id=model_id,
                     pkl_file=ml_model.pkl_file,
                     pkl_file_id=ml_model.pkl_file_id,
                     updated_at=ml_model.updated_at,
+                    **model_kwargs,
                 )
             except Exception as e:
                 logger.error("Failed to load model %s: %s", model_id, e, exc_info=True)
@@ -1800,6 +1842,13 @@ class MLModelInferenceNode(BaseNode):
             # Artifact identity/version may be a fingerprint and does not describe
             # the metadata layout. Only the metadata schema is load-bearing here.
             inference_warnings: List[str] = []
+            if pinned_version is not None and pinned_version.stage == "retired":
+                inference_warnings.append(
+                    f"This node is pinned to v{pinned_version.version_number} of {ml_model.name}, which is retired. "
+                    "It still runs; choose another version on the node, or let it follow the Active version."
+                )
+            if file_warning:
+                inference_warnings.append(file_warning)
             model = model_response.get("model", {})
             metadata = _resolve_artifact_metadata(model_response)
             metadata_is_authoritative = bool(metadata)
@@ -2360,6 +2409,91 @@ class MLModelInferenceNode(BaseNode):
         except Exception as e:
             logger.error("Unexpected error in ML model inference: %s", e, exc_info=True)
             raise AppException(error_key=ErrorKey.INTERNAL_ERROR, error_detail=f"ML model inference failed: {e}") from e
+
+    async def _pinned_version(self, version_id_value: Any, ml_model: Any, ml_service: MLModelsService) -> Any:
+        """The version the node is pinned to, or None when it follows the Active version."""
+        if version_id_value is None or (isinstance(version_id_value, str) and not version_id_value.strip()):
+            return None
+        try:
+            version_id = UUID(str(version_id_value).strip())
+        except (ValueError, AttributeError) as e:
+            raise AppException(
+                error_key=ErrorKey.ML_INFERENCE_INPUT_INVALID,
+                error_detail="modelVersionId must be a valid UUID.",
+            ) from e
+        versions = getattr(ml_service, "versions", None)
+        not_found = AppException(
+            error_key=ErrorKey.ML_MODEL_VERSION_NOT_FOUND,
+            error_detail=(
+                f"The version this node is pinned to ({version_id}) is not a version of {ml_model.name}. "
+                "Choose another version on the node, or let it follow the Active version."
+            ),
+        )
+        if versions is None:
+            raise not_found
+        try:
+            version = await versions.get_version(ml_model.id, version_id)
+        except AppException as e:
+            if e.error_key == ErrorKey.ML_MODEL_VERSION_NOT_FOUND:
+                raise not_found from e
+            raise
+        # Pinning serves a version in a running workflow, so it may only pick one
+        # that has been through a promotion: a candidate is promoted first, with
+        # the promote permission and its checks, never put live by a pin.
+        # The model row says which version is Active (a stored stage never does), and
+        # one that went Active before the history was kept has no entry in it.
+        is_active = version.id == ml_model.active_version_id
+        if not is_active and not await versions.has_been_active(version):
+            raise AppException(
+                error_key=ErrorKey.ML_MODEL_VERSION_NOT_PROMOTABLE,
+                error_detail=(
+                    f"v{version.version_number} of {ml_model.name} has never been Active, so a node can't be "
+                    "pinned to it. Promote it first, or choose a version that has been Active."
+                ),
+            )
+        return version
+
+    async def _ensure_version_file(self, record: Any, version: Any) -> Optional[str]:
+        """Find the pinned version's file locally, downloading an uploaded one first.
+        Sets the record's path; nothing is saved on the model. Returns a warning when
+        the file can't be confirmed as the version's own."""
+        path = await local_version_file(record.id, version)
+        if path is None:
+            raise AppException(
+                error_key=ErrorKey.FILE_NOT_FOUND,
+                error_detail=f"PKL file not found for v{version.version_number} of model {record.name}",
+            )
+        record.pkl_file = str(path)
+        if version.pkl_file_id:
+            # An uploaded file never changes under its id.
+            return None
+        # A local file used in place (a version saved before versions kept their own
+        # copy, or one whose copy failed) can be replaced under the same name. The
+        # cached copy goes stale with the file, and a file that no longer matches the
+        # checksum saved with the version is refused: it isn't the version pinned.
+        changed_at = file_changed_at(path)
+        if record.updated_at is None or changed_at > record.updated_at:
+            record.updated_at = changed_at
+        expected = getattr(version, "file_sha256", None)
+        if not expected:
+            # A version made by the migration has no checksum. A newer date is no proof
+            # that the file was replaced (a copied file gets one too), so it still runs.
+            if version.created_at is not None and changed_at > version.created_at:
+                return (
+                    f"The file of v{version.version_number} of {record.name} is newer than that version and has "
+                    "no saved checksum to confirm it, so it may have been replaced since."
+                )
+            return None
+        if await asyncio.to_thread(file_digest, path) != expected:
+            raise AppException(
+                error_key=ErrorKey.ML_MODEL_VERSION_NOT_FOUND,
+                error_detail=(
+                    f"The file of v{version.version_number} of {record.name} has been replaced since that "
+                    "version was saved, so it can't be used. Choose another version on the node, or let it "
+                    "follow the Active version."
+                ),
+            )
+        return None
 
     async def _ensure_pkl_file(self, ml_model: Any, ml_service: MLModelsService) -> None:
         """

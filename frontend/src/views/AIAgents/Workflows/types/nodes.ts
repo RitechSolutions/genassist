@@ -541,6 +541,9 @@ export interface JiraNodeData extends BaseNodeData {
 export interface MLModelInferenceNodeData extends BaseNodeData {
   modelId: string; // ID of the selected ML model
   modelName?: string; // Name of the selected model (for display)
+  // The version the node is pinned to; unset, it follows the model's Active version.
+  modelVersionId?: string;
+  modelVersionNumber?: number; // The pinned version's number (for display)
   inferenceInputs: Record<string, string>; // Values supplied for each of the model's features
 }
 
