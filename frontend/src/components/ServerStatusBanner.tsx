@@ -19,7 +19,6 @@ const ServerStatusBanner: React.FC = () => {
 
   return (
     <div
-      role="alert"
       className={cn(
         "sticky top-0 z-50 border-b text-sm",
         offline
@@ -30,10 +29,11 @@ const ServerStatusBanner: React.FC = () => {
       <div className="mx-auto flex max-w-7xl items-center gap-3 px-4 py-2">
         <Icon className="h-4 w-4 shrink-0" aria-hidden />
         <p className="min-w-0 flex-1 truncate">
-          <span className="font-medium">{message}</span>{" "}
-          <span aria-live="polite" className="opacity-80">
-            {hint}
-          </span>
+          {/* Only the problem is announced; the countdown must stay out of any live region. */}
+          <span role="alert" className="font-medium">
+            {message}
+          </span>{" "}
+          <span className="opacity-80">{hint}</span>
         </p>
         <button
           type="button"

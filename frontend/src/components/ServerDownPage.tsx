@@ -56,7 +56,6 @@ const ServerDownPage: React.FC = () => {
 
       <main className="relative flex-1 flex items-center justify-center px-4 pb-16">
         <section
-          role="alert"
           aria-labelledby="server-down-title"
           className="w-full max-w-xl rounded-2xl border border-border bg-card/90 backdrop-blur-sm shadow-lg px-6 py-8 sm:px-8 text-center"
         >
@@ -73,14 +72,16 @@ const ServerDownPage: React.FC = () => {
             </span>
           </div>
 
-          <h1 id="server-down-title" className="text-2xl font-semibold tracking-tight">
-            {copy.title}
-          </h1>
-          <p className="mt-2 text-sm leading-relaxed text-muted-foreground">{copy.description}</p>
+          {/* Only the problem is announced; the countdown below must stay out of any live region. */}
+          <div role="alert">
+            <h1 id="server-down-title" className="text-2xl font-semibold tracking-tight">
+              {copy.title}
+            </h1>
+            <p className="mt-2 text-sm leading-relaxed text-muted-foreground">{copy.description}</p>
+          </div>
 
-          {/* Live reconnect status */}
+          {/* Reconnect status */}
           <div
-            aria-live="polite"
             className="mt-6 inline-flex items-center gap-2 rounded-full border border-border bg-muted/60 px-3 py-1.5 text-xs font-medium text-muted-foreground"
           >
             {checking ? (
@@ -97,10 +98,13 @@ const ServerDownPage: React.FC = () => {
           </div>
 
           <div className="mt-6 flex flex-col-reverse gap-2 sm:flex-row sm:justify-center">
-            <Button variant="outline" onClick={() => window.location.reload()}>
-              <RotateCw />
-              Reload page
-            </Button>
+            {/* Offline, a reload would swap the app for the browser's own error page. */}
+            {problem !== "offline" && (
+              <Button variant="outline" onClick={() => window.location.reload()}>
+                <RotateCw />
+                Reload page
+              </Button>
+            )}
             <Button onClick={() => void retryNow()} disabled={checking}>
               <RefreshCw className={cn(checking && "animate-spin")} />
               {checking ? "Checking…" : "Retry now"}

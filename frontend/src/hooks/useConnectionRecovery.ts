@@ -1,9 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { probeApiHealth } from "@/config/api";
+import { countRetryCheck, getRetryWaitSeconds } from "@/config/serverStatus";
 import { useServerStatus } from "@/context/ServerStatusContext";
-
-/** Wait between automatic checks: 5s, 10s, 20s, then every 30s. */
-const BACKOFF_SECONDS = [5, 10, 20, 30];
 
 export type ConnectionProblem = "offline" | "server";
 
@@ -16,8 +14,6 @@ export type ConnectionRecovery = {
   checking: boolean;
   /** Seconds until the next automatic check; null while offline or checking. */
   secondsUntilRetry: number | null;
-  /** Failed checks since the connection dropped. */
-  attempts: number;
   /** When the last check finished. */
   lastCheckedAt: Date | null;
   /** Check now, and restart the countdown. */
@@ -26,16 +22,15 @@ export type ConnectionRecovery = {
 
 /**
  * Keeps trying to reconnect while the server is unreachable, so the user is not
- * left on an error screen after it comes back. Checks on a backoff, immediately
- * when the browser regains its network, and when the tab becomes visible again.
- * While the browser is offline it waits for the network instead of polling.
+ * left on an error screen after it comes back. Checks on a backoff, and when the
+ * tab becomes visible again. While the browser is offline it waits for the network
+ * instead of polling; ServerStatusProvider checks as soon as the network returns.
  */
 export function useConnectionRecovery(): ConnectionRecovery {
   const { status, isOffline } = useServerStatus();
   const isDown = isOffline || status.down;
 
   const [checking, setChecking] = useState(false);
-  const [attempts, setAttempts] = useState(0);
   const [lastCheckedAt, setLastCheckedAt] = useState<Date | null>(null);
   const [secondsUntilRetry, setSecondsUntilRetry] = useState<number | null>(null);
   const inFlight = useRef(false);
@@ -46,8 +41,8 @@ export function useConnectionRecovery(): ConnectionRecovery {
     setChecking(true);
     setSecondsUntilRetry(null);
     try {
-      const healthy = await probeApiHealth();
-      if (!healthy) setAttempts((n) => n + 1);
+      countRetryCheck();
+      await probeApiHealth();
     } finally {
       inFlight.current = false;
       setChecking(false);
@@ -55,18 +50,15 @@ export function useConnectionRecovery(): ConnectionRecovery {
     }
   }, []);
 
-  // Reset the backoff once the connection is back.
+  // Clear the countdown once the connection is back.
   useEffect(() => {
-    if (!isDown) {
-      setAttempts(0);
-      setSecondsUntilRetry(null);
-    }
+    if (!isDown) setSecondsUntilRetry(null);
   }, [isDown]);
 
   // Countdown to the next automatic check.
   useEffect(() => {
     if (!isDown || isOffline || checking) return;
-    const wait = BACKOFF_SECONDS[Math.min(attempts, BACKOFF_SECONDS.length - 1)];
+    const wait = getRetryWaitSeconds();
     setSecondsUntilRetry(wait);
     const startedAt = Date.now();
     const timer = window.setInterval(() => {
@@ -79,21 +71,16 @@ export function useConnectionRecovery(): ConnectionRecovery {
       }
     }, 1000);
     return () => window.clearInterval(timer);
-  }, [isDown, isOffline, checking, attempts, lastCheckedAt, check]);
+  }, [isDown, isOffline, checking, lastCheckedAt, check]);
 
-  // Network came back, or the user returned to the tab: check right away.
+  // The user returned to the tab: check right away.
   useEffect(() => {
     if (!isDown) return;
-    const onOnline = () => void check();
     const onVisible = () => {
       if (document.visibilityState === "visible" && navigator.onLine) void check();
     };
-    window.addEventListener("online", onOnline);
     document.addEventListener("visibilitychange", onVisible);
-    return () => {
-      window.removeEventListener("online", onOnline);
-      document.removeEventListener("visibilitychange", onVisible);
-    };
+    return () => document.removeEventListener("visibilitychange", onVisible);
   }, [isDown, check]);
 
   return {
@@ -101,7 +88,6 @@ export function useConnectionRecovery(): ConnectionRecovery {
     problem: isOffline ? "offline" : "server",
     checking,
     secondsUntilRetry: isOffline ? null : secondsUntilRetry,
-    attempts,
     lastCheckedAt,
     retryNow: check,
   };
