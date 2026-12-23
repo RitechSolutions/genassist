@@ -232,6 +232,9 @@ def normalize_training_metrics(metrics: Optional[dict]) -> Optional[dict]:
     """Keep only finite numeric metric values (numpy scalars included), plus
     the baseline scored next to them (GEN-81): its numeric metrics, its
     "method" and "label" text, and the "reason" an average was used (GEN-165).
+    Also how the scores were made ("scoring": its "method" and, for
+    cross-validation, its "folds" and the "rows" used when not all), when there
+    are scores.
 
     ``None`` stays ``None``; anything else that is not a dict becomes ``{}``.
     """
@@ -248,6 +251,16 @@ def normalize_training_metrics(metrics: Optional[dict]) -> Optional[dict]:
                 kept[key] = baseline[key][:limit]
         if kept:
             clean["baseline"] = kept
+    scoring = metrics.get("scoring")
+    if clean and isinstance(scoring, dict) and isinstance(scoring.get("method"), str):
+        kept_scoring: dict = {"method": scoring["method"][:50]}
+        for key in ("folds", "rows"):
+            count = scoring.get(key)
+            if isinstance(count, int) and not isinstance(count, bool) and count > 0:
+                kept_scoring[key] = count
+        if scoring.get("tuned") is True:
+            kept_scoring["tuned"] = True
+        clean["scoring"] = kept_scoring
     return clean
 
 

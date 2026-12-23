@@ -786,6 +786,11 @@ class WorkflowDraft:
         data = node.setdefault("data", {})
         if node["type"] == "switchNode" and "cases" in cleaned:
             cleaned["cases"] = self._normalize_cases(cleaned["cases"], data.get("cases") or [])
+        if "modelId" in cleaned and cleaned["modelId"] != data.get("modelId"):
+            # A version an Inference node is pinned to belongs to the model it replaces:
+            # the node follows the new model's Active version.
+            data.pop("modelVersionId", None)
+            data.pop("modelVersionNumber", None)
         data.update(cleaned)
         dropped = self._refresh_handlers(node) if catalog.entry(node["type"]).get("dynamicHandles") else []
 

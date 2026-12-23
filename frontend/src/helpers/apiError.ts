@@ -64,7 +64,7 @@ export function extractErrorMessage(err: unknown, fallback: string): string {
   return fallback;
 }
 
-export const KEEPALIVE_HEADERS = { "X-Keepalive": "1" };
+export const KEEPALIVE_PARAMS = { keepalive: "1" };
 
 interface ErrorEnvelope {
   error: string;

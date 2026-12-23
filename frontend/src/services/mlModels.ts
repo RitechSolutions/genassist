@@ -33,6 +33,10 @@ export interface MLModelVersion {
   target_variable: string;
   inference_params?: Record<string, unknown> | null;
   training_metrics?: Record<string, unknown> | null;
+  // Whether the version has scores; migrated versions with none are "migrated".
+  score_status?: "scored" | "not_scored" | "migrated";
+  // How the scores were made when not by a validation split, or why there are none.
+  score_note?: string | null;
   source: "migration" | "training" | "upload" | "edit";
   trained_by_workflow_id?: string | null;
   trained_by_workflow_version?: string | null;
@@ -92,9 +96,11 @@ export const changeActiveMLModelVersion = async (
   );
 };
 
-/** A model's versions, newest first. */
+/** A model's versions, newest first. A 403 throws: as an empty list, a pinned version would look deleted. */
 export const getMLModelVersions = async (modelId: string): Promise<MLModelVersion[]> =>
-  (await apiRequest<MLModelVersion[]>("GET", `${BASE}/${modelId}/versions`)) ?? [];
+  (await apiRequest<MLModelVersion[]>("GET", `${BASE}/${modelId}/versions`, undefined, {}, {
+    rethrowForbidden: true,
+  })) ?? [];
 
 /** A version that isn't live but could be made live (GEN-101). */
 export interface MLModelOtherVersion {

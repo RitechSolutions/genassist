@@ -40,6 +40,7 @@ PER_TENANT_REF_FIELDS = (
     "dataSourceId",
     "app_settings_id",
     "modelId",
+    "modelVersionId",
     "workflowId",
     "agentId",
     "agent_id",
