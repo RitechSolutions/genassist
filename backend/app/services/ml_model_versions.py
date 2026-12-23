@@ -12,6 +12,7 @@ import os
 import shutil
 import uuid
 from dataclasses import dataclass
+from datetime import datetime, timezone
 from types import SimpleNamespace
 from typing import Any, List, Optional
 from uuid import UUID
@@ -123,6 +124,57 @@ def _same_file(values: dict, active: Optional[MLModelVersion]) -> bool:
     if values["pkl_file_id"]:
         return str(active.pkl_file_id or "") == values["pkl_file_id"]
     return not active.pkl_file_id and bool(values["pkl_file"]) and active.pkl_file == values["pkl_file"]
+
+
+def _trained_at(version: Any) -> Optional[datetime]:
+    """When a version was trained, by its recipe, else its pipeline run, else its own
+    date for one saved by Train Model. Other versions don't record it."""
+    if version.recipe_trained_at:
+        try:
+            recorded = datetime.fromisoformat(version.recipe_trained_at)
+            return recorded if recorded.tzinfo else recorded.replace(tzinfo=timezone.utc)
+        except ValueError:
+            pass
+    if version.pipeline_run_id is not None:
+        # Promoting an old run makes its version then, so created_at isn't the training.
+        return version.run_completed_at
+    return version.created_at if version.source == "training" else None
+
+
+def _can_go_live(version: Any) -> bool:
+    """promote() refuses a version of a run that didn't complete."""
+    status = getattr(version.run_status, "value", version.run_status)
+    return version.pipeline_run_id is None or status in (None, "completed")
+
+
+def _uses_same_file(version: Any, other: Any) -> bool:
+    """By checksum, or by upload or path where one has no checksum (a migrated version)."""
+    if version.version_id == other.version_id:
+        return True
+    if version.file_sha256 and other.file_sha256:
+        return version.file_sha256 == other.file_sha256
+    if version.pkl_file_id or other.pkl_file_id:
+        return version.pkl_file_id == other.pkl_file_id
+    return bool(version.pkl_file) and version.pkl_file == other.pkl_file
+
+
+def _file_dates(live: Any, versions: list) -> dict:
+    """When the live version's file was trained, when it was trained or else added,
+    and since when it is known to exist.
+
+    An edit keeps the file of an earlier version, so all versions with the same file
+    count, oldest first. A migrated version's date is the migration's: the file was
+    there by then, but it wasn't trained or added then.
+    """
+    same_file = [v for v in versions if _uses_same_file(v, live)]
+    trained_at = _trained_at(live) or next((t for t in map(_trained_at, same_file) if t), None)
+    first = same_file[0]
+    added_at = None if first.source == "migration" else first.created_at
+    return {
+        "trained_at": trained_at,
+        "file_added_at": trained_at or added_at,
+        "file_known_since": trained_at or first.created_at,
+    }
 
 
 def _local_file_name(version: Any) -> Optional[str]:
@@ -523,6 +575,48 @@ class MLModelVersionsService:
 
     async def list_versions(self, model_id: UUID) -> List[MLModelVersion]:
         return await self.repository.list_for_model(model_id)
+
+    async def evaluations(self) -> list[dict]:
+        """How each model's live version is doing (GEN-101), for MLModelEvaluationRead."""
+        by_model: dict[UUID, list] = {}
+        for row in await self.repository.evaluation_versions():
+            by_model.setdefault(row.model_id, []).append(row)
+        file_runs = await self.repository.runs_of_live_files()
+        runs = await self.repository.last_finished_runs()
+
+        evaluations = []
+        for model_id, rows in by_model.items():
+            versions = [r for r in rows if r.version_id is not None]
+            live = next((v for v in versions if v.version_id == v.active_version_id), None)
+            status, ended_at = runs.get(model_id, (None, None))
+            evaluation = {
+                "model_id": model_id,
+                "last_run_status": status,
+                "last_run_ended_at": ended_at,
+                "last_trained_at": max(filter(None, map(_trained_at, filter(_can_go_live, versions))), default=None),
+                "other_versions": [
+                    {
+                        "version_number": v.version_number,
+                        "is_candidate": v.stage == "candidate",
+                        "same_target": live is None or v.target_variable == live.target_variable,
+                        "training_metrics": v.training_metrics,
+                    }
+                    for v in reversed(versions)
+                    if v is not live and _can_go_live(v) and (v.stage == "candidate" or v.training_metrics)
+                ],
+            }
+            if live is not None:
+                run_scores, run_ended_at = file_runs.get(model_id, (None, None))
+                dates = _file_dates(live, versions)
+                if dates["trained_at"] is None and run_ended_at is not None:
+                    dates = dict.fromkeys(dates, run_ended_at)
+                evaluation |= {
+                    "live_version_number": live.version_number,
+                    "training_metrics": live.training_metrics if live.training_metrics is not None else run_scores,
+                    **dates,
+                }
+            evaluations.append(evaluation)
+        return evaluations
 
     async def file_names(self, versions: List[MLModelVersion]) -> dict[UUID, Optional[str]]:
         """Each version's file name by version id; None when it isn't known."""

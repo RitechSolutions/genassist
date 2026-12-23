@@ -165,7 +165,7 @@ export const DraggableAceEditor: React.FC<DraggableAceEditorProps> = ({
           isDragOver && "ring-2 ring-blue-500 ring-opacity-50 rounded-[16px]"
         )}
       >
-        <div className="editor-card relative flex flex-col p-6 gap-2.5 h-[500px] bg-[#1C1C1C] backdrop-blur-[20px] rounded-[16px] w-full">
+        <div className="editor-card relative flex flex-col p-6 gap-2.5 h-[500px] bg-[#1C1C1C] backdrop-blur-[20px] rounded-[16px] w-full focus-within:ring-2 focus-within:ring-ring focus-within:ring-offset-1">
           <AceEditor
             mode={mode}
             theme={theme}

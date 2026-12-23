@@ -68,10 +68,17 @@ function extractPipelineRunMetrics(executionOutput: Record<string, unknown> | un
   return baseline ? { ...extracted, baseline } : extracted;
 }
 
+/** Scores as a model or version stores them, with their baseline. */
+export function extractStoredMetrics(
+  trainingMetrics: Record<string, unknown> | null | undefined
+): ModelEvaluationMetrics {
+  const extracted = extractTrainingMetrics(trainingMetrics);
+  const baseline = extractBaseline(trainingMetrics?.baseline);
+  return baseline ? { ...extracted, baseline } : extracted;
+}
+
 export async function getModelEvaluationMetrics(model: MLModel): Promise<ModelEvaluationMetrics> {
-  const extracted = extractTrainingMetrics(model.training_metrics);
-  const storedBaseline = extractBaseline(model.training_metrics?.baseline);
-  const stored = storedBaseline ? { ...extracted, baseline: storedBaseline } : extracted;
+  const stored = extractStoredMetrics(model.training_metrics);
   // Any stored value is final: an empty object means the model's current file has
   // no validation metrics, so an older run's metrics must not stand in for it.
   if (model.training_metrics != null) return stored;

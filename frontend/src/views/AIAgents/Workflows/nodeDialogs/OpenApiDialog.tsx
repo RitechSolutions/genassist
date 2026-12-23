@@ -95,7 +95,7 @@ export const OpenApiDialog: React.FC<OpenApiDialogProps> = (props) => {
           </div>
 
           {/* LLM Provider */}
-          <div className="space-y-2">
+          <div className="space-y-2" data-field="providerId">
             <Label htmlFor="provider">LLM Provider</Label>
             <Select
               value={values.providerId || ""}
@@ -122,33 +122,35 @@ export const OpenApiDialog: React.FC<OpenApiDialogProps> = (props) => {
           </div>
 
           {/* Specification File */}
-          <FileUploader
-            label="Specification File"
-            acceptedFileTypes={[".json", ".yaml", ".yml"]}
-            initialServerFilePath={values.serverFilePath}
-            initialServerFileUrl={values.serverFileUrl}
-            initialOriginalFileName={values.originalFileName}
-            onUploadComplete={(result) => {
-              setValues((v) => ({
-                ...v,
-                originalFileName: result.original_filename,
-                serverFilePath: result.file_path,
-                serverFileUrl: result.file_url,
-              }));
-            }}
-            onRemove={() => {
-              setValues((v) => ({
-                ...v,
-                originalFileName: "",
-                serverFilePath: undefined,
-                serverFileUrl: undefined,
-              }));
-            }}
-            placeholder="Select a JSON or YAML file to upload"
-          />
+          <div data-field="originalFileName">
+            <FileUploader
+              label="Specification File"
+              acceptedFileTypes={[".json", ".yaml", ".yml"]}
+              initialServerFilePath={values.serverFilePath}
+              initialServerFileUrl={values.serverFileUrl}
+              initialOriginalFileName={values.originalFileName}
+              onUploadComplete={(result) => {
+                setValues((v) => ({
+                  ...v,
+                  originalFileName: result.original_filename,
+                  serverFilePath: result.file_path,
+                  serverFileUrl: result.file_url,
+                }));
+              }}
+              onRemove={() => {
+                setValues((v) => ({
+                  ...v,
+                  originalFileName: "",
+                  serverFilePath: undefined,
+                  serverFileUrl: undefined,
+                }));
+              }}
+              placeholder="Select a JSON or YAML file to upload"
+            />
+          </div>
 
           {/* Query */}
-          <div className="space-y-2">
+          <div className="space-y-2" data-field="query">
             <Label htmlFor="query">Query</Label>
             <DraggableTextArea
               id="query"

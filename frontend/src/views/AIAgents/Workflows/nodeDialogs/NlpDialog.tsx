@@ -143,7 +143,7 @@ export const NlpDialog: React.FC<NlpDialogProps> = (props) => {
           />
         </div>
 
-        <div className="space-y-2">
+        <div className="space-y-2" data-field="providerId">
           <Label htmlFor="nlp-provider">LLM Provider</Label>
           <Select
             value={values.providerId || ""}
@@ -169,7 +169,7 @@ export const NlpDialog: React.FC<NlpDialogProps> = (props) => {
           </Select>
         </div>
 
-        <div className="space-y-2">
+        <div className="space-y-2" data-field="task">
           <Label htmlFor="nlp-task">Task</Label>
           <Select
             value={values.task}
@@ -207,7 +207,7 @@ export const NlpDialog: React.FC<NlpDialogProps> = (props) => {
 
         {values.task === "classify" && (
           <>
-            <div className="space-y-2">
+            <div className="space-y-2" data-field="categories">
               <Label htmlFor="nlp-categories">Categories</Label>
               <DraggableInput
                 id="nlp-categories"
@@ -264,7 +264,7 @@ export const NlpDialog: React.FC<NlpDialogProps> = (props) => {
         )}
 
         {values.task === "extract" && (
-          <div className="space-y-2">
+          <div className="space-y-2" data-field="schema">
             <Label htmlFor="nlp-schema">Schema</Label>
             <DraggableInput
               id="nlp-schema"

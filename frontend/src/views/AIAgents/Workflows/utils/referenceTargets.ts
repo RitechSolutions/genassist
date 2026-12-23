@@ -150,6 +150,8 @@ const LOADERS: Record<ReferenceKind, () => Promise<ReferenceTarget[] | null>> = 
     })) ?? null,
 };
 
+export const loadReferenceTargets = (kind: ReferenceKind) => LOADERS[kind]();
+
 export interface ReferenceCheck {
   missing: MissingReference[];
   targets: Partial<Record<ReferenceKind, ReferenceTarget[]>>;
@@ -161,7 +163,7 @@ export const checkReferences = async (
   skipKinds: ReferenceKind[] = []
 ): Promise<ReferenceCheck> => {
   const kinds = getReferencedKinds(nodes).filter((kind) => !skipKinds.includes(kind));
-  const lists = await Promise.all(kinds.map((kind) => LOADERS[kind]().catch(() => null)));
+  const lists = await Promise.all(kinds.map((kind) => loadReferenceTargets(kind).catch(() => null)));
   const targets: ReferenceCheck["targets"] = {};
   const known: Partial<Record<ReferenceKind, Set<string>>> = {};
   kinds.forEach((kind, i) => {

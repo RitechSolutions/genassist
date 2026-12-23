@@ -7,7 +7,7 @@ function isEmptyValue(value: unknown): boolean {
   return false;
 }
 
-function shouldShowConditionalField(
+export function shouldShowConditionalField(
   field: FieldSchema,
   data: object,
 ): boolean {
@@ -29,13 +29,13 @@ function shouldShowConditionalField(
   return conditionalFieldValue === target;
 }
 
-export function getEmptyRequiredFields(
+export function findEmptyRequiredFields(
   data: object,
   schemas: FieldSchema[],
-): string[] {
+): FieldSchema[] {
   if (!schemas || schemas.length === 0) return [];
 
-  const missingFields: string[] = [];
+  const missingFields: FieldSchema[] = [];
   const values = data as Record<string, unknown>;
 
   for (const field of schemas) {
@@ -44,10 +44,17 @@ export function getEmptyRequiredFields(
       const names = [field.name, ...(field.alternative_names ?? [])];
       const hasValue = names.some((name) => !isEmptyValue(values[name]));
       if (!hasValue) {
-        missingFields.push(field.label);
+        missingFields.push(field);
       }
     }
   }
 
   return missingFields;
+}
+
+export function getEmptyRequiredFields(
+  data: object,
+  schemas: FieldSchema[],
+): string[] {
+  return findEmptyRequiredFields(data, schemas).map((field) => field.label);
 }

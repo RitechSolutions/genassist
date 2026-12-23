@@ -447,7 +447,7 @@ export const TrainModelDialogLegacy: React.FC<TrainModelDialogProps> = (props) =
           >
             <div className="space-y-4">
               {/* File URL */}
-              <div className="space-y-2">
+              <div className="space-y-2" data-field="fileUrl">
                 <div className="flex items-end gap-2">
                   <div className="flex-1">
                     <DraggableInput
@@ -476,7 +476,7 @@ export const TrainModelDialogLegacy: React.FC<TrainModelDialogProps> = (props) =
               </div>
 
               {/* Target Column */}
-              <div className="space-y-2">
+              <div className="space-y-2" data-field="targetColumn">
                 <Label htmlFor="targetColumn">Target Column *</Label>
                 {values.analysisResult ? (
                   <Select
@@ -587,7 +587,7 @@ export const TrainModelDialogLegacy: React.FC<TrainModelDialogProps> = (props) =
               </div>
 
               {/* Feature Columns */}
-              <div className="space-y-2">
+              <div className="space-y-2" data-field="featureColumns">
                 <Label>Feature Columns *</Label>
                 {values.analysisResult ? (
                   /* Badge view when column names are available */
@@ -689,7 +689,7 @@ export const TrainModelDialogLegacy: React.FC<TrainModelDialogProps> = (props) =
           >
             <div className="space-y-4">
               {/* Model Type */}
-              <div className="space-y-2">
+              <div className="space-y-2" data-field="modelType">
                 <Label htmlFor="modelType">Model Type *</Label>
                 <Select value={values.modelType} onValueChange={handleModelTypeChange}>
                   <SelectTrigger className="w-full">
@@ -1152,7 +1152,7 @@ export const TrainModelDialogLegacy: React.FC<TrainModelDialogProps> = (props) =
               )}
 
               {/* Validation Split */}
-              <div className="space-y-2">
+              <div className="space-y-2" data-field="validationSplit">
                 <Label>
                   Validation Split: {Math.round(values.validationSplit * 100)}%
                 </Label>

@@ -35,6 +35,19 @@ export const defaultGuardrailPolicy = (): GuardrailPolicy => ({
   blocked_message: DEFAULT_BLOCKED_MESSAGE,
 });
 
+/** A guardrail block's checks, with the ones it leaves out turned off. */
+export const guardrailBlockChecks = (data: Partial<GuardrailCheckSettings>): GuardrailCheckSettings => ({
+  prompt_attack: data.prompt_attack ?? "off",
+  harmful_content: Object.fromEntries(
+    HARM_CATEGORIES.map(({ key }) => [key, data.harmful_content?.[key] ?? "off"])
+  ) as HarmfulContent,
+  denied_topics: (data.denied_topics ?? []).map((topic) => ({
+    ...topic,
+    examples: topic.examples ?? [],
+  })),
+  blocked_words: data.blocked_words ?? [],
+});
+
 export const usesJudge = (
   settings: GuardrailCheckSettings,
   untrustedContent: UntrustedContentMode = "off"
