@@ -90,6 +90,53 @@ PATTERNS: Dict[str, Dict[str, Any]] = {
             "whatsappToolNode, salesforceCaseNode) over apiToolNode."
         ),
     },
+    "routed_tool": {
+        "summary": (
+            "One tool that picks the right knowledge base (or action) by a value the agent passes, such as "
+            "the customer's location, language or product; replaces several near-identical tools."
+        ),
+        "base": "chatbot",
+        "plan": [
+            {"op": "add_tool", "id": "$docs", "agent_id": "n3", "node_type": "switchNode",
+             "name": "Search Documentation",
+             "description": (
+                 "Search the documentation that applies to the customer. Call it before answering any question "
+                 "about products, prices, policies or procedures, with the customer's location and the question."
+             ),
+             "parameters": {
+                 "location": "The customer's location, exactly one of: <Switzerland, Germany, Austria>",
+                 "query": "What to search for, as a short self-contained question",
+             },
+             "config": {"switchValue": "{{source.location}}",
+                        "cases": [{"label": "<Switzerland>", "value": "<Switzerland>"},
+                                  {"label": "<Germany>", "value": "<Germany>"},
+                                  {"label": "<Austria>", "value": "<Austria>"}]}},
+            {"op": "add_node", "id": "$kb_1", "node_type": "knowledgeBaseNode", "name": "<Switzerland> Documentation",
+             "config": {"selectedBases": ["<knowledge base id for case 1>"], "query": "{{source.query}}"},
+             "connect_from": "$docs.node.output_case_1"},
+            {"op": "add_node", "id": "$kb_2", "node_type": "knowledgeBaseNode", "name": "<Germany> Documentation",
+             "config": {"selectedBases": ["<knowledge base id for case 2>"], "query": "{{source.query}}"},
+             "connect_from": "$docs.node.output_case_2"},
+            {"op": "add_node", "id": "$kb_3", "node_type": "knowledgeBaseNode", "name": "<Austria> Documentation",
+             "config": {"selectedBases": ["<knowledge base id for case 3>"], "query": "{{source.query}}"},
+             "connect_from": "$docs.node.output_case_3"},
+            {"op": "add_node", "id": "$kb_other", "node_type": "knowledgeBaseNode", "name": "General Documentation",
+             "config": {"selectedBases": ["<the knowledge base for everyone else>"], "query": "{{source.query}}"},
+             "connect_from": "$docs.node.output_default"},
+        ],
+        "notes": (
+            "The switch is the tool's first step and each knowledge base is a step after it on its own output; "
+            "when the agent calls the tool only the matching branch runs and its result is returned. A case "
+            "may list several knowledge bases in selectedBases. output_default is the fallback for a value no "
+            "case matches. Name the exact case values in the location parameter's description so the agent "
+            "passes one of them (matching ignores case). Steps after the switch read the parameters as "
+            "{{source.query}}. If a form before the agent already collected the location, switch on its answer "
+            "instead of asking the agent for it: switchValue {{node_outputs.<form id>.location}} and no location "
+            "parameter. To replace several "
+            "existing tools with this one, remove_node each old tool in the same plan (its steps go with it). "
+            "Test one message per location that matters."
+        ),
+    },
     "intent_routing": {
         "summary": "Classify the message, then send it to a specialist per intent.",
         "base": "empty",

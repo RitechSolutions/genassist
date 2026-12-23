@@ -155,6 +155,50 @@ def _alias_knowledge_base_fields(config: Dict[str, Any]) -> Dict[str, Any]:
     return config
 
 
+def _plain_text(value: Any) -> str:
+    """A scalar as trimmed text; anything else (None, lists, objects, booleans) as empty."""
+    if isinstance(value, bool) or not isinstance(value, (str, int, float)):
+        return ""
+    return str(value).strip()
+
+
+# The obvious other names for a select option's value and label; the form reads only these two.
+_OPTION_VALUE_KEYS = ("value", "id", "key")
+_OPTION_LABEL_KEYS = ("label", "text", "title", "name")
+
+
+def _normalize_select_options(field_name: str, options: Any) -> List[Dict[str, str]]:
+    """
+    A select field's choices as filled {value, label} pairs. A bare "Tirana" is both;
+    a missing value or label copies the other. A choice with neither, or no choices at
+    all, is refused with what to do instead of guessing.
+    """
+    how = (
+        f"Field '{field_name}' is a select, so its options must be a list of {{value, label}}, each "
+        f"filled in (value is what the workflow receives, label what the person sees). If you do "
+        f"not know the choices, ask the person with ask_user before adding the form; never leave "
+        f"them empty or invent them."
+    )
+    if not isinstance(options, list) or not options:
+        raise DraftError(f"{how} It has none.")
+    normalized: List[Dict[str, str]] = []
+    seen: set = set()
+    for position, raw in enumerate(options, 1):
+        if isinstance(raw, dict):
+            value = next((_plain_text(raw.get(k)) for k in _OPTION_VALUE_KEYS if _plain_text(raw.get(k))), "")
+            label = next((_plain_text(raw.get(k)) for k in _OPTION_LABEL_KEYS if _plain_text(raw.get(k))), "")
+        else:
+            value = label = _plain_text(raw)
+        value, label = value or label, label or value
+        if not value:
+            raise DraftError(f"{how} Option {position} is empty.")
+        if value in seen:
+            raise DraftError(f"Field '{field_name}' lists the option '{value}' twice; each value must be different.")
+        seen.add(value)
+        normalized.append({"value": value, "label": label})
+    return normalized
+
+
 # {{name}} or {{parameters.name}} in a tool's config: the agent means "what I pass in",
 # which the engine knows only as {{source.name}}.
 _VARIABLE_ROOT_NAMES = set(VARIABLE_ROOTS)
@@ -543,6 +587,8 @@ class WorkflowDraft:
         for field in catalog.PLACEHOLDER_FIELDS.get(node_type, []):
             if node_type in ("pythonCodeNode", "dataMapperNode") and field in config:
                 config[field] = self._clean_code(node_type, field, config[field])
+        if node_type == "humanInTheLoopNode" and "form_fields" in config:
+            config["form_fields"] = self._normalize_form_fields(config["form_fields"])
         for field in catalog.config_fields(node_type):
             options = field.get("options")
             value = config.get(field["name"])
@@ -580,6 +626,45 @@ class WorkflowDraft:
                 case_id = next_id()
             used.add(case_id)
             normalized.append({"id": case_id, "label": label, "value": value})
+        return normalized
+
+    @staticmethod
+    def _normalize_form_fields(fields: Any) -> List[Dict[str, Any]]:
+        """
+        A Human in the loop form as the canvas and the chat widget read it. Every
+        field has a name, label and known type, and every select option is a filled
+        {value, label}. A select whose choices are missing or blank is refused: the
+        builder once wrote six option rows with nothing in them.
+        """
+        if isinstance(fields, str):
+            try:
+                fields = json.loads(fields)
+            except json.JSONDecodeError as exc:
+                raise DraftError(f"form_fields must be a JSON list: {exc}") from exc
+        if not isinstance(fields, list) or not fields:
+            raise DraftError("form_fields must be a non-empty list of {name, label, type, required}.")
+        normalized: List[Dict[str, Any]] = []
+        names: set = set()
+        for index, raw in enumerate(fields, 1):
+            if not isinstance(raw, dict):
+                raise DraftError(f"form field {index} must be an object {{name, label, type, required}}.")
+            field = dict(raw)
+            label = _plain_text(field.get("label"))
+            name = _plain_text(field.get("name")) or re.sub(r"\W+", "_", label.lower()).strip("_")
+            if not name:
+                raise DraftError(f"form field {index} needs a name: the key its answer is read under.")
+            if name in names:
+                raise DraftError(f"Two form fields are named '{name}'; each field needs its own name.")
+            names.add(name)
+            field_type = _plain_text(field.get("type")) or "text"
+            if field_type not in catalog.FORM_FIELD_TYPES:
+                raise DraftError(
+                    f"Form field '{name}' has type '{field_type}'. Use one of: {', '.join(catalog.FORM_FIELD_TYPES)}."
+                )
+            field.update(name=name, label=label or name.replace("_", " ").capitalize(), type=field_type)
+            if field_type == "select":
+                field["options"] = _normalize_select_options(name, field.get("options"))
+            normalized.append(field)
         return normalized
 
     def _refresh_handlers(self, node: Dict[str, Any]) -> List[str]:
@@ -1098,6 +1183,13 @@ class WorkflowDraft:
         if parameters:
             refs = ", ".join(f"{{{{source.{p}}}}}" for p in parameters)
             message += f" The agent passes: {', '.join(parameters)}. Read them in {wrapped['alias']}'s config as {refs}."
+        branches = catalog.handle_ids(node_type, self.find(wrapped["node_id"]).get("data"), "source")
+        if len(branches) > 1:
+            message += (
+                f" Its outputs ({', '.join(branches)}) continue inside the tool: connect a step to each "
+                f"with connect_from=\"{wrapped['alias']}.<output>\"; those steps read the parameters as "
+                f"{{{{source.<name>}}}} too."
+            )
         if declared:
             message += (
                 f" ({', '.join(declared)} were declared from the {{{{...}}}} placeholders in the config and "

@@ -1910,7 +1910,7 @@ def test_a_test_report_made_stale_by_a_concurrent_change_says_so(monkeypatch):
     async def fake_save(thread_id, draft):
         store[thread_id] = json.dumps(draft.to_dict())
 
-    async def run_while_changing(draft, message, usage_sink=None, simulate_actions=None):
+    async def run_while_changing(draft, message, usage_sink=None, simulate_actions=None, form_values=None):
         # A write lands after the test started (a call the model sent after the test in the same step).
         await tools.run_tool("t", "set_node_field", {"node_id": "n2", "field": "systemPrompt", "value": "Be brief."})
         return "TEST RUN — input: hi\nResponse: ok\nExecution (in order):\n- n2 agentNode \"Assistant\": success in 0.1s → ok\nNo node failed."
@@ -1925,6 +1925,71 @@ def test_a_test_report_made_stale_by_a_concurrent_change_says_so(monkeypatch):
     assert "Workflow finalized" not in result
     latest = WorkflowDraft.from_dict(json.loads(store["t"]))
     assert latest.needs_test is True  # the changed version is still untested
+
+
+def test_parallel_test_runs_of_one_conversation_take_turns(monkeypatch):
+    """
+    GenAgent sent three test_workflow calls in one step (one per form answer). The agent
+    loop runs them concurrently, and they share the turn's DB session: two of them failed
+    with "This session is provisioning a new connection; concurrent operations are not
+    permitted". Calls that use the database must take turns; edits must not wait for them.
+    """
+    from app.modules.workflow.builder import resources, tools
+
+    draft = chatbot()
+    draft.authenticated = True
+    store = {"t": json.dumps(draft.to_dict())}
+    active, overlaps, events = [], [], []
+
+    async def fake_load(thread_id):
+        return WorkflowDraft.from_dict(json.loads(store[thread_id]))
+
+    async def fake_save(thread_id, draft):
+        if draft.find("n2")["data"].get("systemPrompt") == "Be brief." and "edit saved" not in events:
+            events.append("edit saved")
+        store[thread_id] = json.dumps(draft.to_dict())
+
+    async def uses_the_session(label):
+        if active:
+            overlaps.append((active[-1], label))
+        active.append(label)
+        events.append(f"start {label}")
+        await asyncio.sleep(0.02)  # a query in flight on the shared session
+        active.remove(label)
+        events.append(f"end {label}")
+
+    async def fake_run(draft, message, usage_sink=None, simulate_actions=None, form_values=None):
+        await uses_the_session(f"test {form_values}")
+        return f"TEST RUN — input: {message}\nResponse: {form_values}\nNo node failed."
+
+    async def fake_summary():
+        await uses_the_session("resources")
+        return ""
+
+    monkeypatch.setattr(tools, "load_draft", fake_load)
+    monkeypatch.setattr(tools, "save_draft", fake_save)
+    monkeypatch.setattr(tools, "run_draft_test", fake_run)
+    monkeypatch.setattr(resources, "summary", fake_summary)
+
+    async def one_step():
+        calls = [
+            tools.run_tool("t", "test_workflow", {"message": "Hi", "form_values": {"location": place}})
+            for place in ("Germany", "France", "UK")
+        ]
+        calls.append(tools.run_tool("t", "get_workflow", {}))
+        calls.append(tools.run_tool("t", "set_node_field", {"node_id": "n2", "field": "systemPrompt", "value": "Be brief."}))
+        return await asyncio.gather(*calls)
+
+    *reports, outline, edited = asyncio.run(one_step())
+
+    assert not overlaps, overlaps
+    assert [r.split("Response: ")[1].split("\n")[0] for r in reports[:3]] == [
+        "{'location': 'Germany'}", "{'location': 'France'}", "{'location': 'UK'}",
+    ]
+    assert outline.startswith("WORKFLOW — 3 nodes")
+    assert edited.startswith("Updated n2: systemPrompt.")
+    # The edit did not wait behind the test runs: it was saved while the first one ran.
+    assert events.index("edit saved") < events.index("end test {'location': 'Germany'}")
 
 
 def test_repeated_outputs_are_quoted_once_in_a_test_report():
@@ -2201,3 +2266,559 @@ def test_prompt_asks_for_only_the_patterns_that_will_be_copied():
     from app.db.seed.knowledge.generate_workflow_builder_workflow import build_system_prompt
 
     assert "Fetch only a pattern you will copy; most builds need one" in build_system_prompt()
+
+
+# ── A form's select field always has filled-in options ────────────────────────────
+# Asked to collect the customer's location, GenAgent added a required select whose six
+# option rows had no value and no label: it was never told the options' shape, the draft
+# stored whatever it sent, and the prompt said business facts are left unset.
+
+
+def _form(*fields):
+    return {"message": "Before I look that up:", "form_fields": list(fields)}
+
+
+def _location(options):
+    return {"name": "location", "label": "Location", "type": "select", "required": True, "options": options}
+
+
+def _form_plan(config):
+    from app.modules.workflow.builder.tools import apply_plan
+
+    draft = WorkflowDraft()
+    result = apply_plan(draft, json.dumps([
+        {"op": "add_node", "id": "$start", "node_type": "chatInputNode"},
+        {"op": "add_node", "id": "$form", "node_type": "humanInTheLoopNode", "name": "Ask Location",
+         "config": config, "connect_from": "$start"},
+        {"op": "add_node", "id": "$out", "node_type": "chatOutputNode", "connect_from": "$form"},
+    ]))
+    return draft, result
+
+
+def _form_node(draft):
+    return next((n for n in draft.nodes if n["type"] == "humanInTheLoopNode"), None)
+
+
+def test_select_options_given_as_words_become_value_and_label():
+    draft, result = _form_plan(_form(_location(["Tirana", " Durrës ", 3])))
+    assert result.startswith("Applied 3 of 3")
+    assert _form_node(draft)["data"]["form_fields"][0]["options"] == [
+        {"value": "Tirana", "label": "Tirana"},
+        {"value": "Durrës", "label": "Durrës"},
+        {"value": "3", "label": "3"},
+    ]
+
+
+def test_select_option_with_one_side_or_another_key_is_filled_from_the_other():
+    draft, _ = _form_plan(_form(_location([{"value": "tia"}, {"label": "Durrës"}, {"id": "vlo", "text": "Vlorë"}])))
+    assert _form_node(draft)["data"]["form_fields"][0]["options"] == [
+        {"value": "tia", "label": "tia"},
+        {"value": "Durrës", "label": "Durrës"},
+        {"value": "vlo", "label": "Vlorë"},
+    ]
+
+
+@pytest.mark.parametrize("options, why", [
+    ([{"value": "", "label": ""}] * 6, "Option 1 is empty"),  # the reported form
+    ([{}, {}], "Option 1 is empty"),
+    (["Tirana", "  "], "Option 2 is empty"),
+    ([], "It has none"),
+    (None, "It has none"),
+    ("Tirana, Durrës", "It has none"),
+])
+def test_select_without_real_options_is_refused_and_says_to_ask(options, why):
+    field = _location(options)
+    if options is None:
+        field.pop("options")
+    draft, result = _form_plan(_form(field))
+    assert "Applied 1 of 3" in result
+    assert "add_node ($form) FAILED" in result
+    assert why in result
+    assert "ask the person with ask_user before adding the form" in result
+    assert _form_node(draft) is None
+
+
+def test_select_option_listed_twice_is_refused():
+    _, result = _form_plan(_form(_location(["Tirana", "Tirana"])))
+    assert "lists the option 'Tirana' twice" in result
+
+
+def test_form_fields_get_a_name_label_and_known_type():
+    draft, _ = _form_plan(_form(
+        {"label": "Order number", "required": True},
+        {"name": "agree", "type": "boolean"},
+    ))
+    fields = _form_node(draft)["data"]["form_fields"]
+    assert fields[0]["name"] == "order_number" and fields[0]["type"] == "text"
+    assert fields[1]["label"] == "Agree"
+    assert "options" not in fields[0]
+
+    for bad, why in (
+        ({"type": "dropdown", "name": "x"}, "has type 'dropdown'. Use one of: text, number, select, boolean, date"),
+        ({"type": "text"}, "needs a name"),
+        ("location", "must be an object"),
+    ):
+        _, result = _form_plan(_form(bad))
+        assert why in result, result
+    _, result = _form_plan(_form({"name": "a"}, {"name": "a"}))
+    assert "Two form fields are named 'a'" in result
+    _, result = _form_plan(_form())
+    assert "form_fields must be a non-empty list" in result
+
+
+def test_writing_form_fields_on_an_existing_form_is_checked_too():
+    draft, _ = _form_plan(_form(_location(["Tirana", "Durrës"])))
+    with pytest.raises(DraftError, match="Option 1 is empty"):
+        draft.set_field("n2", "form_fields", json.dumps([_location([{"value": "", "label": ""}])]))
+    with pytest.raises(DraftError, match="It has none"):
+        draft.update_node("n2", {"form_fields": [_location([])]})
+    assert len(_form_node(draft)["data"]["form_fields"][0]["options"]) == 2  # unchanged
+
+    draft.set_field("n2", "form_fields", json.dumps([_location(["Shkodër"])]))
+    assert _form_node(draft)["data"]["form_fields"][0]["options"] == [{"value": "Shkodër", "label": "Shkodër"}]
+
+
+def test_empty_select_options_already_on_the_canvas_are_an_error():
+    """A form the person built, or a draft from before this check: GenAgent sees it in the outline."""
+    draft = WorkflowDraft.from_canvas(
+        [
+            {"id": "s", "type": "chatInputNode", "position": {"x": 0, "y": 0}, "data": {"name": "Start"}},
+            {"id": "f", "type": "humanInTheLoopNode", "position": {"x": 0, "y": 0}, "data": {
+                "name": "Ask Location", "message": "Where are you?",
+                "form_fields": [_location([{"value": "", "label": ""}] * 6), _location([])],
+            }},
+            {"id": "o", "type": "chatOutputNode", "position": {"x": 0, "y": 0}, "data": {"name": "Reply"}},
+        ],
+        [make_edge("s", "f", "output", "input"), make_edge("f", "o", "output", "input")],
+    )
+    messages = [i.message for i in draft.issues() if i.code == "form_select_options_empty"]
+    assert any("has 6 of 6 options without a value or label" in m for m in messages)
+    assert any("has no options" in m for m in messages)
+    outline = draft.render_outline()
+    assert "field 'location' is a select that has 6 of 6 options without a value or label" in outline
+    assert "(was already there)" in outline
+
+    filled = _location(["Tirana"])
+    draft.update_node("n2", {"form_fields": [filled]})
+    assert "form_select_options_empty" not in codes(draft.issues())
+
+
+def test_genagent_is_told_how_to_fill_a_select_and_to_ask_when_it_cannot():
+    from app.db.seed.knowledge.generate_workflow_builder_workflow import build_system_prompt
+    from app.modules.workflow.builder.tools import _lookup_node
+
+    details = _lookup_node("humanInTheLoopNode")
+    assert 'type one of "text", "number", "select", "boolean", "date"' in details
+    assert "options: a list of {value, label}, every value and label filled in" in details
+    assert "call ask_user for them before adding the form" in details
+    assert "The exception is a form's choices (a select's options)" in build_system_prompt()
+
+
+# ── One tool that routes to the right knowledge base ──────────────────────────────
+# Asked to replace three knowledge base tools with one that searches the right one for
+# the customer's location, GenAgent left the workflow unchanged: it was told a tool "wraps
+# one node" and that the step after a switch only sees the routing decision. A tool runs
+# every step after its first one, and inside a tool the parameters stay readable.
+
+
+def _three_kb_tools() -> WorkflowDraft:
+    """The tester's workflow: one agent with a knowledge base tool per country."""
+    draft = chatbot()
+    for country in ("Switzerland", "Germany", "Austria"):
+        draft.add_tool("n2", "knowledgeBaseNode", f"{country} Docs", f"Search the {country} documentation.",
+                       {"selectedBases": [f"kb-{country.lower()}"]})
+    return draft
+
+
+def _routed_tool_plan(agent: str, branch_type: str = "knowledgeBaseNode") -> list:
+    """The routed_tool recipe with its placeholders filled in, as GenAgent would send it."""
+    from app.modules.workflow.builder.patterns import PATTERNS
+
+    text = json.dumps(PATTERNS["routed_tool"]["plan"])
+    for placeholder, value in (
+        ("<Switzerland, Germany, Austria>", "Switzerland, Germany, Austria"), ("<Switzerland>", "Switzerland"),
+        ("<Germany>", "Germany"), ("<Austria>", "Austria"),
+        ("<knowledge base id for case 1>", "kb-de"), ("<knowledge base id for case 2>", "kb-de"),
+        ("<knowledge base id for case 3>", "kb-at"), ("<the knowledge base for everyone else>", "kb-en"),
+    ):
+        text = text.replace(placeholder, value)
+    plan = json.loads(text.replace('"n3"', json.dumps(agent)))
+    if branch_type != "knowledgeBaseNode":  # stand-ins that show which branch ran and what it read
+        for op in plan[1:]:
+            op["node_type"] = branch_type
+            op["config"] = {"template": f"{op['name']} searched [{{{{source.query}}}}]"}
+    return plan
+
+
+def test_three_knowledge_base_tools_become_one_routed_tool():
+    from app.modules.workflow.builder.tools import apply_plan
+
+    draft = _three_kb_tools()
+    old_tools = [draft.alias(n["id"]) for n in draft.nodes if n["type"] == "toolBuilderNode"]
+    plan = [{"op": "remove_node", "node_id": tool} for tool in old_tools] + _routed_tool_plan("n2")
+
+    result = apply_plan(draft, plan)
+
+    assert "FAILED" not in result, result
+    assert [n["type"] for n in draft.nodes].count("toolBuilderNode") == 1
+    bases = sorted(b for n in draft.nodes if n["type"] == "knowledgeBaseNode" for b in n["data"]["selectedBases"])
+    assert bases == ["kb-at", "kb-de", "kb-de", "kb-en"]  # the old tools' steps went with them
+    assert not [i for i in draft.issues() if i.severity in ("error", "warning")], draft.render_outline()
+    assert "Its outputs (output_case_1, output_case_2, output_case_3, output_default) continue inside the tool" in result
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("location, branch", [
+    ("Switzerland", "Switzerland Documentation"),
+    ("austria", "Austria Documentation"),  # matching ignores case
+    ("Italy", "General Documentation"),  # no case matches: the fallback, not the routing decision
+])
+async def test_routed_tool_searches_the_branch_for_the_location(location, branch):
+    """Run on the real engine the way an agent calls a tool."""
+    from app.modules.workflow.builder.tools import apply_plan
+    from app.modules.workflow.engine.workflow_engine import WorkflowEngine
+    from app.modules.workflow.engine.workflow_state import WorkflowState
+
+    draft = chatbot()
+    assert "FAILED" not in apply_plan(draft, _routed_tool_plan("n2", branch_type="templateNode"))
+    engine = WorkflowEngine({"id": "wf-routed-tool", "nodes": draft.nodes, "edges": draft.edges})
+    state = WorkflowState(workflow=engine.get_workflow(), thread_id="routed-tool-1", initial_values={"message": "Hi"})
+    tool = engine.executable_node(draft.find("n2")["id"], state).get_connected_nodes("tools")[0]
+
+    answer = await tool.invoke(location=location, query="opening hours")
+
+    assert answer == f"{branch} searched [opening hours]"
+
+
+def _tool_switch_draft(switch_value: str, connect_default: bool = True) -> WorkflowDraft:
+    from app.modules.workflow.builder.tools import apply_plan
+
+    draft = chatbot()
+    draft.add_node("humanInTheLoopNode", "Ask Location", {"form_fields": [{"name": "location", "label": "Location"}]})
+    plan = [
+        {"op": "add_tool", "id": "$t", "agent_id": "n2", "node_type": "switchNode", "name": "Docs",
+         "description": "Search the docs for the customer's country.", "parameters": {"query": "The question"},
+         "config": {"switchValue": switch_value, "cases": [{"label": "CH", "value": "CH"}]}},
+        {"op": "add_node", "id": "$a", "node_type": "templateNode", "config": {"template": "CH"},
+         "connect_from": "$t.node.output_case_1"},
+    ]
+    if connect_default:
+        plan.append({"op": "add_node", "id": "$b", "node_type": "templateNode", "config": {"template": "Other"},
+                     "connect_from": "$t.node.output_default"})
+    assert "FAILED" not in apply_plan(draft, plan)
+    return draft
+
+
+def test_a_tool_step_may_read_steps_before_its_agent_but_not_after():
+    """A tool runs while its agent runs: what ran before (a form) has an output, what runs after does not."""
+    draft = _tool_switch_draft("x")
+    form = draft.alias(next(n["id"] for n in draft.nodes if n["type"] == "humanInTheLoopNode"))
+    draft.connect("n1", form)
+    draft.disconnect("n1", "n2")
+    draft.connect(form, "n2")  # Start -> form -> agent -> reply
+
+    for fine in (f"{{{{node_outputs.{form}.location}}}}", "{{session.location}}", "{{source.query}}"):
+        draft.set_field("n6", "switchValue", fine)
+        assert "tool_reads_later_step" not in codes(draft.issues()), fine
+
+    draft.set_field("n6", "switchValue", "{{node_outputs.n3.message}}")  # the reply, after the agent
+    issues = [i for i in draft.issues() if i.code == "tool_reads_later_step"]
+    assert len(issues) == 1 and issues[0].severity == "error"
+    assert "runs only after the agent that calls the tool" in draft.describe_issue(issues[0])
+
+
+def test_a_switch_without_a_fallback_is_a_warning():
+    in_tool = _tool_switch_draft("{{source.query}}", connect_default=False)
+    warning = next(i for i in in_tool.issues() if i.code == "switch_default_unconnected")
+    assert warning.severity == "warning"
+    assert "the agent gets the routing decision back instead of a result" in warning.message
+    assert "switch_default_unconnected" not in codes(_tool_switch_draft("{{source.query}}").issues())
+
+    main = chatbot()
+    main.add_node("switchNode", "Route", {"switchValue": "{{session.message}}", "cases": [{"label": "A", "value": "a"}]},
+                  connect_from="n1")
+    assert any(
+        i.code == "switch_default_unconnected" and "the run stops there" in i.message for i in main.issues()
+    )
+
+
+def test_genagent_is_told_a_tool_can_run_several_steps_and_to_build_rather_than_stop():
+    from app.db.seed.knowledge.generate_workflow_builder_workflow import build_system_prompt
+    from app.modules.workflow.builder.patterns import PATTERNS
+    from app.modules.workflow.builder.tools import _lookup_node
+
+    tool = _lookup_node("toolBuilderNode")
+    assert "Wraps one node" not in tool
+    assert "A tool can run several steps" in tool
+    assert "the outputs of steps that ran before the agent" in tool
+    switch = _lookup_node("switchNode")
+    assert "Inside a tool, the steps after the switch still read the agent's parameters" in switch
+    assert 'get_pattern("routed_tool")' in switch
+
+    prompt = build_system_prompt()
+    assert "Never end a turn with the workflow unchanged because you are unsure a design works" in prompt
+    assert "build the closest design that can and say what differs" in prompt
+    listed = prompt.split("get_pattern returns")[1].split("Copy the plan")[0]
+    for name in PATTERNS:
+        assert name in listed, f"pattern {name} is not named in the prompt"
+
+
+
+# ── A form's answer reaches the tool, and GenAgent can test past a form ───────────
+# The location-routing tool received node_outputs.<form>.location = null although a location
+# was picked: a tool's steps ran without the outputs of the steps before it. GenAgent's
+# "fix" was never confirmed because its test stopped at the form and still counted as a test.
+
+LOCATIONS = ("Switzerland", "Germany", "Austria")
+
+
+def _location_form(ask_once: bool = False) -> dict:
+    return {"ask_once": ask_once, "message": "Where are you?", "form_fields": [
+        {"name": "location", "label": "Location", "type": "select", "required": True, "options": list(LOCATIONS)},
+    ]}
+
+
+def _form_then_routed_tool() -> WorkflowDraft:
+    """Start -> location form -> agent -> reply; the agent's tool switches on the form's answer."""
+    from app.modules.workflow.builder.tools import apply_plan
+
+    draft = WorkflowDraft()
+    result = apply_plan(draft, [
+        {"op": "add_node", "id": "$start", "node_type": "chatInputNode"},
+        {"op": "add_node", "id": "$form", "node_type": "humanInTheLoopNode", "name": "Ask Location",
+         "config": _location_form(), "connect_from": "$start"},
+        {"op": "add_node", "id": "$agent", "node_type": "agentNode", "name": "Assistant",
+         "system_prompt": "Help.", "connect_from": "$form"},
+        {"op": "add_node", "id": "$out", "node_type": "chatOutputNode", "connect_from": "$agent"},
+        {"op": "add_tool", "id": "$docs", "agent_id": "$agent", "node_type": "switchNode", "name": "Search Docs",
+         "description": "Search the documentation for the customer's location.",
+         "parameters": {"query": "What to search for"},
+         "config": {"switchValue": "{{node_outputs.$form.location}}",
+                    "cases": [{"label": c, "value": c} for c in LOCATIONS]}},
+        # Switzerland is answered from the German documentation (the tester's setup).
+        {"op": "add_node", "id": "$de", "node_type": "templateNode", "name": "German KB",
+         "config": {"template": "German KB [{{source.query}}]"}, "connect_from": "$docs.node.output_case_1"},
+        {"op": "add_node", "id": "$de2", "node_type": "templateNode", "name": "German KB 2",
+         "config": {"template": "German KB [{{source.query}}]"}, "connect_from": "$docs.node.output_case_2"},
+        {"op": "add_node", "id": "$at", "node_type": "templateNode", "name": "Austrian KB",
+         "config": {"template": "Austrian KB [{{source.query}}]"}, "connect_from": "$docs.node.output_case_3"},
+        {"op": "add_node", "id": "$other", "node_type": "templateNode", "name": "Fallback",
+         "config": {"template": "fallback, saw [{{node_outputs.$de.result}}]"}, "connect_from": "$docs.node.output_default"},
+    ])
+    assert "FAILED" not in result, result
+    assert not [i for i in draft.issues() if i.severity == "error"], draft.render_outline()
+    return draft
+
+
+async def _call_tool_after_form(draft: WorkflowDraft, location, query: str = "opening hours"):
+    """Run the main flow with the form answered, then call the agent's tool as the agent would."""
+    from app.modules.workflow.engine.workflow_engine import WorkflowEngine
+    from app.modules.workflow.engine.workflow_state import WorkflowState
+
+    engine = WorkflowEngine({"id": "wf-location", "nodes": draft.nodes, "edges": draft.edges})
+    # The form takes the answer from the run's input, as when it is submitted; the agent
+    # is then driven by hand, without a model, the way it calls a tool.
+    state = WorkflowState(workflow=engine.get_workflow(), thread_id="wf-location-1",
+                          initial_values={"message": "What are your opening hours?", "location": location})
+    await engine.executable_node(draft.find("n2")["id"], state).execute()
+    tool = engine.executable_node(draft.find("n3")["id"], state).get_connected_nodes("tools")[0]
+    return state, tool, await tool.invoke(query=query)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("location, searched", [
+    ("Switzerland", "German KB"), ("Germany", "German KB"), ("Austria", "Austrian KB"),
+])
+async def test_the_form_answer_reaches_the_tool_and_routes_it(location, searched):
+    draft = _form_then_routed_tool()
+
+    state, _tool, answer = await _call_tool_after_form(draft, location)
+
+    assert state.node_outputs[draft.find("n2")["id"]] == {"location": location}
+    assert answer == f"{searched} [opening hours]"
+
+
+@pytest.mark.asyncio
+async def test_a_tool_call_never_reads_its_own_steps_from_an_earlier_call():
+    draft = _form_then_routed_tool()
+    state, tool, first = await _call_tool_after_form(draft, "Switzerland")
+    assert first == "German KB [opening hours]"
+
+    state.node_outputs[draft.find("n2")["id"]] = {"location": "Italy"}  # no case matches now
+    second = await tool.invoke(query="prices")
+
+    # The fallback reads the German branch's output: from this call (none), not the first one.
+    assert second == "fallback, saw [null]"
+
+
+def _signed_in_form_routing() -> WorkflowDraft:
+    """A workflow the builder can test without a model: form -> switch on its answer -> replies."""
+    from app.modules.workflow.builder.tools import apply_plan
+
+    draft = signed_in(WorkflowDraft())
+    apply_plan(draft, [
+        {"op": "add_node", "id": "$start", "node_type": "chatInputNode"},
+        {"op": "add_node", "id": "$form", "node_type": "humanInTheLoopNode", "name": "Ask Location",
+         "config": _location_form(), "connect_from": "$start"},
+        {"op": "add_node", "id": "$route", "node_type": "switchNode", "name": "By Location", "connect_from": "$form",
+         "config": {"switchValue": "{{node_outputs.$form.location}}",
+                    "cases": [{"label": c, "value": c} for c in LOCATIONS]}},
+        *[
+            op for i, kb in enumerate(("German", "German", "Austrian", "General"), 1)
+            for op in (
+                {"op": "add_node", "id": f"$kb{i}", "node_type": "templateNode", "name": f"{kb} {i}",
+                 "config": {"template": f"Searched the {kb} documentation"},
+                 "connect_from": f"$route.output_{'default' if i == 4 else f'case_{i}'}"},
+                {"op": "add_node", "id": f"$out{i}", "node_type": "chatOutputNode", "connect_from": f"$kb{i}"},
+            )
+        ],
+    ])
+    assert not [i for i in draft.issues() if i.severity in ("error", "warning")], draft.render_outline()
+    return draft
+
+
+@pytest.fixture
+def memory_in_process(monkeypatch):
+    """A paused form saves the run to conversation memory; keep it in process instead of Redis."""
+    from app.modules.workflow.agents.memory import InMemoryConversationMemory
+    from app.modules.workflow.engine import workflow_state
+
+    monkeypatch.setattr(
+        workflow_state.ConversationMemory, "get_instance",
+        lambda thread_id=None, **_: InMemoryConversationMemory(thread_id),
+    )
+
+
+def test_a_test_that_stops_at_a_form_says_how_to_answer_it_and_is_not_a_pass(memory_in_process):
+    from app.modules.workflow.builder.testing import run_draft_test, test_passed
+
+    report = asyncio.run(run_draft_test(_signed_in_form_routing(), "What are your opening hours?"))
+
+    assert "STOPPED AT A FORM" in report
+    assert 'the form n2 "Ask Location"' in report
+    assert 'form_values {"location": "Switzerland"}' in report
+    assert "location one of ['Switzerland', 'Germany', 'Austria']" in report
+    assert not test_passed(report)
+
+
+@pytest.mark.parametrize("location, searched", [
+    ("Switzerland", "German"), ("Germany", "German"), ("Austria", "Austrian"),
+])
+def test_a_test_with_form_values_runs_past_the_form(location, searched):
+    from app.modules.workflow.builder.testing import run_draft_test, test_passed
+
+    report = asyncio.run(run_draft_test(
+        _signed_in_form_routing(), "What are your opening hours?", form_values=json.dumps({"location": location})
+    ))
+
+    assert f'Form answers given: location="{location}"' in report
+    assert f"Response: Searched the {searched} documentation" in report
+    assert "STOPPED AT A FORM" not in report
+    assert test_passed(report)
+
+
+def test_a_form_value_that_is_not_an_option_is_refused():
+    from app.modules.workflow.builder.testing import run_draft_test
+
+    report = asyncio.run(run_draft_test(_signed_in_form_routing(), "Hi", form_values={"location": "Zurich"}))
+    assert report.startswith("ERROR: form_values.location is \"Zurich\", which is not an option of the form n2")
+    assert "['Switzerland', 'Germany', 'Austria']" in report
+    assert asyncio.run(run_draft_test(_signed_in_form_routing(), "Hi", form_values="[1]")).startswith(
+        "ERROR: form_values must be a JSON object"
+    )
+
+
+def test_only_a_run_past_the_form_confirms_and_finalizes(monkeypatch, memory_in_process):
+    from app.modules.workflow.builder import tools
+
+    store = {"t": json.dumps(_signed_in_form_routing().to_dict())}
+
+    async def fake_load(thread_id):
+        return WorkflowDraft.from_dict(json.loads(store[thread_id])) if thread_id in store else None
+
+    async def fake_save(thread_id, draft):
+        store[thread_id] = json.dumps(draft.to_dict())
+
+    monkeypatch.setattr(tools, "load_draft", fake_load)
+    monkeypatch.setattr(tools, "save_draft", fake_save)
+    saved = lambda: WorkflowDraft.from_dict(json.loads(store["t"]))
+    first = saved()
+    first.needs_test = True
+    store["t"] = json.dumps(first.to_dict())
+
+    stopped = asyncio.run(tools.run_tool("t", "test_workflow", {"message": "Hi", "finalize_if_ok": "true"}))
+    assert "STOPPED AT A FORM" in stopped and "finalized" not in stopped.lower()
+    assert saved().needs_test and saved().status != STATUS_READY
+
+    passed = asyncio.run(tools.run_tool("t", "test_workflow", {
+        "message": "Hi", "finalize_if_ok": "true", "form_values": '{"location": "Switzerland"}',
+    }))
+    assert "Workflow finalized" in passed
+    assert not saved().needs_test and saved().status == STATUS_READY
+
+
+def test_genagent_is_told_to_answer_forms_in_its_tests():
+    from app.db.seed.knowledge.generate_workflow_builder_workflow import build_system_prompt
+    from app.modules.workflow.builder.patterns import PATTERNS
+    from app.modules.workflow.builder.tools import TOOL_DEFINITIONS
+
+    test_tool = next(t for t in TOOL_DEFINITIONS if t["name"] == "test_workflow")
+    assert "form_values" in test_tool["parameters"]
+    assert "A run that stopped at a form has not tested anything after it" in build_system_prompt()
+    assert "switchValue {{node_outputs.<form id>.location}}" in PATTERNS["routed_tool"]["notes"]
+
+
+# ── GenAgent's test answers the form and says how the rest went ───────────────────
+# GenAgent's test stopped at the location form, said it "couldn't verify the search after a
+# selection was submitted" and asked the person to test by hand on the canvas.
+
+
+def test_answering_the_form_says_how_the_steps_after_it_went():
+    from app.modules.workflow.builder.testing import run_draft_test, test_passed
+
+    report = asyncio.run(run_draft_test(
+        _signed_in_form_routing(), "What are your opening hours?", form_values={"location": "Austria"}
+    ))
+
+    assert 'After the form n2 "Ask Location": 3 steps ran, none failed.' in report
+    assert "Response: Searched the Austrian documentation" in report
+    assert test_passed(report)
+
+
+def test_a_step_failing_after_the_answered_form_is_named(monkeypatch):
+    from app.modules.workflow.builder.testing import run_draft_test, test_passed
+    from app.modules.workflow.engine.nodes import prompt_node
+
+    original = prompt_node.TemplateNode.process
+
+    async def process(self, config):
+        if "Austrian" in str(config.get("template")):
+            raise RuntimeError("search index unavailable")
+        return await original(self, config)
+
+    monkeypatch.setattr(prompt_node.TemplateNode, "process", process)
+    report = asyncio.run(run_draft_test(_signed_in_form_routing(), "Hi", form_values={"location": "Austria"}))
+
+    assert 'After the form n2 "Ask Location": ' in report
+    assert '2 steps ran, 1 failed: n8 "Austrian 3".' in report
+    assert not test_passed(report)
+
+
+def test_answers_missing_a_required_field_still_stop_at_the_form(memory_in_process):
+    from app.modules.workflow.builder.testing import run_draft_test, test_passed
+
+    report = asyncio.run(run_draft_test(_signed_in_form_routing(), "Hi", form_values={"city": "Bern"}))
+
+    assert "STOPPED AT A FORM" in report and 'form_values {"location": "Switzerland"}' in report
+    assert not test_passed(report)
+
+
+def test_the_steps_trail_shows_the_form_answers_and_a_stop_at_the_form():
+    from app.modules.workflow.builder.narration import describe_call, describe_outcome
+
+    _kind, text = describe_call("test_workflow", {"message": "Opening hours?", "form_values": '{"location": "Switzerland"}'})
+    assert text == "Testing with “Opening hours?”, answering the form with location “Switzerland”"
+    assert describe_call("test_workflow", {"message": "Hi", "form_values": "not json"})[1] == "Testing with “Hi”"
+
+    stopped = 'TEST RUN — input: Hi\nResult: STOPPED AT A FORM: the run paused at the form n2 "Ask"'
+    assert describe_outcome("test_workflow", stopped) == "Stopped at a form, not answered"

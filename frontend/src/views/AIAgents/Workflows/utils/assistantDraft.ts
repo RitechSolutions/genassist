@@ -50,6 +50,8 @@ export interface AssistantMessage {
   answer?: string;
   /** The person's thumbs up or down on this reply. */
   reaction?: "up" | "down";
+  /** A short note shown under the reply, e.g. that an expired conversation was replaced. */
+  notice?: string;
 }
 
 // ── The assistant's work as it happens (streamed turn) ──
@@ -139,6 +141,29 @@ export function applyLiveStreamEvent(turn: LiveTurn, event: StreamEvent): LiveTu
 export function settleLiveTurn(turn: LiveTurn, now = Date.now()): Pick<AssistantMessage, "steps" | "workedMs"> {
   const steps = turn.steps.map((step) => (step.done ? step : { ...step, done: true }));
   return { steps: steps.length ? steps : undefined, workedMs: Math.max(0, now - turn.startedAt) };
+}
+
+/**
+ * Put the agent's reply for the current turn into the chat. A turn has one reply:
+ * the first one is appended, and a later copy of it (same `replyId`) replaces it
+ * in place. Nothing else is ever overwritten, so a note the canvas added during
+ * the turn, or the previous turn's reply, stays as it was.
+ */
+export function placeTurnReply(
+  messages: AssistantMessage[],
+  replyId: string | null,
+  reply: Omit<AssistantMessage, "id" | "speaker">,
+  newId: () => string
+): { messages: AssistantMessage[]; replyId: string } {
+  const index = replyId ? messages.findIndex((msg) => msg.id === replyId) : -1;
+  if (index >= 0) {
+    const updated = [...messages];
+    // Keep when it first arrived, so a repeated copy does not replay the reveal animation.
+    updated[index] = { ...messages[index], ...reply, arrivedAt: messages[index].arrivedAt ?? reply.arrivedAt };
+    return { messages: updated, replyId: messages[index].id };
+  }
+  const id = newId();
+  return { messages: [...messages, { id, speaker: "agent", ...reply }], replyId: id };
 }
 
 /** A short line for a finished turn: "Worked for 12s · 6 steps · 3 changes". */

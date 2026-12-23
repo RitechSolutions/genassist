@@ -276,6 +276,22 @@ def validate_workflow(nodes: List[Dict[str, Any]], edges: List[Dict[str, Any]]) 
     # ── Tool sub-flows and attachments ────────────────────────────────────
     subflow_starts = [e["target"] for e in valid_edges if is_subflow_edge(e)]
     subflow_nodes = _reachable(subflow_starts, main_children)
+    # The steps of each tool, the tool included, and what has not run yet when the tool is
+    # called: its agent and everything after it. A tool's steps can read the outputs of
+    # steps that ran before the call (a form's answer), never of those.
+    tool_scope: Dict[str, Set[str]] = {}
+    not_run_at_call: Dict[str, Set[str]] = {}
+    for edge in valid_edges:
+        if is_subflow_edge(edge):
+            members = _reachable([edge["target"]], main_children) | {edge["source"]}
+            agents = [
+                e["target"] for e in valid_edges
+                if e["source"] == edge["source"] and e["sourceHandle"] == "output_tool"
+            ]
+            later = _reachable(agents, main_children)
+            for member in members:
+                tool_scope.setdefault(member, set()).update(members)
+                not_run_at_call.setdefault(member, set()).update(later - members)
     attached_to_agent = {e["source"] for e in valid_edges if is_attachment_edge(e)}
 
     for node in exec_nodes:
@@ -430,6 +446,39 @@ def validate_workflow(nodes: List[Dict[str, Any]], edges: List[Dict[str, Any]]) 
                 add("missing_required_config", ERROR,
                     f"Switch '{_node_name(node)}' needs `switchValue`, the value compared against each case.",
                     node, "switchValue")
+            if cases and not any(
+                e["source"] == node["id"] and e["sourceHandle"] == "output_default" for e in valid_edges
+            ):
+                outcome = (
+                    "the agent gets the routing decision back instead of a result"
+                    if node["id"] in tool_scope
+                    else "the run stops there without a proper reply"
+                )
+                add("switch_default_unconnected", WARNING,
+                    f"Switch '{_node_name(node)}' has nothing on output_default: when no case matches, "
+                    f"{outcome}. Connect it to a fallback step.", node, "edge.output_default")
+
+        if node_type == "humanInTheLoopNode":
+            # The form shows a select's options as written: an empty one is a blank
+            # choice, and a required select with none cannot be submitted.
+            for form_field in data.get("form_fields") or []:
+                if not isinstance(form_field, dict) or form_field.get("type") != "select":
+                    continue
+                field_name = form_field.get("name") or form_field.get("label") or "?"
+                options = form_field.get("options") or []
+                blank = [
+                    position for position, option in enumerate(options, 1)
+                    if not isinstance(option, dict) or _is_empty(option.get("value")) or _is_empty(option.get("label"))
+                ]
+                if not options or blank:
+                    problem = (
+                        "has no options" if not options
+                        else f"has {len(blank)} of {len(options)} options without a value or label"
+                    )
+                    add("form_select_options_empty", ERROR,
+                        f"Form '{_node_name(node)}' field '{field_name}' is a select that {problem}. Every "
+                        f"option needs a value and a label; ask the person for the choices if they are not known.",
+                        node, f"form_fields.{field_name}.options")
 
         setup_candidates = set(data)
         if node_type in PROVIDER_NODE_TYPES:
@@ -467,6 +516,13 @@ def validate_workflow(nodes: List[Dict[str, Any]], edges: List[Dict[str, Any]]) 
                         add("unknown_node_reference", ERROR,
                             f"'{_node_name(node)}'.{path} references the output of a node that does not exist "
                             f"({{{{node_outputs.{referenced}…}}}}).", node, path)
+                    elif referenced in not_run_at_call.get(node["id"], set()):
+                        add("tool_reads_later_step", ERROR,
+                            f"'{_node_name(node)}'.{path} is a step of a tool and reads "
+                            f"'{_node_name(by_id[referenced])}', which runs only after the agent that calls the "
+                            f"tool, so {{{{node_outputs.{referenced}…}}}} is always empty there. Read a step that "
+                            f"runs before the agent, or make the value a tool parameter ({{{{source.<name>}}}}).",
+                            node, path)
                 elif root == "session":
                     key = rest.split(".")[0]
                     if key not in session_keys:

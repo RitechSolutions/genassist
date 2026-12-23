@@ -20,6 +20,7 @@ import {
   markAiChanges,
   mergeDraftNodes,
   newLiveTurn,
+  placeTurnReply,
   reportableIssues,
   serializeCanvasForDraft,
   settleLiveTurn,
@@ -147,7 +148,13 @@ export function useCanvasAssistant({
   }, []);
   const [simulateActions, setSimulateActions] = useState(true);
   const [pendingChange, setPendingChange] = useState<PendingChange | null>(null);
-  const suppressWelcomeRef = useRef(false);
+  // True while this hook starts a conversation. The chat service hands the agent's
+  // welcome message to the message handler during the start; the panel has its own
+  // greeting, and a welcome is never the reply to anything.
+  const startingConversationRef = useRef(false);
+  // The current turn's reply once it has arrived, and a note to show under it.
+  const turnReplyIdRef = useRef<string | null>(null);
+  const turnNoticeRef = useRef<string | null>(null);
   const nodesRef = useRef(nodes);
   const edgesRef = useRef(edges);
   const selectedNodeIdRef = useRef(selectedNodeId);
@@ -167,6 +174,8 @@ export function useCanvasAssistant({
       edges: edgesRef.current,
     });
     currentTurnIdRef.current = messageId;
+    turnReplyIdRef.current = null;
+    turnNoticeRef.current = null;
   }, []);
 
   // Keep refs in sync so callbacks always see current canvas state
@@ -332,10 +341,7 @@ export function useCanvasAssistant({
   const handleMessage = useCallback(
     (message: ChatMessage) => {
       if (message.speaker === "agent") {
-        if (suppressWelcomeRef.current) {
-          suppressWelcomeRef.current = false;
-          return;
-        }
+        if (startingConversationRef.current) return;
 
         setIsThinking(false);
         // What the assistant did on the way to this reply stays with it.
@@ -344,14 +350,20 @@ export function useCanvasAssistant({
         const streamed = Boolean(turn && turn.text.trim());
         updateLiveTurn(null);
 
-        // Update or add the latest agent message
-        const last = messagesRef.current[messagesRef.current.length - 1];
-        const messageId = last?.speaker === "agent" && !last.proposals && !last.findings ? last.id : uuidv4();
-        updateMessages((prev) =>
-          last?.id === messageId
-            ? [...prev.slice(0, -1), { ...last, text: message.text, ...work, streamed }]
-            : [...prev, { id: messageId, speaker: "agent", text: message.text, arrivedAt: Date.now(), ...work, streamed }]
-        );
+        const notice = turnNoticeRef.current;
+        turnNoticeRef.current = null;
+        let messageId = "";
+        updateMessages((prev) => {
+          const placed = placeTurnReply(
+            prev,
+            turnReplyIdRef.current,
+            { text: message.text, arrivedAt: Date.now(), ...work, streamed, ...(notice ? { notice } : {}) },
+            uuidv4
+          );
+          messageId = placed.replyId;
+          return placed.messages;
+        });
+        turnReplyIdRef.current = messageId;
 
         const conversationId = chatRef.current?.getConversationId?.();
         if (conversationId) {
@@ -394,6 +406,16 @@ export function useCanvasAssistant({
     scopeId: workflowScopeId,
     resume: savedChat?.conversation ?? null,
   });
+
+  // Every conversation this panel opens is started through here, so its welcome is never shown.
+  const startConversation = useCallback(async () => {
+    startingConversationRef.current = true;
+    try {
+      await startConversationIfNeeded();
+    } finally {
+      startingConversationRef.current = false;
+    }
+  }, [startConversationIfNeeded]);
 
   // A new scope (another agent) shows that agent's own saved chat, if any.
   const prevScopeRef = useRef(workflowScopeId);
@@ -451,12 +473,7 @@ export function useCanvasAssistant({
       updateLiveTurn(newLiveTurn());
 
       try {
-        // Only suppress the welcome message when we're actually starting a new conversation;
-        // otherwise the first real agent response would be swallowed.
-        if (!chatRef.current?.getConversationId?.()) {
-          suppressWelcomeRef.current = true;
-        }
-        await startConversationIfNeeded();
+        await startConversation();
         const conversationId = chatRef.current?.getConversationId?.();
         if (!conversationId) {
           throw new Error("Could not start a conversation with the assistant.");
@@ -479,20 +496,25 @@ export function useCanvasAssistant({
           // A resumed conversation can be gone on the server (finalized, expired). The
           // service clears it when that happens; start a fresh one and send again.
           if (chatRef.current?.getConversationId?.()) throw sendError;
-          await startConversationIfNeeded();
+          await startConversation();
           const freshId = chatRef.current?.getConversationId?.();
           if (!freshId) throw sendError;
-          await putBuilderDraft(freshId, {
+          const reuploaded = await putBuilderDraft(freshId, {
             ...snapshot(),
             selected_node_id: focusNodeIds[0] ?? selectedNodeIdRef.current ?? null,
           });
-          addAgentMessage({
-            text: "Our previous conversation had expired, so I started a new one. The workflow on the canvas is unchanged.",
-          });
+          if (!reuploaded) {
+            throw new Error("Could not share the workflow with the assistant.");
+          }
+          // The new conversation's draft counts its own revisions from the start.
+          appliedRevisionRef.current = reuploaded.revision;
+          // Said under the reply rather than as a message of its own: one message, one reply.
+          turnNoticeRef.current =
+            "This is a new conversation: the previous one had expired, so I don't remember it. The workflow on the canvas is unchanged.";
           await chatSend(outgoing);
         }
       } catch (err) {
-        suppressWelcomeRef.current = false;
+        turnNoticeRef.current = null;
         setIsThinking(false);
         updateLiveTurn(null);
         const errMsg =
@@ -502,7 +524,7 @@ export function useCanvasAssistant({
     },
     // chatRef is a stable ref from useChatService
     // eslint-disable-next-line react-hooks/exhaustive-deps
-    [chatSend, startConversationIfNeeded, updateMessages, addAgentMessage, snapshot, setCanvas, beginTurn, updateLiveTurn]
+    [chatSend, startConversation, updateMessages, addAgentMessage, snapshot, setCanvas, beginTurn, updateLiveTurn]
   );
 
   /**
