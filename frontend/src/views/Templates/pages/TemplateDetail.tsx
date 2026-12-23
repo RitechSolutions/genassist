@@ -16,6 +16,7 @@ import { getAllNodeSchemas } from "@/services/workflows";
 import { SetupCards } from "../components/SetupCards";
 import { FocusRequest, TemplateCanvas } from "../components/TemplateCanvas";
 import { TemplateOriginBadge } from "../components/TemplateOriginBadge";
+import { TemplateTags } from "../components/TemplateTags";
 import { UseTemplateDialog } from "../components/UseTemplateDialog";
 import { templateActionAccess } from "../templateAccess";
 import {
@@ -166,6 +167,7 @@ export default function TemplateDetailPage() {
           >
             {template.description || "No description yet."}
           </p>
+          <TemplateTags tags={template.tags ?? []} className="mt-3" />
           <div className="mt-3 flex flex-wrap items-center gap-x-2 gap-y-1.5 text-[13px] text-muted-foreground">
             <TemplateOriginBadge origin={origin} />
             <span>{ORIGIN_COPY[origin].note}</span>
