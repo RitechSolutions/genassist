@@ -48,6 +48,8 @@ import { NodeActionsContext } from "./context/NodeActionsContext";
 import { useFeatureFlagVisible } from "@/components/featureFlag";
 import { FeatureFlags } from "@/config/featureFlags";
 import { useHiddenNodeTypes } from "./hooks/useHiddenNodeTypes";
+import { useSetupConnections } from "./hooks/useSetupConnections";
+import { focusDialogField } from "./utils/focusDialogField";
 import { usePermissions } from "@/context/PermissionContext";
 import {
   WorkflowExecutionProvider,
@@ -100,12 +102,6 @@ import RenameNodeDialog from "./components/RenameNodeDialog";
 import toast from "react-hot-toast";
 import WorkflowCommandPalette from "./components/WorkflowCommandPalette";
 import { SetupWizardPanel, SetupWizardReopenButton } from "./components/panels/SetupWizardPanel";
-import { getAllAppSettings } from "@/services/appSettings";
-import { getAllDataSources } from "@/services/dataSources";
-import { getAllNodeSchemas } from "@/services/workflows";
-import type { AppSetting } from "@/interfaces/app-setting.interface";
-import type { DataSource } from "@/interfaces/dataSource.interface";
-import type { FieldSchema } from "@/interfaces/dynamicFormSchemas.interface";
 import WorkflowMiniMap from "./components/WorkflowMiniMap";
 
 const nodeTypes = getNodeTypes();
@@ -248,7 +244,7 @@ const GraphFlowContent: React.FC = () => {
 
   /** Focus a node on the canvas and open its config dialog (used by setup wizard) */
   const handleNodeFocus = useCallback(
-    (nodeId: string) => {
+    (nodeId: string, fields: string[] = []) => {
       const node = nodes.find((n) => n.id === nodeId);
       if (!node || !reactFlowInstance) return;
 
@@ -272,6 +268,7 @@ const GraphFlowContent: React.FC = () => {
         const nodeEl = document.querySelector(`[data-id="${nodeId}"]`);
         const settingsBtn = nodeEl?.querySelector<HTMLButtonElement>("[data-node-settings]");
         settingsBtn?.click();
+        focusDialogField(nodeId, fields);
       }, 450);
     },
     [nodes, reactFlowInstance, setNodes]
@@ -310,87 +307,13 @@ const GraphFlowContent: React.FC = () => {
     return () => clearTimeout(timer);
   }, [autoArrangePending, nodes]);
 
-  // Smart defaults — dynamically auto-fill integration nodes using schemas + existing connections
-  const smartDefaultsApplied = useRef(false);
-  useEffect(() => {
-    if (!showSetupWizard || smartDefaultsApplied.current || nodes.length === 0) return;
-    smartDefaultsApplied.current = true;
-
-    const applySmartDefaults = async () => {
-      try {
-        const [appSettings, dataSources, nodeSchemas] = await Promise.all([
-          getAllAppSettings(),
-          getAllDataSources(),
-          getAllNodeSchemas(),
-        ]);
-
-        const activeSettings = appSettings.filter((s: AppSetting) => s.is_active === 1);
-        const activeSources = dataSources.filter((s: DataSource) => s.is_active === 1);
-
-        // Match a node type name to an AppSetting type (e.g. "slackMessageNode" → "Slack")
-        const findMatchingSettingId = (nodeType: string): string | undefined => {
-          const lower = nodeType.toLowerCase();
-          for (const setting of activeSettings) {
-            if (lower.includes(setting.type.toLowerCase())) {
-              return setting.id;
-            }
-          }
-          return undefined;
-        };
-
-        // Match a node type name to a connected DataSource (e.g. "gmailNode" → gmail source)
-        const findMatchingDataSourceId = (nodeType: string): string | undefined => {
-          const lower = nodeType.toLowerCase();
-          for (const source of activeSources) {
-            if (lower.includes(source.source_type.toLowerCase())) {
-              return source.id;
-            }
-          }
-          return undefined;
-        };
-
-        let updated = false;
-        setNodes((nds) =>
-          nds.map((node) => {
-            const nodeType = node.type ?? "";
-            const schema = nodeSchemas[nodeType] as FieldSchema[] | undefined;
-            if (!schema) return node;
-
-            const data = node.data as Record<string, unknown>;
-            const patch: Record<string, string> = {};
-
-            for (const field of schema) {
-              // Only auto-fill empty required select fields
-              if (!field.required || field.type !== "select") continue;
-              const current = data[field.name];
-              if (current && typeof current === "string" && current.trim() !== "") continue;
-
-              if (field.name === "app_settings_id") {
-                const id = findMatchingSettingId(nodeType);
-                if (id) patch[field.name] = id;
-              } else if (field.name === "dataSourceId") {
-                const id = findMatchingDataSourceId(nodeType);
-                if (id) patch[field.name] = id;
-              }
-            }
-
-            if (Object.keys(patch).length === 0) return node;
-
-            updated = true;
-            return { ...node, data: { ...data, ...patch } };
-          })
-        );
-
-        if (updated) {
-          setHasUnsavedChanges(true);
-        }
-      } catch {
-        // ignore — smart defaults are best-effort
-      }
-    };
-
-    applySmartDefaults();
-  }, [showSetupWizard, nodes.length]);
+  // Which of the blocks' connections exist here; also fills the ones it can when the wizard opens
+  const setupConnections = useSetupConnections({
+    nodes,
+    setNodes,
+    open: showSetupWizard,
+    settled: !isSettling,
+  });
 
   // Prevent body scroll on Agent Studio page
   useEffect(() => {
@@ -2227,6 +2150,7 @@ const GraphFlowContent: React.FC = () => {
               (showSetupWizard ? (
                 <SetupWizardPanel
                   nodes={nodes}
+                  connections={setupConnections}
                   onNodeFocus={handleNodeFocus}
                   onClose={() => setShowSetupWizard(false)}
                   onTest={() => handleTestGraph({ ...workflow, nodes, edges } as Workflow)}

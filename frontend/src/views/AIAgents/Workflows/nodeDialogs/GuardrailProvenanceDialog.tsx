@@ -77,7 +77,7 @@ export const GuardrailProvenanceDialog: React.FC<Props> = (props) => {
       }
     >
       <div className="space-y-4">
-        <div className="space-y-2">
+        <div className="space-y-2" data-field="answer_field">
           <Label>Answer field key</Label>
           <DraggableTextArea
             value={values.answer_field ?? "answer"}
@@ -86,7 +86,7 @@ export const GuardrailProvenanceDialog: React.FC<Props> = (props) => {
             size="hint"
           />
         </div>
-        <div className="space-y-2">
+        <div className="space-y-2" data-field="context_field">
           <Label>Context field key</Label>
           <DraggableTextArea
             value={values.context_field ?? "context"}
@@ -212,7 +212,7 @@ export const GuardrailProvenanceDialog: React.FC<Props> = (props) => {
                 by the context.
               </p>
             </div>
-            <div className="space-y-2">
+            <div className="space-y-2" data-field="llm_provider_id">
               <Label>LLM Provider</Label>
               <Select
                 value={values.llm_provider_id || ""}

@@ -293,6 +293,7 @@ export const NodeConfigPanel: React.FC<WorkflowNodesPanelProps> = ({
       <Sheet open={internalOpen} onOpenChange={handleSheetOpenChange} modal={false}>
         <SheetContent
           ref={contentRef}
+          data-config-panel={nodeId}
           hideOverlay={true}
           hideDefaultClose={true}
           className={cn(
