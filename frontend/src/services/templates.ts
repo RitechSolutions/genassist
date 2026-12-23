@@ -86,6 +86,11 @@ export const getReviewQueue = async (): Promise<TemplateListItem[]> => {
   return Array.isArray(data) ? data : [];
 };
 
+// A submission waiting for review, with its design.
+export const getReviewTemplate = async (id: string): Promise<Template | null> => {
+  return apiRequest<Template>("GET", `${BASE}/review/${id}`);
+};
+
 export const approveTemplate = async (id: string): Promise<void> => {
   await apiRequest(
     "POST",

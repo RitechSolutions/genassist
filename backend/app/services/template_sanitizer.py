@@ -11,6 +11,8 @@ values that only make sense in the source tenant:
   tenant and are dropped.
 * **Secrets** (inline auth tokens, MCP connection config, encrypted hidden
   Chat-Input defaults) must never travel inside a template and are stripped.
+* **Display settings** that can hide a block or connection are dropped, because
+  the engine runs hidden ones too.
 
 These helpers run when a template is saved (so stored graphs are always clean)
 and again defensively on install.
@@ -133,6 +135,9 @@ _FIELD_NAME_MAPS = ("inputSchema", "outputSchema")
 # Fields that name a list entry in key/value lists, as in Set State or webhook field mappings.
 _ENTRY_NAME_KEYS = ("key", "name", "header")
 
+# Display settings that can hide a block or connection.
+HIDING_FIELDS = ("hidden", "className", "style")
+
 
 def _key_words(key: str) -> List[str]:
     # maxOutputTokens and max_output_tokens both give ["max", "output", "tokens"].
@@ -233,6 +238,12 @@ def sanitize_graph(
     """Return a deep-copied (nodes, edges) safe to store and share across tenants."""
     safe_nodes: List[dict] = copy.deepcopy(nodes or [])
     safe_edges: List[dict] = copy.deepcopy(edges or [])
+
+    # Groups never run, and their style holds their size.
+    running = [node for node in safe_nodes if isinstance(node, dict) and node.get("type") != "groupNode"]
+    for item in running + [edge for edge in safe_edges if isinstance(edge, dict)]:
+        for field in HIDING_FIELDS:
+            item.pop(field, None)
 
     for node in safe_nodes:
         data = node.get("data") if isinstance(node, dict) else None
@@ -360,3 +371,13 @@ def validate_node_types(nodes: Optional[List[dict]]) -> None:
             status_code=400,
             error_detail=f"Template uses unsupported node types: {', '.join(unknown)}",
         )
+
+
+def validate_node_ids(nodes: Optional[List[dict]]) -> None:
+    """Raise AppException(400) unless every node has its own text id.
+
+    The review page can't show any other node, but the engine still runs it.
+    """
+    ids = [node.get("id") if isinstance(node, dict) else None for node in nodes or []]
+    if not all(isinstance(node_id, str) for node_id in ids) or len(set(ids)) < len(ids):
+        raise AppException(error_key=ErrorKey.TEMPLATE_NODE_IDS_INVALID, status_code=400)
