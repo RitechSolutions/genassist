@@ -178,6 +178,7 @@ export function transformTranscript(backendData: BackendTranscript): Transcript 
       thumbs_up_count: backendData.thumbs_up_count ?? 0,
       thumbs_down_count: backendData.thumbs_down_count ?? 0,
       custom_attributes: backendData.custom_attributes ?? null,
+      analyzed: Boolean(backendData.analysis),
       replyStats:
         typeof backendData.cost_incomplete === "boolean"
           ? {

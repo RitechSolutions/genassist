@@ -6,6 +6,7 @@ import { Button } from "@/components/button";
 import { Card } from "@/components/card";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/RadixTooltip";
 import { usePermissions } from "@/context/PermissionContext";
+import type { FinalizeConversationResult } from "@/interfaces/liveConversation.interface";
 import { Transcript } from "@/interfaces/transcript.interface";
 import { useActiveConversationDetail } from "@/views/ActiveConversations/hooks/useActiveConversationDetail";
 import { ActiveConversationStatsPanel } from "@/views/ActiveConversations/components/detail/ActiveConversationStatsPanel";
@@ -34,7 +35,7 @@ type ConversationDetailPaneProps = {
    * Awaited once a live conversation is finalized on the server, so the pane can keep its
    * "finalizing" overlay up until the owner has swapped in the finalized surface.
    */
-  onConversationFinalized?: (transcriptId: string) => void | Promise<void>;
+  onConversationFinalized?: (transcriptId: string, result: FinalizeConversationResult) => void | Promise<void>;
   /**
    * Reports a blocking action (finalize) so the workspace can cover *all* its columns — the
    * conversation list would otherwise keep offering the conversation as live while it is being
