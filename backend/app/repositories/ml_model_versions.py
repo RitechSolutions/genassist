@@ -97,7 +97,9 @@ class MLModelVersionsRepository(DbRepository[MLModelVersion]):
                 MLModelVersion.target_variable,
                 MLModelVersion.created_at,
                 MLModelVersion.pipeline_run_id,
+                MLModelVersion.model_type,
                 MLModelVersion.recipe["trained_at"].astext.label("recipe_trained_at"),
+                MLModelVersion.recipe["model"]["task_type"].astext.label("recipe_task_type"),
                 MLModelPipelineRun.completed_at.label("run_completed_at"),
                 MLModelPipelineRun.status.label("run_status"),
             )

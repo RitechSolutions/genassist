@@ -24,7 +24,7 @@ from sqlalchemy.orm import Session
 from app.core.exceptions.error_messages import ErrorKey
 from app.core.exceptions.exception_classes import AppException
 from app.core.utils.model_validator import ML_MODELS_DIR, resolve_model_path
-from app.db.models.ml_model import PROMOTION_ACTIONS, MLModel, MLModelPromotion, MLModelVersion
+from app.db.models.ml_model import PROMOTION_ACTIONS, MLModel, MLModelPromotion, MLModelVersion, ModelType
 from app.repositories.ml_model_versions import MLModelVersionsRepository
 
 logger = logging.getLogger(__name__)
@@ -40,6 +40,21 @@ VERSIONED_FIELDS = (
     "inference_params",
     "training_metrics",
 )
+
+# The model types that only fit one task, for a version that doesn't store its own.
+SINGLE_TASK_MODEL_TYPES = {
+    ModelType.LINEAR_REGRESSION: "regression",
+    ModelType.RIDGE_REGRESSION: "regression",
+    ModelType.LASSO_REGRESSION: "regression",
+    ModelType.ELASTIC_NET: "regression",
+    ModelType.LOGISTIC_REGRESSION: "classification",
+}
+
+# The metric names only one task has.
+TASK_METRICS = {
+    "regression": {"rmse", "mse", "mae", "r2_score"},
+    "classification": {"accuracy", "precision", "recall", "f1_score"},
+}
 
 # How many candidates a model keeps open. Older ones are retired (their files
 # are kept, and their runs can still be promoted), so a scheduled pipeline
@@ -163,6 +178,18 @@ def _trained_at(version: Any) -> Optional[datetime]:
         # Promoting an old run makes its version then, so created_at isn't the training.
         return version.run_completed_at
     return version.created_at if version.source == "training" else None
+
+
+def _task_type(version: Any, metrics: Optional[dict]) -> Optional[str]:
+    """The task type stored with the version, else the one its model type is limited
+    to. None for a version without either (older or uploaded, of a type that fits both),
+    or whose metrics are only the other task's: the model type can be edited by hand."""
+    if version.recipe_task_type in ("regression", "classification"):
+        return version.recipe_task_type
+    by_model_type = SINGLE_TASK_MODEL_TYPES.get(version.model_type)
+    names = set(metrics) if isinstance(metrics, dict) else set()
+    scored_as = {task for task, usual in TASK_METRICS.items() if names & usual}
+    return by_model_type if by_model_type in scored_as or not scored_as else None
 
 
 def _can_go_live(version: Any) -> bool:
@@ -625,6 +652,8 @@ class MLModelVersionsService:
                         "is_candidate": v.stage == "candidate",
                         "same_target": live is None or v.target_variable == live.target_variable,
                         "training_metrics": v.training_metrics,
+                        "task_type": _task_type(v, v.training_metrics),
+                        "model_type": v.model_type,
                     }
                     for v in reversed(versions)
                     if v is not live and _can_go_live(v) and (v.stage == "candidate" or v.training_metrics)
@@ -635,9 +664,12 @@ class MLModelVersionsService:
                 dates = _file_dates(live, versions)
                 if dates["trained_at"] is None and run_ended_at is not None:
                     dates = dict.fromkeys(dates, run_ended_at)
+                metrics = live.training_metrics if live.training_metrics is not None else run_scores
                 evaluation |= {
                     "live_version_number": live.version_number,
-                    "training_metrics": live.training_metrics if live.training_metrics is not None else run_scores,
+                    "task_type": _task_type(live, metrics),
+                    "model_type": live.model_type,
+                    "training_metrics": metrics,
                     **dates,
                 }
             evaluations.append(evaluation)

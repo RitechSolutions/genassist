@@ -8,6 +8,7 @@ import { PageHeader } from "@/components/PageHeader";
 import { Badge } from "@/components/badge";
 import { Button } from "@/components/button";
 import { Checkbox } from "@/components/checkbox";
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/select";
 import { ConfirmDialog } from "@/components/ConfirmDialog";
 import { Dialog, DialogContent, DialogHeader, DialogTitle } from "@/components/dialog";
 import { PageListSkeleton } from "@/components/skeletons";
@@ -37,7 +38,7 @@ import {
 } from "@/views/TestSuites/helpers/baselineGrade";
 import { BaselineGradeBadge } from "@/views/TestSuites/components/BaselineGradeBadge";
 import { ModelEvaluationsTable } from "@/views/TestSuites/components/ModelEvaluationsTable";
-import { evaluateModel } from "@/views/TestSuites/helpers/modelAttention";
+import { evaluateModel, VersionScores, versionScores } from "@/views/TestSuites/helpers/modelAttention";
 import { useFeatureFlagVisible } from "@/components/featureFlag";
 import { FeatureFlags } from "@/config/featureFlags";
 
@@ -45,22 +46,47 @@ interface EvaluationResult {
   model: MLModel;
   taskType: MLTaskType | null;
   metrics: RegressionMetrics & ClassificationMetrics;
+  otherMetrics?: Record<string, number>;
   baseline?: BaselineMetrics;
-  // How the live version's scores were made (training_metrics.scoring).
+  // How the scores were made (training_metrics.scoring).
   scoring?: Record<string, unknown>;
-  // Why the live version has no scores (its score note), when known.
-  notScoredReason?: string | null;
+  // With the ML redesign on: the versions to choose from, and the one shown
+  // (none when the model has no live version and none was chosen).
+  versions?: VersionScores[];
+  shown?: VersionScores;
+  // Why versions have no scores (their score notes) by version number, when known.
+  scoreNotes?: Map<number, string | null>;
 }
 
-/** Why the model's live version has no scores, from its score note; null when not known. */
-async function liveVersionScoreNote(modelId: string): Promise<string | null> {
+/** The result showing one of its versions. */
+function showVersion(result: EvaluationResult, shown: VersionScores | undefined): EvaluationResult {
+  const { taskType = null, metrics = {}, otherMetrics, baseline, scoring } = shown ?? {};
+  return { ...result, shown, taskType, metrics, otherMetrics, baseline, scoring };
+}
+
+/** Why the model's versions have no scores, from their score notes; empty when not known. */
+async function versionScoreNotes(modelId: string): Promise<Map<number, string | null>> {
   try {
     const versions = await getMLModelVersions(modelId);
-    return versions.find((version) => version.stage === "active")?.score_note ?? null;
+    return new Map(versions.map((version) => [version.version_number, version.score_note ?? null]));
   } catch {
-    return null;
+    return new Map();
   }
 }
+
+/** Why the shown version has no scores to show, and what to do about it. */
+function notScoredText({ versions, shown, scoreNotes }: EvaluationResult): string {
+  if (!shown) {
+    return versions?.length
+      ? "This model has no live version. Choose a version to see its scores."
+      : "This model has no live version. Train it or upload a file.";
+  }
+  const name = shown.stage === "live" ? "The live version of this model" : `v${shown.versionNumber}`;
+  const note = scoreNotes?.get(shown.versionNumber);
+  return `${name} has no stored scores${note ? ` (${note})` : ""}. Retrain the model to store its scores.`;
+}
+
+const hasScores = (metrics: object): boolean => Object.values(metrics).some((value) => value !== undefined);
 
 function formatMetric(value: number | undefined): string {
   return value === undefined ? "—" : value.toFixed(4);
@@ -119,7 +145,7 @@ interface RankedModel {
 
 /** What Compare models shows of a model. */
 type ComparedModel = Pick<RankedModel, "model" | "metrics" | "comparison" | "hasBaseline" | "scoring"> &
-  Partial<Pick<RankedModel, "quality">>;
+  Partial<Pick<RankedModel, "quality">> & { otherMetrics?: Record<string, number> };
 
 /** The grade a model shows: against its baseline with the ML redesign on, else the fixed bands. */
 function ModelGrade({ byBaseline, entry }: { byBaseline: boolean; entry: ComparedModel }) {
@@ -245,8 +271,8 @@ const MLModelEvaluationsPage: React.FC = () => {
     return models.flatMap((model) => {
       const evaluation = evaluations?.get(model.id);
       if (!evaluation?.taskType) return [];
-      const { metrics, comparison, baseline, scoring } = evaluation;
-      return [{ model, metrics, comparison, hasBaseline: !!baseline, scoring }];
+      const { metrics, otherMetrics, comparison, baseline, scoring } = evaluation;
+      return [{ model, metrics, otherMetrics, comparison, hasBaseline: !!baseline, scoring }];
     });
   }, [gradeByBaseline, rankings, models, evaluations]);
   const ranked = useMemo(() => rankings.filter((entry) => !isCrossValidated(entry)), [rankings]);
@@ -293,10 +319,11 @@ const MLModelEvaluationsPage: React.FC = () => {
         if (error) throw error;
         const current = data?.find((e) => e.model_id === listed.id);
         if (!current) throw new Error("This model no longer exists.");
-        const { taskType, metrics, baseline, scoring } = evaluateModel(current);
-        // A model with no scores says why (its live version's note).
-        const notScoredReason = taskType ? undefined : await liveVersionScoreNote(listed.id);
-        setResult({ model: listed, taskType, metrics, baseline, scoring, notScoredReason });
+        const versions = versionScores(current);
+        // A version with no scores says why (its note).
+        const scoreNotes = versions.every((v) => v.taskType) ? undefined : await versionScoreNotes(listed.id);
+        const live = versions.find((v) => v.stage === "live");
+        setResult(showVersion({ model: listed, taskType: null, metrics: {}, versions, scoreNotes }, live));
         return;
       }
       // The list is loaded with the page; re-read the model so a retrain or
@@ -512,7 +539,7 @@ const MLModelEvaluationsPage: React.FC = () => {
         <div className="rounded-lg border bg-card dark:bg-zinc-900 overflow-hidden">
           <div className="px-6 py-3 border-b bg-muted text-sm font-semibold flex items-center gap-2">
             {result.model.name}
-            <Badge variant="secondary">{getModelTypeLabel(result.model.model_type)}</Badge>
+            <Badge variant="secondary">{getModelTypeLabel(result.shown?.modelType ?? result.model.model_type)}</Badge>
             {(() => {
               if (gradeByBaseline) {
                 return result.taskType ? (
@@ -525,6 +552,27 @@ const MLModelEvaluationsPage: React.FC = () => {
               const rating = getQualityRating(result.taskType, result.metrics);
               return rating ? <QualityBadge label={rating.label} /> : null;
             })()}
+            {gradeByBaseline && !!result.versions?.length && (
+              <div className="ml-auto w-48 font-normal">
+                <Select
+                  value={result.shown ? String(result.shown.versionNumber) : ""}
+                  onValueChange={(value) =>
+                    setResult(showVersion(result, result.versions?.find((v) => String(v.versionNumber) === value)))
+                  }
+                >
+                  <SelectTrigger aria-label="Version" data-testid="evaluation-version">
+                    <SelectValue placeholder="Choose a version" />
+                  </SelectTrigger>
+                  <SelectContent>
+                    {result.versions.map(({ versionNumber, stage }) => (
+                      <SelectItem key={versionNumber} value={String(versionNumber)}>
+                        v{versionNumber} ({stage})
+                      </SelectItem>
+                    ))}
+                  </SelectContent>
+                </Select>
+              </div>
+            )}
           </div>
 
           {gradeByBaseline && result.baseline && (() => {
@@ -543,11 +591,22 @@ const MLModelEvaluationsPage: React.FC = () => {
 
           {(gradeByBaseline || isCrossValidated(result)) && result.taskType && scoringLabel(result.scoring) && (
             <div className="px-6 py-3 border-b text-sm text-muted-foreground" data-testid="scored-by">
-              {gradeByBaseline ? "Live version scored by" : "Scored by"}: {scoringLabel(result.scoring)}.
+              {result.shown?.stage === "live"
+                ? "Live version scored by"
+                : result.shown
+                  ? `v${result.shown.versionNumber} scored by`
+                  : "Scored by"}
+              : {scoringLabel(result.scoring)}.
             </div>
           )}
 
-          {result.taskType === "regression" && (
+          {gradeByBaseline && result.taskType && (
+            <div className="px-6 py-3 border-b text-sm text-muted-foreground" data-testid="task-type">
+              {result.taskType === "regression" ? "Regression" : "Classification"} model
+            </div>
+          )}
+
+          {result.taskType === "regression" && hasScores(result.metrics) && (
             <div className="grid grid-cols-2 sm:grid-cols-4 divide-x divide-border">
               <MetricTile label="RMSE" value={formatMetric(result.metrics.rmse)} />
               <MetricTile label="MAE" value={formatMetric(result.metrics.mae)} />
@@ -556,7 +615,7 @@ const MLModelEvaluationsPage: React.FC = () => {
             </div>
           )}
 
-          {result.taskType === "classification" && (
+          {result.taskType === "classification" && hasScores(result.metrics) && (
             <div className="grid grid-cols-2 sm:grid-cols-4 divide-x divide-border">
               <MetricTile label="Accuracy" value={formatMetric(result.metrics.accuracy)} />
               <MetricTile label="Precision" value={formatMetric(result.metrics.precision)} />
@@ -565,12 +624,18 @@ const MLModelEvaluationsPage: React.FC = () => {
             </div>
           )}
 
+          {result.otherMetrics && (
+            <div className="grid grid-cols-2 sm:grid-cols-4 divide-x divide-border" data-testid="other-metrics">
+              {Object.entries(result.otherMetrics).map(([name, value]) => (
+                <MetricTile key={name} label={name} value={formatMetric(value)} />
+              ))}
+            </div>
+          )}
+
           {result.taskType === null && (
             <div className="px-6 py-4 text-sm text-muted-foreground" data-testid="not-scored">
               {gradeByBaseline
-                ? `The live version of this model has no stored scores${
-                    result.notScoredReason ? ` (${result.notScoredReason})` : ""
-                  }. Retrain it to store its scores.`
+                ? notScoredText(result)
                 : "No training metrics are available for this model. Train it with validation data to generate metrics."}
             </div>
           )}
@@ -612,7 +677,12 @@ function CompareModelsDialog({
   rankings: ComparedModel[];
   gradeByBaseline: boolean;
 }) {
-  const rows: Array<{ label: string; get: (m: RegressionMetrics & ClassificationMetrics) => string }> = [
+  const selected = rankings.filter((entry) => models.some((model) => model.id === entry.model.id));
+  const otherNames = [...new Set(selected.flatMap((entry) => Object.keys(entry.otherMetrics ?? {})))];
+  const rows: Array<{
+    label: string;
+    get: (m: RegressionMetrics & ClassificationMetrics, other?: Record<string, number>) => string;
+  }> = [
     { label: "RMSE", get: (m) => formatMetric(m.rmse) },
     { label: "MAE", get: (m) => formatMetric(m.mae) },
     { label: "R²", get: (m) => formatMetric(m.r2_score) },
@@ -621,6 +691,10 @@ function CompareModelsDialog({
     { label: "Precision", get: (m) => formatMetric(m.precision) },
     { label: "Recall", get: (m) => formatMetric(m.recall) },
     { label: "F1", get: (m) => formatMetric(m.f1_score) },
+    ...otherNames.map((name) => ({
+      label: name,
+      get: (_: RegressionMetrics & ClassificationMetrics, other?: Record<string, number>) => formatMetric(other?.[name]),
+    })),
   ];
 
   return (
@@ -662,7 +736,7 @@ function CompareModelsDialog({
               {rows.map((row) => {
                 const values = models.map((model) => {
                   const entry = rankings.find((r) => r.model.id === model.id);
-                  return entry ? row.get(entry.metrics) : "—";
+                  return entry ? row.get(entry.metrics, entry.otherMetrics) : "—";
                 });
                 if (values.every((v) => v === "—")) return null;
                 return (

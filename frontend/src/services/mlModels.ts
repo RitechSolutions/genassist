@@ -108,6 +108,9 @@ export interface MLModelOtherVersion {
   is_candidate: boolean;
   same_target: boolean;
   training_metrics: Record<string, unknown> | null;
+  // Stored with the version, or set by its model type; null when neither says.
+  task_type: "regression" | "classification" | null;
+  model_type: string;
 }
 
 /** How one model's live version is doing (GEN-101); null where not known. */
@@ -116,6 +119,9 @@ export interface MLModelEvaluation {
   live_version_number: number | null;
   // The live version's own scores, with its baseline when one was scored.
   training_metrics: Record<string, unknown> | null;
+  // The live version's, as for the other versions.
+  task_type: "regression" | "classification" | null;
+  model_type: string | null;
   trained_at: string | null;
   // When the live file was trained, or else uploaded.
   file_added_at: string | null;

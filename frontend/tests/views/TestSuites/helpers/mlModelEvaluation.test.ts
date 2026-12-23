@@ -2,7 +2,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 import type { MLModel } from '@/interfaces/ml-model.interface';
 import { getModelPipelineRuns } from '@/services/mlModelPipelines';
-import { extractTrainingMetrics, getModelEvaluationMetrics, isCrossValidated } from '@/views/TestSuites/helpers/mlModelEvaluation';
+import { extractStoredMetrics, extractTrainingMetrics, getModelEvaluationMetrics, isCrossValidated } from '@/views/TestSuites/helpers/mlModelEvaluation';
 
 vi.mock('@/services/mlModelPipelines', () => ({
   getModelPipelineRuns: vi.fn(),
@@ -40,6 +40,26 @@ describe('extractTrainingMetrics', () => {
       taskType: 'regression',
       metrics: { mse: 0.25, rmse: 0.5, mae: 0.4, r2_score: 0.8 },
     });
+  });
+});
+
+describe('extractStoredMetrics', () => {
+  it('reads scores as the known task type and keeps unusual ones by name', () => {
+    expect(extractStoredMetrics({ f1_score: 0.8, log_loss: 0.3, baseline: { accuracy: 0.5 } }, 'classification')).toEqual({
+      taskType: 'classification',
+      metrics: { f1_score: 0.8 },
+      otherMetrics: { log_loss: 0.3 },
+      baseline: { accuracy: 0.5 },
+    });
+  });
+
+  it('derives RMSE from MSE for a regression', () => {
+    expect(extractStoredMetrics({ mse: 0.25 }, 'regression').metrics).toEqual({ mse: 0.25, rmse: 0.5 });
+  });
+
+  it('goes by the metric names when no task type is known', () => {
+    expect(extractStoredMetrics({ accuracy: 0.9 }, null).taskType).toBe('classification');
+    expect(extractStoredMetrics({ balanced_accuracy: 0.9 }, null).taskType).toBeNull();
   });
 });
 

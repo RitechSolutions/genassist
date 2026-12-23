@@ -1,7 +1,13 @@
 /** GEN-101 (1.20): one evaluation per model, with its age and what needs attention. */
 import { describe, expect, it, vi } from "vitest";
 import type { MLModelEvaluation, MLModelOtherVersion } from "@/services/mlModels";
-import { attentionRank, describeModelAge, evaluateModel, formatModelAge } from "@/views/TestSuites/helpers/modelAttention";
+import {
+  attentionRank,
+  describeModelAge,
+  evaluateModel,
+  formatModelAge,
+  versionScores,
+} from "@/views/TestSuites/helpers/modelAttention";
 
 // The API client needs a server address, which these rules don't use.
 vi.mock("@/services/mlModelPipelines", () => ({ getModelPipelineRuns: vi.fn() }));
@@ -12,11 +18,13 @@ const other = (
   version_number: number,
   training_metrics: Record<string, unknown> | null,
   over: Partial<MLModelOtherVersion> = {}
-): MLModelOtherVersion => ({ version_number, training_metrics, is_candidate: true, same_target: true, ...over });
+): MLModelOtherVersion => ({ version_number, training_metrics, task_type: null, model_type: "xgboost", is_candidate: true, same_target: true, ...over });
 const source = (over: Partial<MLModelEvaluation> = {}): MLModelEvaluation => ({
   model_id: "m",
   live_version_number: 2,
   training_metrics: scores(6),
+  task_type: null,
+  model_type: "xgboost",
   trained_at: "2026-12-10T12:00:00Z",
   file_added_at: "2026-12-10T12:00:00Z",
   last_run_status: null,
@@ -42,6 +50,54 @@ describe("a live version scored by cross-validation", () => {
     expect(titles({ training_metrics: { mse: 36, rmse: 6 }, other_versions: [worse] })).not.toContain(
       "v3 is waiting for review"
     );
+  });
+});
+
+describe("the task type known for a version", () => {
+  it("is used instead of the metric names", () => {
+    const result = evaluateModel(source({ task_type: "classification", training_metrics: { balanced_accuracy: 0.8 } }), now);
+    expect(result).toMatchObject({ taskType: "classification", metrics: {}, otherMetrics: { balanced_accuracy: 0.8 } });
+    expect(result.comparison).toBeNull();
+  });
+
+  it("doesn't let a version that can't be ranked change how the others are", () => {
+    const candidate = (n: number, metrics: Record<string, unknown>) => other(n, metrics, { task_type: "classification" });
+    const [reason] = evaluateModel(
+      source({
+        live_version_number: null,
+        training_metrics: null,
+        other_versions: [
+          candidate(5, { balanced_accuracy: 0.8 }),
+          candidate(4, { accuracy: 0.9, baseline: { accuracy: 0.88 } }),
+          candidate(3, { accuracy: 0.85, baseline: { accuracy: 0.5 } }),
+        ],
+      }),
+      now
+    ).attention;
+    expect(reason.action).toBe("Review and promote v3.");
+  });
+
+  it("isn't a score: a version without any is still not scored", () => {
+    expect(evaluateModel(source({ task_type: "regression", training_metrics: null }), now).taskType).toBeNull();
+  });
+});
+
+describe("versionScores", () => {
+  it("gives each version its own scores and task type, the live one first", () => {
+    const retired = other(1, { f1_score: 0.7 }, { is_candidate: false, task_type: "classification", model_type: "svm" });
+    const versions = versionScores(source({ task_type: "regression", other_versions: [other(3, scores(5)), retired] }));
+    expect(versions.map((v) => [v.versionNumber, v.stage, v.taskType])).toEqual([
+      [2, "live", "regression"],
+      [3, "candidate", "regression"],
+      [1, "retired", "classification"],
+    ]);
+    expect(versions.map((v) => v.metrics.rmse)).toEqual([6, 5, undefined]);
+    expect(versions.map((v) => v.modelType)).toEqual(["xgboost", "xgboost", "svm"]);
+  });
+
+  it("has no live one for a model without a live version", () => {
+    const versions = versionScores(source({ live_version_number: null, training_metrics: null, other_versions: [other(1, null)] }));
+    expect(versions.map((v) => v.stage)).toEqual(["candidate"]);
   });
 });
 
