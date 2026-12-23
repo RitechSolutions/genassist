@@ -144,7 +144,8 @@ _SCORE_ORDER = ("accuracy", "f1_score", "precision", "recall", "r2_score", "rmse
 
 
 def format_scores(metrics: Any) -> str:
-    """A version's validation scores on one line, or "not scored"."""
+    """A version's validation scores on one line, or "not scored". Scores made by
+    cross-validation say so, since they don't compare with a validation split's."""
     if not isinstance(metrics, dict):
         return "not scored"
     parts = [
@@ -152,7 +153,11 @@ def format_scores(metrics: Any) -> str:
         for key in _SCORE_ORDER
         if isinstance(metrics.get(key), (int, float)) and not isinstance(metrics.get(key), bool)
     ]
-    return ", ".join(parts) or "not scored"
+    if not parts:
+        return "not scored"
+    scoring = metrics.get("scoring")
+    by_cross_validation = isinstance(scoring, dict) and scoring.get("method") == "cross_validation"
+    return ", ".join(parts) + (" (by cross-validation)" if by_cross_validation else "")
 
 
 def _version_label(version: Any) -> str:

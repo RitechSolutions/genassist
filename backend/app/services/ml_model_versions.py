@@ -94,6 +94,30 @@ def versioned_values(model: Any) -> dict:
     return values
 
 
+# Why a version has no scores, by where it came from.
+_NOT_SCORED_NOTES = {
+    "upload": "Uploaded, not scored",
+    "training": "Not scored: the training run couldn't score it (its warnings say why)",
+    "edit": "Not scored: changed in the form, not trained",
+}
+
+
+def score_note(training_metrics: Optional[dict], source: str) -> Optional[str]:
+    """How a version's scores were made, or why it has none. None for scores from
+    a validation split, which is the usual way."""
+    if not training_metrics:
+        return _NOT_SCORED_NOTES.get(source, "Not scored")
+    scoring = training_metrics.get("scoring")
+    if isinstance(scoring, dict) and scoring.get("method") == "cross_validation":
+        folds = scoring.get("folds")
+        rows = scoring.get("rows")
+        method = f"{folds}-fold cross-validation" if isinstance(folds, int) else "cross-validation"
+        on_rows = f" on {rows:,} of the training rows" if isinstance(rows, int) else ""
+        tuned = ", the rows its parameters were tuned on" if scoring.get("tuned") is True else ""
+        return f"Scored by {method}{on_rows}{tuned} (no validation split)"
+    return None
+
+
 def _copy_local_file(model_id: UUID, pkl_file: str) -> Optional[str]:
     """Copy a local model file into the version files folder, so a later run that
     writes the same name can't replace this version's file. None when the file
@@ -434,6 +458,7 @@ class MLModelVersionsService:
                 stage="candidate",
                 file_sha256=file_sha256,
                 score_status="scored" if values["training_metrics"] else "not_scored",
+                score_note=score_note(values["training_metrics"], origin.source),
                 source=origin.source,
                 trained_by_workflow_id=trained_by_workflow_id,
                 trained_by_workflow_version=workflow_version,
