@@ -246,8 +246,9 @@ class MLModelVersionsRepository(DbRepository[MLModelVersion]):
 
     async def retire_candidates_beyond(self, model_id: UUID, keep: int) -> int:
         """Retire the model's candidates beyond its ``keep`` newest ones, leaving
-        the Active version."""
-        newest = (
+        the Active version and the newest uploaded file: training runs must not
+        retire a file someone uploaded and has yet to promote."""
+        candidates = (
             select(MLModelVersion.id)
             .where(
                 MLModelVersion.model_id == model_id,
@@ -255,9 +256,12 @@ class MLModelVersionsRepository(DbRepository[MLModelVersion]):
                 MLModelVersion.is_deleted == 0,
             )
             .order_by(MLModelVersion.version_number.desc())
-            .limit(keep)
         )
-        return await self._retire_candidates(model_id, MLModelVersion.id.not_in(newest))
+        newest = candidates.limit(keep)
+        newest_upload = candidates.where(MLModelVersion.source == "upload").limit(1)
+        return await self._retire_candidates(
+            model_id, and_(MLModelVersion.id.not_in(newest), MLModelVersion.id.not_in(newest_upload))
+        )
 
     async def _retire_candidates(self, model_id: UUID, condition) -> int:
         active_id = select(MLModel.active_version_id).where(MLModel.id == model_id).scalar_subquery()

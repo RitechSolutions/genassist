@@ -186,6 +186,17 @@ class MLModelRead(MLModelBase):
         })
 
 
+class MLModelFileDetails(BaseModel):
+    """What an uploaded model file says about itself, to fill in the form."""
+
+    features: list[str] = Field(description="The model's inputs, in the order it was trained on.")
+    target_variable: Optional[str] = Field(default=None, description="None when the file doesn't record it.")
+    model_type: Optional[ModelType] = Field(default=None, description="None when the file doesn't tell.")
+    unreadable: list[Literal["target_variable", "model_type"]] = Field(
+        default_factory=list, description="The details the file doesn't say, for the person to enter."
+    )
+
+
 class MLModelVersionRead(BaseModel):
     """One version of a model. Versions never change once made, except their stage."""
 

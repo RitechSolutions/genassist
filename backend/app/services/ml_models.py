@@ -13,15 +13,24 @@ from injector import inject
 from app.auth.utils import get_current_user_id
 from app.core.exceptions.error_messages import ErrorKey
 from app.core.exceptions.exception_classes import AppException
+from app.core.utils.json_values import same_json
 from app.core.utils.storage_path import path_relative_to_tenant_root
 from app.core.utils.training_upload import is_stored_training_upload
 from app.db.models.file import FileModel
-from app.db.models.ml_model import MLModel
+from app.db.models.ml_model import MLModel, MLModelVersion
 from app.repositories.ml_models import MLModelsRepository
-from app.schemas.ml_model import FEATURE_DEFAULTS_PARAM, MLModelCreate, MLModelUpdate, is_in_ml_models_dir
+from app.schemas.ml_model import (
+    FEATURE_DEFAULTS_PARAM,
+    MLModelCreate,
+    MLModelFileDetails,
+    MLModelUpdate,
+    is_in_ml_models_dir,
+)
 from app.services.ml_model_artifacts import (
     ModelArtifactContract,
     RegistryContractCheck,
+    file_feature_names,
+    load_model_artifact_contract,
     validate_model_artifact_registration,
 )
 from app.services.ml_model_manager import ML_MODELS_UPLOAD_DIR, is_outdated_download
@@ -39,8 +48,9 @@ logger = logging.getLogger(__name__)
 
 # Uploads from POST /ml-models/upload are stored under this File Manager folder.
 ML_MODEL_UPLOAD_FOLDER = "ml_models"
-# A rejected save is cleaned up right away; older uploads are never discarded this way.
-UNUSED_UPLOAD_MAX_AGE = timedelta(hours=1)
+# The form uploads a file as soon as it is chosen and can stay open a long while
+# before it is saved or closed; older uploads are never read or discarded this way.
+UNUSED_UPLOAD_MAX_AGE = timedelta(hours=24)
 
 
 # Train Data Source uploads (POST /file-manager/upload and its upload sessions) go here.
@@ -270,6 +280,27 @@ def _collect_notices(notices: Optional[list[str]], check: Optional[RegistryContr
         notices.extend(check.notices)
 
 
+def _ensure_type_matches_file(check: Optional[RegistryContractCheck], model_type: Any) -> None:
+    """Refuse a model type the uploaded file contradicts."""
+    in_file = check.model_type if check is not None else None
+    if in_file is None or in_file == _model_type_value(model_type):
+        return
+    raise AppException(
+        error_key=ErrorKey.ML_MODEL_ARTIFACT_INVALID,
+        error_detail=(
+            f"The model file is a {MODEL_TYPE_LABELS.get(in_file, in_file)} model, "
+            f"not {MODEL_TYPE_LABELS.get(_model_type_value(model_type), model_type)}."
+        ),
+    )
+
+
+def _candidate_notice(version: Any) -> str:
+    return (
+        f"v{version.version_number} is a candidate. Workflows can use it once someone promotes it "
+        "on the model's page."
+    )
+
+
 @dataclass
 class _PreparedUpdate:
     """An update that passed its checks: the columns to write, the row's versioned
@@ -315,6 +346,7 @@ class MLModelsService:
         trained_by: Optional[tuple[UUID, str]] = None,
         notices: Optional[list[str]] = None,
         version_origin: Optional[VersionOrigin] = None,
+        file_as_candidate: bool = False,
     ) -> MLModel:
         """Create a new ML model, with its v1 as the Active version.
 
@@ -322,7 +354,9 @@ class MLModelsService:
         the client schemas do not carry it. Pass a list as ``notices`` to receive
         what the model-file check changed or could not check (not stored).
         ``version_origin`` says where v1 comes from; by default an upload, or an
-        edit when the model has no uploaded file.
+        edit when the model has no uploaded file. With ``file_as_candidate`` the
+        file is v1 as a candidate instead: the model has no Active version, and so
+        no file of its own, until v1 is promoted.
         """
         validate_model_inference_params(ml_model.features, ml_model.inference_params)
 
@@ -346,6 +380,11 @@ class MLModelsService:
         changes = {"pkl_file": None} if ml_model.pkl_file_id else {}
         if check is not None:
             changes["features"] = list(check.features)
+        file = {"pkl_file_id": ml_model.pkl_file_id, "pkl_file": changes.get("pkl_file", ml_model.pkl_file)}
+        file_as_candidate = file_as_candidate and self.versions is not None and any(file.values())
+        if file_as_candidate:
+            _ensure_type_matches_file(check, ml_model.model_type)
+            changes.update(pkl_file=None, pkl_file_id=None)
         model_to_create = ml_model.model_copy(update=changes) if changes else ml_model
         if self.versions is None:
             db_ml_model = await self.repository.create(
@@ -361,13 +400,20 @@ class MLModelsService:
                     training_metrics=normalize_training_metrics(training_metrics),
                     trained_by=trained_by,
                 )
-                await self.versions.record_version(
-                    db_ml_model,
-                    version_origin or VersionOrigin(
-                        source="upload" if db_ml_model.pkl_file_id else "edit", trained_by=trained_by
-                    ),
-                )
+                if file_as_candidate:
+                    candidate = await self.versions.record_candidate(
+                        db_ml_model.id, file, version_origin or VersionOrigin(source="upload", trained_by=trained_by)
+                    )
+                else:
+                    await self.versions.record_version(
+                        db_ml_model,
+                        version_origin or VersionOrigin(
+                            source="upload" if db_ml_model.pkl_file_id else "edit", trained_by=trained_by
+                        ),
+                    )
         _collect_notices(notices, check)
+        if file_as_candidate and notices is not None:
+            notices.append(_candidate_notice(candidate))
         return db_ml_model
 
     async def get_by_id(self, ml_model_id: UUID) -> MLModel:
@@ -442,6 +488,105 @@ class MLModelsService:
             version = await self.versions.record_candidate(ml_model_id, prepared.data, prepared.origin or version_origin)
         _collect_notices(notices, prepared.check)
         return version
+
+    async def update_with_candidate(
+        self, ml_model_id: UUID, ml_model_update: MLModelUpdate, notices: Optional[list[str]] = None
+    ) -> MLModel:
+        """Save an edit that brings a new file, keeping the file and its inputs as a
+        candidate version. Name and description change at once; Inference keeps
+        serving the Active version until the candidate is promoted.
+
+        A model with no Active version serves nothing, so its row shows the inputs
+        and settings of this newest file.
+        """
+        prepared = await self._prepare_update(
+            ml_model_id, ml_model_update, None, None, None, VersionOrigin(source="upload")
+        )
+        model = await self.repository.get_by_id(ml_model_id)
+        _ensure_type_matches_file(prepared.check, prepared.data.get("model_type", model.model_type))
+        async with self.repository.db.begin_nested():
+            candidate = await self.versions.record_candidate(ml_model_id, prepared.data, prepared.origin)
+            await self._update_row_beside_candidate(model, prepared.data)
+        _collect_notices(notices, prepared.check)
+        if notices is not None:
+            notices.append(_candidate_notice(candidate))
+        return await self.repository.get_by_id(ml_model_id)
+
+    async def _update_row_beside_candidate(self, model: MLModel, data: dict) -> None:
+        kept_for_version = {"pkl_file", "pkl_file_id", "training_metrics"}
+        if model.active_version_id is not None:
+            kept_for_version = set(VERSIONED_FIELDS)
+        changes = {field: value for field, value in data.items() if field not in kept_for_version}
+        if changes:
+            await self.repository.update(model.id, changes)
+
+    async def waiting_upload(self, model: MLModel) -> Optional[MLModelVersion]:
+        """The newest uploaded file waiting to be promoted, on a model that serves
+        nothing yet; None when the model has an Active version or no such file."""
+        if self.versions is None or model.active_version_id is not None or model.pkl_file_id or model.pkl_file:
+            return None
+        return next(
+            (v for v in await self.versions.list_versions(model.id) if v.stage == "candidate" and v.source == "upload"),
+            None,
+        )
+
+    async def awaits_first_promotion(self, model: MLModel) -> bool:
+        """Whether the model serves nothing yet and has a candidate someone can
+        promote, so a training run must not go live by itself."""
+        if self.versions is None or model.active_version_id is not None or model.pkl_file_id or model.pkl_file:
+            return False
+        return any(v.stage == "candidate" for v in await self.versions.list_versions(model.id))
+
+    async def with_waiting_file(self, model: MLModel, ml_model_update: MLModelUpdate) -> Optional[MLModelUpdate]:
+        """An edit of the inputs or settings of a model whose uploaded file still waits
+        to be promoted, with that file added, so the edit becomes a candidate too.
+        Saved on the row alone, it would be lost when the older candidate is promoted.
+        None when the model has an Active version, no such file, or nothing changed.
+        """
+        waiting = await self.waiting_upload(model)
+        if waiting is None:
+            return None
+        sent = ml_model_update.model_dump(exclude_unset=True)
+        same_type = "model_type" not in sent or (
+            _model_type_value(sent["model_type"]) == _model_type_value(waiting.model_type)
+        )
+        if same_type and all(
+            field not in sent or same_json(sent[field] or None, getattr(waiting, field) or None)
+            for field in ("features", "target_variable", "inference_params")
+        ):
+            return None
+        return ml_model_update.model_copy(
+            update={"pkl_file_id": waiting.pkl_file_id, "pkl_file": None if waiting.pkl_file_id else waiting.pkl_file}
+        )
+
+    async def read_upload_details(
+        self, file_id: UUID, file_manager: Any, model_id: Optional[UUID] = None
+    ) -> MLModelFileDetails:
+        """What a just-uploaded .pkl says about its inputs, target and type.
+
+        Only the caller's own recent upload is read; any other id answers "not
+        found". A file that is unsafe, broken or doesn't record its input names is
+        refused with the reason, as saving a model with it would be. ``model_id`` is
+        the model the file is for, whose own names for the same inputs are kept.
+        """
+        not_found = AppException(error_key=ErrorKey.FILE_NOT_FOUND, status_code=404)
+        try:
+            file = await file_manager.get_file_by_id(file_id)
+        except AppException:
+            raise not_found from None
+        if not (
+            _is_own_recent_upload(file, file_manager, ML_MODEL_UPLOAD_FOLDER, UNUSED_UPLOAD_MAX_AGE)
+            and (file.file_extension or "").lower() == "pkl"
+        ):
+            raise not_found
+        contract = await load_model_artifact_contract(None, str(file.id))
+        model = await self.repository.get_by_id(model_id) if model_id is not None else None
+        details = {"target_variable": contract.target_variable, "model_type": contract.model_type}
+        return MLModelFileDetails(
+            features=file_feature_names(contract, model.features if model is not None else None),
+            unreadable=[name for name, value in details.items() if value is None],
+            **details,
+        )
 
     async def _prepare_update(
         self,

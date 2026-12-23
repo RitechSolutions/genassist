@@ -2598,6 +2598,14 @@ class MLModelInferenceNode(BaseNode):
         if await local_model_file(ml_model, ml_service) is not None:
             return
 
+        if not ml_model.pkl_file and not ml_model.pkl_file_id:
+            raise AppException(
+                error_key=ErrorKey.FILE_NOT_FOUND,
+                error_detail=(
+                    f"Model {ml_model.name} has no Active version to predict with. "
+                    "Promote one of its versions on the model's page, or add a model file."
+                ),
+            )
         error_msg = f"PKL file not found for model {ml_model.name}"
         if ml_model.pkl_file:
             error_msg += f" at path: {ml_model.pkl_file}"
