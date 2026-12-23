@@ -97,7 +97,7 @@ export const SubAgentDialog: React.FC<SubAgentDialogProps> = (props) => {
         allowedAgentTypes={["ToolSelector", "ReActAgent", "ReActAgentLC"]}
         fieldsAfterName={
           <>
-            <div className="space-y-2">
+            <div className="space-y-2" data-field="mode">
               <Label htmlFor="sub-agent-mode">Collaboration Mode</Label>
               <Select
                 value={values.mode}
@@ -117,7 +117,7 @@ export const SubAgentDialog: React.FC<SubAgentDialogProps> = (props) => {
               </p>
             </div>
 
-            <div className="space-y-2">
+            <div className="space-y-2" data-field="description">
               <Label htmlFor="sub-agent-description">
                 Delegation Description
               </Label>

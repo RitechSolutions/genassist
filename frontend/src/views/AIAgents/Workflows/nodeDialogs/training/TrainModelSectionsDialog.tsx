@@ -205,12 +205,12 @@ export const TrainModelSectionsDialog: React.FC<TrainModelDialogProps> = (props)
   const [isAnalyzing, setIsAnalyzing] = useState(false);
   const { toast } = useToast();
 
-  // Each section is one line until opened; a new node opens the first.
+  // Each section is one line until opened; a node without its file or target opens the first.
   const [openSections, setOpenSections] = useState({
-    task: !data.targetColumn,
+    task: !data.targetColumn || !data.fileUrl,
     split: false,
     prepare: false,
-    model: false,
+    model: !data.modelType,
     tuning: false,
   });
   const toggleSection = (section: keyof typeof openSections) =>
@@ -610,7 +610,7 @@ export const TrainModelSectionsDialog: React.FC<TrainModelDialogProps> = (props)
               </div>
 
               {/* File URL */}
-              <div className="space-y-2">
+              <div className="space-y-2" data-field="fileUrl">
                 <div className="flex items-end gap-2">
                   <div className="flex-1">
                     <DraggableInput
@@ -639,7 +639,7 @@ export const TrainModelSectionsDialog: React.FC<TrainModelDialogProps> = (props)
               </div>
 
               {/* Target Column */}
-              <div className="space-y-2">
+              <div className="space-y-2" data-field="targetColumn">
                 <Label htmlFor="targetColumn">Target Column *</Label>
                 {values.analysisResult ? (
                   <Select
@@ -749,7 +749,7 @@ export const TrainModelSectionsDialog: React.FC<TrainModelDialogProps> = (props)
               )}
 
               {/* Feature Columns */}
-              <div className="space-y-2">
+              <div className="space-y-2" data-field="featureColumns">
                 <Label>Feature Columns *</Label>
                 {values.analysisResult ? (
                   /* Badge view when column names are available */
@@ -944,7 +944,7 @@ export const TrainModelSectionsDialog: React.FC<TrainModelDialogProps> = (props)
               )}
 
               {/* Validation Size */}
-              <div className="space-y-2">
+              <div className="space-y-2" data-field="validationSplit">
                 <Label>
                   Validation Split: {Math.round(values.validationSplit * 100)}%
                 </Label>
@@ -1246,7 +1246,7 @@ export const TrainModelSectionsDialog: React.FC<TrainModelDialogProps> = (props)
           >
             <div className="space-y-4">
               {/* Model Type */}
-              <div className="space-y-2">
+              <div className="space-y-2" data-field="modelType">
                 <Label htmlFor="modelType">Model Type *</Label>
                 <Select value={values.modelType} onValueChange={handleModelTypeChange}>
                   <SelectTrigger className="w-full">

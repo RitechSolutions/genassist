@@ -14,13 +14,22 @@ import { Button } from "@/components/button";
 import { Input } from "@/components/ui/input";
 import { Textarea } from "@/components/ui/textarea";
 import { Label } from "@/components/label";
+import { TagsFieldInput } from "@/components/TagsFieldInput";
 import { createTemplateFromAgent, getTemplates } from "@/services/templates";
 import { extractErrorMessage } from "@/helpers/apiError";
 import { CategoryLabel } from "@/views/Templates/components/CategoryLabel";
-import { categoryChoices } from "@/views/Templates/templateMeta";
+import { IconPicker } from "@/views/Templates/components/IconPicker";
+import { categoryChoices, categoryColor, defaultIconName } from "@/views/Templates/templateMeta";
+import {
+  addTags,
+  CATEGORY_MAX_LENGTH,
+  iconAfterCategoryPick,
+  listingPayload,
+  TAG_LIMIT,
+  TAG_MAX_LENGTH,
+} from "@/views/Templates/templateListing";
 import { CategoryPicker } from "@/views/TestSuites/components/CategoryPicker";
 
-const CATEGORY_MAX_LENGTH = 60;
 const showCategory = (name: string) => <CategoryLabel name={name} />;
 
 interface SaveAsTemplateDialogProps {
@@ -37,6 +46,9 @@ export function SaveAsTemplateDialog({
   const [title, setTitle] = useState("");
   const [description, setDescription] = useState("");
   const [category, setCategory] = useState("");
+  // null shows the category's icon, and picking another category goes back to it.
+  const [icon, setIcon] = useState<string | null>(null);
+  const [tags, setTags] = useState<string[]>([]);
   const [saving, setSaving] = useState(false);
   const queryClient = useQueryClient();
   // Without access to the library, only the categories with their own look are offered.
@@ -56,8 +68,15 @@ export function SaveAsTemplateDialog({
       setTitle(agent.name ? `${agent.name} Template` : "");
       setDescription("");
       setCategory("");
+      setIcon(null);
+      setTags([]);
     }
   }, [agent]);
+
+  const pickCategory = (next: string) => {
+    setIcon((picked) => iconAfterCategoryPick(picked, category, next));
+    setCategory(next);
+  };
 
   const handleSave = async () => {
     if (!agent || !title.trim()) return;
@@ -65,9 +84,7 @@ export function SaveAsTemplateDialog({
     try {
       await createTemplateFromAgent({
         agent_id: agent.id,
-        title: title.trim(),
-        description: description.trim() || undefined,
-        category: category.trim() || undefined,
+        ...listingPayload({ title, description, category, icon, tags }),
       });
       toast.success("Saved as template");
       // So a category added here is offered next time.
@@ -125,11 +142,41 @@ export function SaveAsTemplateDialog({
             <CategoryPicker
               id="tmpl-cat"
               value={category}
-              onChange={setCategory}
+              onChange={pickCategory}
               categories={categories}
               maxLength={CATEGORY_MAX_LENGTH}
               renderCategory={showCategory}
             />
+          </div>
+          <div className="space-y-1">
+            <Label id="tmpl-icon">Icon</Label>
+            <IconPicker
+              labelledBy="tmpl-icon"
+              value={icon ?? defaultIconName(category)}
+              color={categoryColor(category)}
+              onChange={setIcon}
+            />
+          </div>
+          <div className="space-y-1">
+            <div className="flex items-center justify-between">
+              <Label htmlFor="tmpl-tags">Tags</Label>
+              <span className="text-xs tabular-nums text-muted-foreground">
+                {tags.length}/{TAG_LIMIT}
+              </span>
+            </div>
+            <TagsFieldInput
+              id="tmpl-tags"
+              value={tags}
+              onChange={setTags}
+              addTags={addTags}
+              maxTags={TAG_LIMIT}
+              maxLength={TAG_MAX_LENGTH}
+              placeholder="Type a tag and press Enter"
+            />
+            <p className="text-xs text-muted-foreground">
+              Comma-separated. Up to {TAG_LIMIT} tags, {TAG_MAX_LENGTH} characters each.
+              Duplicates are discarded.
+            </p>
           </div>
         </div>
 

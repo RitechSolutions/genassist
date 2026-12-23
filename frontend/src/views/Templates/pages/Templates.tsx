@@ -26,7 +26,8 @@ import { currentTenantIsMaster, userHasPermission } from "@/services/auth";
 import { TemplateCard } from "../components/TemplateCard";
 import { FeaturedTemplate } from "../components/FeaturedTemplate";
 import { UseTemplateDialog } from "../components/UseTemplateDialog";
-import { categoryColor } from "../templateMeta";
+import { categoryChips, categoryKey } from "../templateMeta";
+import { matchesSearch } from "../templateListing";
 import { templateActionAccess } from "../templateAccess";
 import { deleteConfirmation, withdrawConfirmation } from "../templateCopy";
 import { templatePath } from "../templateDetail";
@@ -107,30 +108,20 @@ export default function TemplatesPage() {
     if (tab === "review" && canApprove) loadReview();
   }, [tab, canApprove, loadReview]);
 
-  const categories = useMemo(() => {
-    const counts = new Map<string, number>();
-    for (const t of templates) {
-      if (t.category) counts.set(t.category, (counts.get(t.category) ?? 0) + 1);
-    }
-    return [...counts.entries()]
-      .map(([name, count]) => ({ name, count, color: categoryColor(name) }))
-      .sort((a, b) => b.count - a.count);
-  }, [templates]);
+  // One chip per category, whatever case each template saved it in.
+  const categories = useMemo(
+    () => categoryChips(templates.map((t) => t.category)),
+    [templates]
+  );
 
   const filtered = useMemo(() => {
-    const q = search.trim().toLowerCase();
     return templates.filter((t) => {
       if (tab === "official" && !t.is_official) return false;
       if (tab === "community" && !t.is_global) return false;
       if (tab === "mine" && (t.is_official || t.is_global)) return false;
-      if (selectedCats.size && !(t.category && selectedCats.has(t.category)))
+      if (selectedCats.size && !(t.category && selectedCats.has(categoryKey(t.category))))
         return false;
-      if (!q) return true;
-      return (
-        t.title.toLowerCase().includes(q) ||
-        (t.description || "").toLowerCase().includes(q) ||
-        (t.category || "").toLowerCase().includes(q)
-      );
+      return matchesSearch(t, search);
     });
   }, [templates, tab, selectedCats, search]);
 
@@ -150,11 +141,11 @@ export default function TemplatesPage() {
     (tab === "all" || tab === "mine") && selectedCats.size === 0 && !search.trim();
   const isSearchingOrFiltering = search.trim() !== "" || selectedCats.size > 0;
 
-  const toggleCat = (name: string) => {
+  const toggleCat = (key: string) => {
     setSelectedCats((prev) => {
       const next = new Set(prev);
-      if (next.has(name)) next.delete(name);
-      else next.add(name);
+      if (next.has(key)) next.delete(key);
+      else next.add(key);
       return next;
     });
   };
@@ -298,12 +289,12 @@ export default function TemplatesPage() {
         {tab !== "review" && categories.length > 0 && (
           <div className="flex flex-wrap gap-2">
             {categories.map((c) => {
-              const active = selectedCats.has(c.name);
+              const active = selectedCats.has(c.key);
               return (
                 <button
-                  key={c.name}
+                  key={c.key}
                   type="button"
-                  onClick={() => toggleCat(c.name)}
+                  onClick={() => toggleCat(c.key)}
                   aria-pressed={active}
                   style={{
                     ["--cat" as string]: c.color,

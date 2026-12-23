@@ -1,5 +1,5 @@
 import { apiRequest } from "@/config/api";
-import { KEEPALIVE_HEADERS, throwIfErrorEnvelope } from "@/helpers/apiError";
+import { KEEPALIVE_PARAMS, throwIfErrorEnvelope } from "@/helpers/apiError";
 import type {
   CreatePromptVersionPayload,
   GoldSuiteLinkPayload,
@@ -79,7 +79,7 @@ export const evaluatePrompt = (
     "POST",
     `${BASE}/evaluate/${contextPath(workflowId, nodeId, promptField)}`,
     payload as unknown as Record<string, unknown>,
-    { headers: KEEPALIVE_HEADERS },
+    { params: KEEPALIVE_PARAMS },
   ).then(throwIfErrorEnvelope);
 
 export const optimizePrompt = (
@@ -92,5 +92,5 @@ export const optimizePrompt = (
     "POST",
     `${BASE}/optimize/${contextPath(workflowId, nodeId, promptField)}`,
     payload as unknown as Record<string, unknown>,
-    { headers: KEEPALIVE_HEADERS },
+    { params: KEEPALIVE_PARAMS },
   ).then(throwIfErrorEnvelope);
