@@ -154,6 +154,7 @@ class ErrorKey(Enum):
     ML_MODEL_NOT_FOUND = "ML_MODEL_NOT_FOUND"
     ML_MODEL_NAME_EXISTS = "ML_MODEL_NAME_EXISTS"
     ML_MODEL_VERSION_NOT_FOUND = "ML_MODEL_VERSION_NOT_FOUND"
+    ML_MODEL_IN_USE = "ML_MODEL_IN_USE"
     ML_MODEL_VERSION_IS_ACTIVE = "ML_MODEL_VERSION_IS_ACTIVE"
     ML_MODEL_VERSION_NOT_PROMOTABLE = "ML_MODEL_VERSION_NOT_PROMOTABLE"
     ML_MODEL_VERSION_INPUTS_DIFFER = "ML_MODEL_VERSION_INPUTS_DIFFER"
@@ -394,6 +395,10 @@ ERROR_MESSAGES = {
         ErrorKey.ML_MODEL_NOT_FOUND: "ML model not found.",
         ErrorKey.ML_MODEL_NAME_EXISTS: "A model with this name already exists.",
         ErrorKey.ML_MODEL_VERSION_NOT_FOUND: "This version of the model was not found.",
+        ErrorKey.ML_MODEL_IN_USE: (
+            "This model cannot be deleted while workflows use it ({0}). "
+            "Remove it from their ML Model Inference nodes first."
+        ),
         ErrorKey.ML_MODEL_VERSION_IS_ACTIVE: "The Active version can't be retired. Make another version Active first.",
         ErrorKey.ML_MODEL_VERSION_NOT_PROMOTABLE: "This version of the model can't be made Active this way.",
         ErrorKey.ML_MODEL_VERSION_INPUTS_DIFFER: (

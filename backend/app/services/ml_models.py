@@ -26,6 +26,7 @@ from app.services.ml_model_artifacts import (
 )
 from app.services.ml_model_manager import ML_MODELS_UPLOAD_DIR, is_outdated_download
 from app.services import ml_model_versions as versions_module
+from app.services.ml_model_usage import MLModelUsageService
 from app.services.ml_model_versions import (
     MLModelVersionsService,
     VersionOrigin,
@@ -294,10 +295,16 @@ def _upload_paths(file: Any) -> set[str]:
 class MLModelsService:
     """Service for ML models business logic."""
 
-    def __init__(self, repository: MLModelsRepository, versions: MLModelVersionsService = None):
+    def __init__(
+        self,
+        repository: MLModelsRepository,
+        versions: MLModelVersionsService = None,
+        usage: MLModelUsageService = None,
+    ):
         self.repository = repository
-        # The injector always provides it; only tests that don't cover versions leave it out.
+        # The injector always provides both; only tests that don't cover them leave them out.
         self.versions = versions
+        self.usage = usage
 
 
     async def create(
@@ -663,13 +670,17 @@ class MLModelsService:
         """
         return await self.repository.update(ml_model_id, {"pkl_file": pkl_file})
 
-    async def delete(self, ml_model_id: UUID):
+    async def delete(self, ml_model_id: UUID, *, may_read_workflows: bool = True):
         """Soft delete an ML model, then remove the files that only it used.
 
         A file another live model or version still uses (a shared upload, or another
         model's retired version) is kept, so rolling back to that version still works.
+        Refused with a 409 while a workflow in use predicts with the model; the workflows
+        are named only to a caller who may read them.
         """
         ml_model = await self.repository.get_by_id(ml_model_id)
+        if self.usage is not None:
+            await self.usage.ensure_not_in_use(ml_model_id, may_read_workflows=may_read_workflows)
         versions = await self.versions.list_versions(ml_model_id) if self.versions is not None else []
         # Soft delete first: is_file_referenced only counts live models, so the deleted
         # model and its own versions no longer keep their files.
