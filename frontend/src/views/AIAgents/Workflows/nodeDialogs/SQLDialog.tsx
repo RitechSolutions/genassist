@@ -131,7 +131,7 @@ export const SQLDialog: React.FC<SQLDialogProps> = (props) => {
             />
           </div>
 
-          <div className="space-y-2">
+          <div className="space-y-2" data-field="dataSourceId">
             <Label htmlFor="datasource">Data Source</Label>
             <Select
               value={values.dataSourceId || ""}
@@ -160,7 +160,7 @@ export const SQLDialog: React.FC<SQLDialogProps> = (props) => {
             </p>
           </div>
 
-          <div className="space-y-2">
+          <div className="space-y-2" data-field="mode">
             <Label htmlFor="mode">Mode</Label>
             <Select
               value={values.mode || ""}
@@ -182,7 +182,7 @@ export const SQLDialog: React.FC<SQLDialogProps> = (props) => {
           </div>
 
           {values.mode === "sqlQuery" && (
-            <div className="space-y-2">
+            <div className="space-y-2" data-field="sqlQuery">
               <Label htmlFor="sqlQuery">SQL Query</Label>
               <DraggableTextArea
                 id="sqlQuery"
@@ -201,7 +201,7 @@ export const SQLDialog: React.FC<SQLDialogProps> = (props) => {
 
           {values.mode === "humanQuery" && (
             <>
-              <div className="space-y-2">
+              <div className="space-y-2" data-field="providerId">
                 <Label htmlFor="provider">LLM Provider</Label>
                 <Select
                   value={values.providerId || ""}
@@ -259,7 +259,7 @@ export const SQLDialog: React.FC<SQLDialogProps> = (props) => {
                 </p>
               </div>
 
-              <div className="space-y-2">
+              <div className="space-y-2" data-field="humanQuery">
                 <Label htmlFor="humanQuery">Query in Plain English</Label>
                 <DraggableTextArea
                   id="humanQuery"

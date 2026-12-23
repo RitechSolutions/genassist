@@ -92,7 +92,7 @@ export const AggregatorDialog: React.FC<AggregatorDialogProps> = (props) => {
         />
       </div>
 
-      <div className="space-y-2">
+      <div className="space-y-2" data-field="aggregationStrategy">
         <Label htmlFor="aggregation-strategy">Aggregation Strategy</Label>
         <Select
           value={values.aggregationStrategy}
@@ -123,7 +123,7 @@ export const AggregatorDialog: React.FC<AggregatorDialogProps> = (props) => {
         </p>
       </div>
 
-      <div className="space-y-2">
+      <div className="space-y-2" data-field="timeoutSeconds">
         <Label htmlFor="timeout-seconds">Timeout (seconds)</Label>
         <RichInput
           id="timeout-seconds"

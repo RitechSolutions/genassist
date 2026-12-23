@@ -2,7 +2,7 @@ from typing import Iterable, List, Optional
 from uuid import UUID
 
 from injector import inject
-from sqlalchemy import select, update
+from sqlalchemy import func, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.utils.enums.template_status_enum import TemplateStatus
@@ -56,6 +56,21 @@ class TemplateRepository(DbRepository[TemplateModel]):
         )
         result = await self.db.execute(stmt)
         return result.scalars().all()
+
+    async def category_spelling(
+        self, category: str, status: TemplateStatus, created_by: Optional[UUID] = None
+    ) -> Optional[str]:
+        """How a live template in this status already spells the category, whatever its case."""
+        stmt = select(TemplateModel.category).where(
+            func.lower(TemplateModel.category) == func.lower(category),
+            TemplateModel.status == status,
+            TemplateModel.is_deleted == 0,
+        )
+        if created_by is not None:
+            stmt = stmt.where(TemplateModel.created_by == created_by)
+        result = await self.db.execute(stmt.distinct())
+        # Several spellings only from before categories were matched; the same one wins each time.
+        return min((row[0] for row in result.all()), default=None)
 
     async def increment_install(self, template_id: UUID) -> None:
         await self.db.execute(

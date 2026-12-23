@@ -95,7 +95,7 @@ export const SlackOutputDialog: React.FC<SlackOutputDialogProps> = (props) => {
             className="w-full"
           />
         </div>
-        <div className="space-y-2">
+        <div className="space-y-2" data-field="app_settings_id">
           <Label htmlFor="app-settings-id">Configuration Vars (Optional)</Label>
           <Select
             value={values.app_settings_id || ""}
@@ -128,7 +128,7 @@ export const SlackOutputDialog: React.FC<SlackOutputDialogProps> = (props) => {
             </SelectContent>
           </Select>
         </div>
-        <div className="space-y-2">
+        <div className="space-y-2" data-field="channel">
           <Label htmlFor="channel">Channel ID</Label>
           <DraggableInput
             id="channel"
@@ -138,7 +138,7 @@ export const SlackOutputDialog: React.FC<SlackOutputDialogProps> = (props) => {
             className="w-full break-all"
           />
         </div>
-        <div className="space-y-2">
+        <div className="space-y-2" data-field="message">
           <Label htmlFor="message">Message</Label>
           <DraggableTextArea
             id="message"
