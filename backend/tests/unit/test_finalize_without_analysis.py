@@ -11,6 +11,7 @@ import app.services.conversations as conversations_module
 from app.core.exceptions.error_messages import ErrorKey
 from app.core.exceptions.exception_classes import AppException
 from app.core.utils.enums.conversation_status_enum import ConversationStatus
+from app.db.seed.seed_data_config import seed_test_data
 from app.schemas.conversation import ConversationFinalizedWithoutAnalysis, FinalizedConversationAnalysisRead
 from app.schemas.conversation_analysis import ConversationAnalysisRead
 from app.schemas.conversation_transcript import InProgressConversationTranscriptFinalize
@@ -47,7 +48,7 @@ def harness(monkeypatch):
         thread_rag=AsyncMock(),
         gpt_kpi_analyzer_service=MagicMock(),
         conversation_analysis_service=analysis_service,
-        llm_analyst_service=MagicMock(),
+        llm_analyst_service=AsyncMock(),
     )
     service._analyze_transcript = AsyncMock(side_effect=_inactive_analyst())
     service._notify_finalized_with_hostility = MagicMock()
@@ -67,8 +68,9 @@ async def test_inactive_analyst_still_finalizes_and_leaves_the_analysis_to_the_b
     assert harness.conversation.status == ConversationStatus.FINALIZED.value
     assert harness.conversation.finalize_llm_analyst_id == analyst_id
     harness.conversation_repo.update_conversation.assert_awaited_once()
-    harness.conversation_repo.mark_analysis_attempt.assert_awaited_once_with(
-        harness.conversation.id, error=f"AppException: {ErrorKey.LLM_ANALYST_INACTIVE.value}")
+    harness.conversation_repo.set_analysis_last_error.assert_awaited_once_with(
+        harness.conversation.id, f"AppException: {ErrorKey.LLM_ANALYST_INACTIVE.value}")
+    harness.conversation_repo.mark_analysis_attempt.assert_not_awaited()
     harness.analysis_service.create_conversation_analysis.assert_not_awaited()
     harness.operator_statistics.update_from_analysis.assert_not_awaited()
     harness.invalidate.assert_awaited_once_with(harness.conversation.id)
@@ -108,6 +110,55 @@ async def test_an_analyzed_finalize_saves_the_analysis_and_records_no_attempt(ha
     assert result is validated
     harness.operator_statistics.update_from_analysis.assert_awaited_once()
     harness.conversation_repo.mark_analysis_attempt.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("recorded, still_exists, uses_default", [
+    (uuid4(), True, False),
+    (uuid4(), False, True),
+    (None, True, True),
+])
+async def test_retry_uses_the_analyst_of_the_finalize_and_the_default_only_without_one(
+        harness, recorded, still_exists, uses_default):
+    harness.conversation.finalize_llm_analyst_id = recorded
+    harness.service.llm_analyst_service.get_by_id.return_value = MagicMock() if still_exists else None
+    harness.service._analyze_transcript = AsyncMock(return_value=MagicMock())
+    harness.analysis_service.create_conversation_analysis.return_value = MagicMock(topic="")
+
+    await harness.service.re_analyze_conversation(harness.conversation.id)
+
+    expected = seed_test_data.llm_analyst_kpi_analyzer_id if uses_default else recorded
+    harness.service._analyze_transcript.assert_awaited_once_with(harness.conversation.id, expected)
+    assert harness.analysis_service.create_conversation_analysis.await_args.args[1] == expected
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("enabled", ["true", "false"])
+async def test_retry_stores_the_analysis_in_zendesk_when_enabled(harness, monkeypatch, enabled):
+    monkeypatch.setenv("STORE_CONVERSATIONS_IN_ZENDESK", enabled)
+    analysis = MagicMock(topic="")
+    harness.service._analyze_transcript = AsyncMock(return_value=MagicMock())
+    harness.service.store_zendesk_analysis = AsyncMock()
+    harness.analysis_service.create_conversation_analysis.return_value = analysis
+
+    await harness.service.re_analyze_conversation(harness.conversation.id)
+
+    if enabled == "true":
+        harness.service.store_zendesk_analysis.assert_awaited_once_with(harness.conversation, analysis)
+    else:
+        harness.service.store_zendesk_analysis.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_retry_keeps_the_analysis_when_zendesk_fails(harness, monkeypatch):
+    monkeypatch.setenv("STORE_CONVERSATIONS_IN_ZENDESK", "true")
+    harness.service._analyze_transcript = AsyncMock(return_value=MagicMock())
+    harness.service.store_zendesk_analysis = AsyncMock(side_effect=RuntimeError("zendesk down"))
+    harness.analysis_service.create_conversation_analysis.return_value = MagicMock(topic="")
+
+    await harness.service.re_analyze_conversation(harness.conversation.id)
+
+    harness.operator_statistics.update_from_analysis.assert_awaited_once()
 
 
 def _analysis(conversation_id):
@@ -208,8 +259,9 @@ async def test_missing_agent_and_inactive_default_analyst_report_both(route):
 
     assert isinstance(result.response, ConversationFinalizedWithoutAnalysis)
     assert result.response.agent_not_found is True
-    assert "inactive" in result.response.message
-    assert "agent was not found" in result.response.message
+    assert result.response.message == (
+        "Conversation finalized without an analysis because the default LLM analyst is inactive. "
+        "The conversation's agent was not found.")
 
 
 @pytest.mark.asyncio

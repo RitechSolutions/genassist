@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
+  asLocallyFinalized,
   isLiveConversationStatus,
   isLiveTranscript,
   HOSTILITY_POSITIVE_MAX,
@@ -82,6 +83,20 @@ describe("isFinalizedWithoutAnalysis", () => {
     expect(isFinalizedWithoutAnalysis(asTranscript({ status: "finalized" }))).toBe(false);
     expect(isFinalizedWithoutAnalysis(asTranscript({ status: "takeover", analyzed: false }))).toBe(false);
     expect(isFinalizedWithoutAnalysis(null)).toBe(false);
+  });
+});
+
+describe("asLocallyFinalized", () => {
+  const live = asTranscript({ id: "c1", status: "takeover", analyzed: false });
+
+  it("does not read as unanalyzed when the finalize made an analysis", () => {
+    const row = asLocallyFinalized(live, false);
+    expect(row).toMatchObject({ id: "c1", status: "finalized" });
+    expect(isFinalizedWithoutAnalysis(row)).toBe(false);
+  });
+
+  it("reads as unanalyzed when the finalize skipped the analysis", () => {
+    expect(isFinalizedWithoutAnalysis(asLocallyFinalized(live, true))).toBe(true);
   });
 });
 

@@ -2,6 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import toast from "react-hot-toast";
 
 import { isWsEnabled } from "@/config/api";
+import type { FinalizeConversationResult } from "@/interfaces/liveConversation.interface";
 import { Transcript, TranscriptEntry } from "@/interfaces/transcript.interface";
 import { getCurrentUserId } from "@/services/auth";
 import { conversationService } from "@/services/liveConversations";
@@ -65,7 +66,7 @@ interface UseActiveConversationDetailOptions {
    * with it the caller's busy state) stays up until the caller has swapped in the finalized
    * surface — otherwise the live view lingers until a manual refresh.
    */
-  onFinalized?: (transcriptId: string) => void | Promise<void>;
+  onFinalized?: (transcriptId: string, result: FinalizeConversationResult) => void | Promise<void>;
 }
 
 /**
@@ -553,7 +554,7 @@ export function useActiveConversationDetail({
         toast.success("Conversation finalized successfully.");
       }
       if (refetchConversations) refetchConversations();
-      await onFinalized?.(transcript.id);
+      await onFinalized?.(transcript.id, result);
     } catch {
       toast.dismiss(processingToast);
       toast.error("Failed to finalize conversation.");

@@ -58,7 +58,8 @@ import {
   replySortValue,
   type ReplyFilters,
 } from "../helpers/replyFilters";
-import { formatDuration, getEffectiveSentiment, isFinalizedWithoutAnalysis, isLiveTranscript, HOSTILITY_POSITIVE_MAX, HOSTILITY_NEUTRAL_MAX } from "../helpers/formatting";
+import { asLocallyFinalized, formatDuration, getEffectiveSentiment, isFinalizedWithoutAnalysis, isLiveTranscript, HOSTILITY_POSITIVE_MAX, HOSTILITY_NEUTRAL_MAX } from "../helpers/formatting";
+import type { FinalizeConversationResult } from "@/interfaces/liveConversation.interface";
 import { Badge } from "@/components/badge";
 import { useLocation, useNavigate } from "react-router-dom";
 import { useToast } from "@/hooks/useToast";
@@ -165,7 +166,8 @@ const Transcripts = () => {
   const [isLiveTranscriptSelected, setIsLiveTranscriptSelected] = useState(false);
   // Conversations finalized from this page. The live list can be websocket-driven, where a row
   // only disappears once the server announces it — until then it would still read as live.
-  const [locallyFinalizedIds, setLocallyFinalizedIds] = useState<string[]>([]);
+  // The value says whether the finalize skipped the analysis.
+  const [locallyFinalized, setLocallyFinalized] = useState<Record<string, boolean>>({});
   const [viewMode, setViewMode] = useState<ConversationsViewMode>(() =>
     readConversationsViewMode(searchParams)
   );
@@ -321,16 +323,16 @@ const Transcripts = () => {
   const transcripts = useMemo(() => {
     const base = isLiveFeed ? wsConversations.map(enrichConversationItem) : apiTranscripts;
 
-    if (locallyFinalizedIds.length === 0 && Object.keys(rowUpdates).length === 0) return base;
+    if (Object.keys(locallyFinalized).length === 0 && Object.keys(rowUpdates).length === 0) return base;
 
-    const finalized = new Set(locallyFinalizedIds);
     return base.map((transcript) => {
       if (!isLiveTranscript(transcript)) return transcript;
-      if (finalized.has(transcript.id)) return { ...transcript, status: "finalized" };
+      const analysisSkipped = locallyFinalized[transcript.id];
+      if (analysisSkipped !== undefined) return asLocallyFinalized(transcript, analysisSkipped);
       const update = rowUpdates[transcript.id];
       return update ? applyConversationUpdate(transcript, update) : transcript;
     });
-  }, [isLiveFeed, wsConversations, apiTranscripts, locallyFinalizedIds, rowUpdates]);
+  }, [isLiveFeed, wsConversations, apiTranscripts, locallyFinalized, rowUpdates]);
 
   // Read by the websocket effects below, which must fire per event rather than per render.
   const transcriptsRef = useRef(transcripts);
@@ -758,12 +760,10 @@ const Transcripts = () => {
 
   // Finalizing swaps the live surface for the finalized one in place. Awaited by the detail
   // pane, which keeps its "finalizing" overlay up until this resolves.
-  const handleConversationFinalized = useCallback(async (transcriptId: string) => {
+  const handleConversationFinalized = useCallback(async (transcriptId: string, result: FinalizeConversationResult) => {
     // Drop the live badge immediately — the row must not keep offering a finished
     // conversation as live while the refreshed data is on its way.
-    setLocallyFinalizedIds((prev) =>
-      prev.includes(transcriptId) ? prev : [...prev, transcriptId]
-    );
+    setLocallyFinalized((prev) => ({ ...prev, [transcriptId]: result.analysisSkipped }));
 
     try {
       const backend =
@@ -774,7 +774,7 @@ const Transcripts = () => {
     } catch {
       // The finalize itself succeeded, so fall back to the finalized surface regardless.
       setSelectedTranscript((prev) =>
-        prev?.id === transcriptId ? { ...prev, status: "finalized" } : prev
+        prev?.id === transcriptId ? asLocallyFinalized(prev, result.analysisSkipped) : prev
       );
       setIsLiveTranscriptSelected(false);
     }

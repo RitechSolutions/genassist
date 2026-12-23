@@ -1066,13 +1066,7 @@ async def finalize(
     agent = await _agent_of_conversation_to_finalize(service, agent_config_service, conversation_id)
     agent_id = agent.id if agent else None
     analyst_id = finalize.llm_analyst_id or (agent.llm_analyst_id if agent else None)
-    agent_note = None
-    if agent is None:
-        agent_note = (
-            "The conversation's agent was not found."
-            if finalize.llm_analyst_id
-            else "The conversation's agent was not found, so the default LLM analyst was used."
-        )
+    default_for_missing_agent = agent is None and not finalize.llm_analyst_id
 
     finalized_conversation_analysis = await service.finalize_in_progress_conversation(
         conversation_id=conversation_id,
@@ -1090,14 +1084,19 @@ async def finalize(
 
     await invalidate_cache("conversations:in_progress_poll", conversation_id)
     if finalized_conversation_analysis is None:
-        message = "Conversation finalized without an analysis because its LLM analyst is inactive."
+        analyst = "the default LLM analyst" if default_for_missing_agent else "its LLM analyst"
+        message = f"Conversation finalized without an analysis because {analyst} is inactive."
+        if agent is None:
+            message += " The conversation's agent was not found."
         return ConversationFinalizedWithoutAnalysis(
             conversation_id=conversation_id,
             reason=ErrorKey.LLM_ANALYST_INACTIVE.value,
-            message=f"{message} {agent_note}" if agent_note else message,
+            message=message,
             agent_not_found=agent is None,
         )
-    if agent_note:
+    if agent is None:
+        agent_note = "The conversation's agent was not found"
+        agent_note += ", so the default LLM analyst was used." if default_for_missing_agent else "."
         return FinalizedConversationAnalysisRead(
             **finalized_conversation_analysis.model_dump(),
             message=f"Conversation finalized. {agent_note}",

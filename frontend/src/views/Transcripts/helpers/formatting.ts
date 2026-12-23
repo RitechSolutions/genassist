@@ -43,6 +43,16 @@ export const NOT_ANALYZED_SENTIMENT = "not analyzed";
 export const isFinalizedWithoutAnalysis = (transcript: Transcript | null | undefined): boolean =>
   (transcript?.status ?? "").trim().toLowerCase() === "finalized" && transcript?.analyzed === false;
 
+/**
+ * A live row as it stands right after its finalize succeeded, until the server's own data
+ * arrives. Its `analyzed: false` dates from when it was live, so the finalize answer decides.
+ */
+export const asLocallyFinalized = (transcript: Transcript, analysisSkipped: boolean): Transcript => ({
+  ...transcript,
+  status: "finalized",
+  analyzed: !analysisSkipped,
+});
+
 // Gets the effective sentiment for a transcript
 export const getEffectiveSentiment = (transcript: Transcript): string => {
   const isLive = isLiveTranscript(transcript);
