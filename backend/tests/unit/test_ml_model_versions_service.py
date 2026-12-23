@@ -1968,6 +1968,44 @@ class TestEvaluations:
         ]
 
     @pytest.mark.asyncio
+    async def test_each_version_has_the_task_type_stored_with_it(self, sessions):
+        """The recipe's, else the one the model type is limited to, else none."""
+        def recipe(task_type):
+            return {"recipe": {"model": {"task_type": task_type}}, "model_type": "random_forest"}
+
+        async with sessions() as session:
+            model = await self._model(
+                session,
+                {**recipe("classification"), "training_metrics": {"balanced_accuracy": 0.8}},
+                recipe("regression"),
+                {**recipe("classification"), "model_type": "linear_regression"},
+                {"model_type": "logistic_regression"},
+                {"model_type": "elastic_net", "recipe": {}},
+                {"model_type": "random_forest"},
+                recipe("auto"),
+                {"training_metrics": {"accuracy": 0.9, "f1_score": 0.8}},
+                {"training_metrics": {"accuracy": 0.9, "rmse": 1.0}},
+                active=1,
+            )
+            result = await self._evaluation(session, model)
+        assert result.task_type == "classification"
+        assert {o.version_number: o.task_type for o in result.other_versions} == {
+            2: "regression", 3: "classification", 4: "classification", 5: "regression", 6: None, 7: None,
+            8: None, 9: "regression",
+        }
+        assert result.model_type.value == "random_forest"
+        assert result.other_versions[-1].model_type.value == "random_forest"
+
+    def test_the_single_task_model_types_are_those_train_model_uses(self):
+        from app.modules.workflow.engine.nodes.ml import ml_utils
+
+        by_task = {"regression": set(), "classification": set()}
+        for model_type, task_type in versions_module.SINGLE_TASK_MODEL_TYPES.items():
+            by_task[task_type].add(model_type.value)
+        assert by_task["regression"] == ml_utils._REGRESSION_ONLY_MODEL_TYPES
+        assert by_task["classification"] == ml_utils._CLASSIFICATION_ONLY_MODEL_TYPES
+
+    @pytest.mark.asyncio
     async def test_the_last_training_counts_versions_that_are_not_offered(self, sessions):
         """An edit gets a higher number without a training; a retired version without scores was still trained."""
         later = self.OLD + timedelta(days=30)

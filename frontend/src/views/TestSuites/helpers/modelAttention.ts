@@ -7,7 +7,7 @@ import { differenceInMonths } from "date-fns";
 import { calendarDayNumber, displayTimeZone } from "@/helpers/timeZone";
 import type { MLModelEvaluation } from "@/services/mlModels";
 import { BaselineComparison, compareToBaseline } from "./baselineGrade";
-import { extractStoredMetrics, isCrossValidated, ModelEvaluationMetrics } from "./mlModelEvaluation";
+import { extractStoredMetrics, isCrossValidated, MLTaskType, ModelEvaluationMetrics } from "./mlModelEvaluation";
 
 /** A live version trained this many days ago or more needs a retrain. */
 export const STALE_AFTER_DAYS = 90;
@@ -58,9 +58,37 @@ interface Scored extends ModelEvaluationMetrics {
   comparison: BaselineComparison | null;
 }
 
-function score(metrics: Record<string, unknown> | null): Scored {
-  const scores = extractStoredMetrics(metrics);
+function score(metrics: Record<string, unknown> | null, taskType: MLTaskType | null): Scored {
+  const scores = extractStoredMetrics(metrics, taskType);
   return { ...scores, comparison: compareToBaseline(scores.taskType, scores.metrics, scores.baseline) };
+}
+
+export interface VersionScores extends Scored {
+  versionNumber: number;
+  modelType: string | null;
+  stage: "live" | "candidate" | "retired";
+}
+
+/** Each version Evaluations can show, with its own scores: the live one first, then newest first. */
+export function versionScores(source: MLModelEvaluation): VersionScores[] {
+  const others = source.other_versions.map(
+    (v): VersionScores => ({
+      ...score(v.training_metrics, v.task_type),
+      versionNumber: v.version_number,
+      modelType: v.model_type,
+      stage: v.is_candidate ? "candidate" : "retired",
+    })
+  );
+  if (source.live_version_number === null) return others;
+  return [
+    {
+      ...score(source.training_metrics, source.task_type),
+      versionNumber: source.live_version_number,
+      modelType: source.model_type,
+      stage: "live",
+    },
+    ...others,
+  ];
 }
 
 interface Option extends Scored {
@@ -94,8 +122,13 @@ function scoresWorse(one: Scored, other: Scored, sameTarget: boolean): boolean {
 function best(options: Option[], liveTask: Scored["taskType"]): Option | undefined {
   const replacements = options.filter((v) => v.same_target);
   const pool = replacements.length ? replacements : options;
-  const scored = pool.filter((v) => v.taskType);
-  if (!scored.length) return pool[0];
+  const typed = pool.filter((v) => v.taskType);
+  if (!typed.length) return pool[0];
+  // One with only unusual metrics can't be ranked, so it mustn't change how the rest are.
+  const rankable = typed.filter(
+    (v) => v.comparison || v.metrics.rmse !== undefined || v.metrics.accuracy !== undefined
+  );
+  const scored = rankable.length ? rankable : typed;
   const task = scored.some((v) => v.taskType === liveTask) ? liveTask : scored[0].taskType;
   const ranked = scored.filter((v) => v.taskType === task);
   const byImprovement = ranked.every((v) => v.comparison && v.baseline?.method === ranked[0].baseline?.method);
@@ -117,10 +150,10 @@ export function evaluateModel(source: MLModelEvaluation, now: Date = new Date())
   const liveVersion = source.live_version_number;
   const trainedAt = source.trained_at;
   const knownSince = source.file_known_since;
-  const { comparison, ...scores } = score(source.training_metrics);
+  const { comparison, ...scores } = score(source.training_metrics, source.task_type);
   // Newest first, without those that would be a step back or lose to a simple guess.
   const options: Option[] = source.other_versions
-    .map((v) => ({ ...v, ...score(v.training_metrics) }))
+    .map((v) => ({ ...v, ...score(v.training_metrics, v.task_type) }))
     .filter(
       (v) =>
         v.comparison?.grade !== "Worse than baseline" &&

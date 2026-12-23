@@ -22,6 +22,8 @@ export type ModelMetrics = RegressionMetrics & ClassificationMetrics;
 export interface ModelEvaluationMetrics {
   taskType: MLTaskType | null;
   metrics: ModelMetrics;
+  // Scores that aren't among the usual ones of its task type, by their own names.
+  otherMetrics?: Record<string, number>;
   // The naive forecast scored on the same validation rows (GEN-81), when the
   // model was trained after it was added.
   baseline?: BaselineMetrics;
@@ -63,9 +65,35 @@ export function extractTrainingMetrics(
   return { taskType: null, metrics: {} };
 }
 
+const TASK_METRICS: Record<MLTaskType, (keyof ModelMetrics)[]> = {
+  regression: ['rmse', 'mae', 'r2_score', 'mse'],
+  classification: ['accuracy', 'precision', 'recall', 'f1_score'],
+};
+
+/** Scores read as the given task type, whatever they are called. No task type when there are none. */
+function readAs(taskType: MLTaskType, scores: Record<string, unknown> | null | undefined): ModelEvaluationMetrics {
+  const numbers = Object.entries(scores ?? {}).filter(
+    (entry): entry is [string, number] => typeof entry[1] === 'number' && Number.isFinite(entry[1])
+  );
+  if (numbers.length === 0) return { taskType: null, metrics: {} };
+  const usual = (key: string) => (TASK_METRICS[taskType] as string[]).includes(key);
+  const metrics: ModelMetrics = Object.fromEntries(numbers.filter(([key]) => usual(key)));
+  if (taskType === 'regression' && metrics.rmse === undefined && metrics.mse !== undefined) {
+    metrics.rmse = Math.sqrt(metrics.mse);
+  }
+  const others = numbers.filter(([key]) => !usual(key));
+  return { taskType, metrics, ...(others.length ? { otherMetrics: Object.fromEntries(others) } : {}) };
+}
+
 /** Scores with the baseline scored next to them and how they were made, when recorded. */
-function withDetails(scores: unknown, baselineScores: unknown, scoring: unknown): ModelEvaluationMetrics {
-  const extracted = extractTrainingMetrics(scores as Record<string, unknown> | null | undefined);
+function withDetails(
+  scores: unknown,
+  baselineScores: unknown,
+  scoring: unknown,
+  taskType?: MLTaskType | null
+): ModelEvaluationMetrics {
+  const values = scores as Record<string, unknown> | null | undefined;
+  const extracted = taskType ? readAs(taskType, values) : extractTrainingMetrics(values);
   const baseline = extractBaseline(baselineScores);
   return {
     ...extracted,
@@ -81,11 +109,15 @@ function extractPipelineRunMetrics(executionOutput: Record<string, unknown> | un
   return withDetails(output.metrics, output.baseline, output.scoring);
 }
 
-/** Scores as a model or version stores them, with their baseline and how they were made. */
+/**
+ * Scores as a model or version stores them, with their baseline and how they were made.
+ * Read as the task type known for it; without one, the metric names decide.
+ */
 export function extractStoredMetrics(
-  trainingMetrics: Record<string, unknown> | null | undefined
+  trainingMetrics: Record<string, unknown> | null | undefined,
+  taskType?: MLTaskType | null
 ): ModelEvaluationMetrics {
-  return withDetails(trainingMetrics, trainingMetrics?.baseline, trainingMetrics?.scoring);
+  return withDetails(trainingMetrics, trainingMetrics?.baseline, trainingMetrics?.scoring, taskType);
 }
 
 /** Scored by cross-validation on its training rows: not comparable with a validation split's scores. */

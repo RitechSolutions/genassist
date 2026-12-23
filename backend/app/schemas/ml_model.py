@@ -295,6 +295,11 @@ class MLModelOtherVersionRead(BaseModel):
     is_candidate: bool = Field(description="True while it waits to be promoted; False when retired.")
     same_target: bool = Field(description="Whether it predicts the same column as the live version.")
     training_metrics: Optional[dict] = None
+    task_type: Optional[Literal["regression", "classification"]] = Field(
+        default=None,
+        description="Stored with the version, or set by a model type that fits one task only. None when neither says.",
+    )
+    model_type: ModelType
 
 
 class MLModelEvaluationRead(BaseModel):
@@ -305,6 +310,11 @@ class MLModelEvaluationRead(BaseModel):
     training_metrics: Optional[dict] = Field(
         default=None, description="The live version's own scores, with its baseline when one was scored."
     )
+    task_type: Optional[Literal["regression", "classification"]] = Field(
+        default=None,
+        description="Stored with the live version, or set by a model type that fits one task only. None when neither says.",
+    )
+    model_type: Optional[ModelType] = Field(default=None, description="The live version's.")
     trained_at: Optional[datetime] = Field(
         default=None, description="When the live version's file was trained. None when that wasn't recorded."
     )
