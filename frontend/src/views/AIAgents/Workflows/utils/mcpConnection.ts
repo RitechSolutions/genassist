@@ -38,22 +38,36 @@ export const mcpConnectionSummary = (data: StoredMCPNodeData): MCPConnectionSumm
   return { type: "Not configured", value: "", http: null };
 };
 
+export interface FieldToSet {
+  // The field's `data-field` in the block's dialog
+  key: string;
+  label: string;
+}
+
 // What the block still needs, named by its dialog's labels
-export const mcpMissingFields = (data: StoredMCPNodeData): string[] => {
+export const mcpFieldsToSet = (data: StoredMCPNodeData): FieldToSet[] => {
   const config = connectionFields(data) ?? {};
   if (data.connectionType === "stdio") {
     // A command block's dialog has no tools to pick, so only its command is asked for
-    return trimmedText(config.command) ? [] : ["Command"];
+    return trimmedText(config.command) ? [] : [{ key: "command", label: "Command" }];
   }
-  const missing: string[] = [];
-  if (!trimmedText(config.url)) missing.push("MCP Server URL");
+  const missing: FieldToSet[] = [];
+  const need = (key: string, label: string) => {
+    if (!trimmedText(config[key])) missing.push({ key, label });
+  };
+  need("url", "MCP Server URL");
   if (config.auth_type === "oauth2") {
-    if (!trimmedText(config.oauth2_issuer_url)) missing.push("OIDC issuer URL");
-    if (!trimmedText(config.oauth2_client_id)) missing.push("Client ID");
-    if (!trimmedText(config.oauth2_client_secret)) missing.push("Client Secret");
+    need("oauth2_issuer_url", "OIDC issuer URL");
+    need("oauth2_client_id", "Client ID");
+    need("oauth2_client_secret", "Client Secret");
   }
   // Only a tool picked from what the server offered reaches the agent
   const offered = new Set(names(data.availableTools, (tool) => (tool as { name?: unknown } | null)?.name));
-  if (!names(data.whitelistedTools).some((name) => offered.has(name))) missing.push("Available Tools");
+  if (!names(data.whitelistedTools).some((name) => offered.has(name))) {
+    missing.push({ key: "whitelistedTools", label: "Available Tools" });
+  }
   return missing;
 };
+
+export const mcpMissingFields = (data: StoredMCPNodeData): string[] =>
+  mcpFieldsToSet(data).map(({ label }) => label);

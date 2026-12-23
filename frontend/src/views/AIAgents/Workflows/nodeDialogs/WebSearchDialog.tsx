@@ -79,7 +79,7 @@ export const WebSearchDialog: React.FC<
         />
       </div>
 
-      <div className="space-y-2">
+      <div className="space-y-2" data-field="query">
         <Label htmlFor="query">Query</Label>
         <DraggableInput
           id="query"

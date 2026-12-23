@@ -125,6 +125,37 @@ export const getMLModelVersions = async (modelId: string): Promise<MLModelVersio
     rethrowForbidden: true,
   })) ?? [];
 
+/** A version that isn't live but could be made live (GEN-101). */
+export interface MLModelOtherVersion {
+  version_number: number;
+  is_candidate: boolean;
+  same_target: boolean;
+  training_metrics: Record<string, unknown> | null;
+}
+
+/** How one model's live version is doing (GEN-101); null where not known. */
+export interface MLModelEvaluation {
+  model_id: string;
+  live_version_number: number | null;
+  // The live version's own scores, with its baseline when one was scored.
+  training_metrics: Record<string, unknown> | null;
+  trained_at: string | null;
+  // When the live file was trained, or else uploaded.
+  file_added_at: string | null;
+  // trained_at, or else a date the live file is known to have existed by.
+  file_known_since: string | null;
+  // The newest finished pipeline run.
+  last_run_status: "completed" | "failed" | null;
+  last_run_ended_at: string | null;
+  // The newest training of any version, live or not.
+  last_trained_at: string | null;
+  // Newest first: open candidates, and retired versions with scores.
+  other_versions: MLModelOtherVersion[];
+}
+
+export const getMLModelEvaluations = async (): Promise<MLModelEvaluation[]> =>
+  (await apiRequest<MLModelEvaluation[]>("GET", `${BASE}/evaluations`)) ?? [];
+
 export const getMLModel = async (id: string): Promise<MLModel | null> => {
    return await apiRequest<MLModel>("GET", `${BASE}/${id}`) ?? null;
 };

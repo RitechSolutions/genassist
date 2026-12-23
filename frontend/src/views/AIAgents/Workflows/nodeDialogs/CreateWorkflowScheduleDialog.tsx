@@ -100,7 +100,7 @@ export const CreateWorkflowScheduleDialog: React.FC<
         />
       </div>
 
-      <div className="space-y-2">
+      <div className="space-y-2" data-field="agentId">
         <Label htmlFor="workflow">Workflow</Label>
         <Select
           value={values.agentId}

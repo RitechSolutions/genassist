@@ -90,7 +90,7 @@ export const ThreadRAGDialog: React.FC<ThreadRAGDialogProps> = (props) => {
         />
       </div>
 
-      <div className="space-y-2">
+      <div className="space-y-2" data-field="action">
         <Label htmlFor="action">Action</Label>
         <Select
           value={values.action}
