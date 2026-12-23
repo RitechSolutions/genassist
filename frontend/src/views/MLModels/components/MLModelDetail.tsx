@@ -79,6 +79,8 @@ import { FeatureFlags } from "@/config/featureFlags";
 import { modelVersionsQuery } from "../helpers/modelVersionsQuery";
 import { useStoredFileName } from "../helpers/useStoredFileName";
 import { ModelVersions } from "./ModelVersions";
+import { ActiveChangeWarning, ModelUsedBy } from "./UsedBy";
+import { usedByQuery } from "../helpers/usedBy";
 import {
   CRON_PRESETS,
   CUSTOM_CRON,
@@ -91,6 +93,7 @@ import {
   isRunFullyPromoted,
   isRunPromoted,
   isRunWaitingForPromote,
+  runVersionStage,
   isForbidden,
   isValidCron,
   PROMOTE_REFUSED_MESSAGE,
@@ -234,6 +237,8 @@ const MLModelDetail: React.FC = () => {
   const [configToDelete, setConfigToDelete] = useState<TrainingPipelineConfig | null>(null);
   const [isDeleteDialogOpen, setIsDeleteDialogOpen] = useState(false);
   const [runToConfirm, setRunToConfirm] = useState<{ run: PipelineRun; detail: string } | null>(null);
+  // A run waiting for Promote in the dialog that shows which workflows it affects.
+  const [runToPromote, setRunToPromote] = useState<PipelineRun | null>(null);
   const [isDeleting, setIsDeleting] = useState(false);
 
   const modelQuery = useQuery({
@@ -270,6 +275,7 @@ const MLModelDetail: React.FC = () => {
     // user), so never serve them from a stale cache on return.
     staleTime: 0,
   });
+  const usedByResult = useQuery({ ...usedByQuery(id), enabled: !!id && showVersions });
   const isWaiting = (run: PipelineRun) => showVersions && isRunWaitingForPromote(run, versionsQuery.data);
   const runsQuery = useQuery({
     queryKey: ["ml-model-pipeline-runs", id],
@@ -364,8 +370,12 @@ const MLModelDetail: React.FC = () => {
       queryClient.invalidateQueries({ queryKey: ["ml-model-pipeline-runs", id] }),
       queryClient.invalidateQueries({ queryKey: ["ml-model-versions", id] }),
     ]);
+  // "Used by" lists the training pipelines too.
   const invalidateConfigs = () =>
-    queryClient.invalidateQueries({ queryKey: ["ml-model-pipeline-configs", id] });
+    Promise.all([
+      queryClient.invalidateQueries({ queryKey: ["ml-model-pipeline-configs", id] }),
+      queryClient.invalidateQueries({ queryKey: ["ml-model-used-by", id] }),
+    ]);
 
   const resetConfigDialog = () => {
     setSelectedWorkflowId("");
@@ -704,6 +714,12 @@ const MLModelDetail: React.FC = () => {
         </SectionCard>
       )}
 
+      {showVersions && (
+        <SectionCard title="Used by">
+          <ModelUsedBy modelId={model.id} versions={versionsQuery.data} />
+        </SectionCard>
+      )}
+
       <SectionCard
         title="Training pipelines"
         meta={
@@ -942,7 +958,14 @@ const MLModelDetail: React.FC = () => {
                             icon={<Star className="h-4 w-4" />}
                             disabled={promoteAccessQuery.isPending || !canPromote.allowed}
                             title={canPromote.reason}
-                            onClick={() => handlePromoteRun(run)}
+                            onClick={() => {
+                              // With its version already Active, Promote only changes the default pipeline.
+                              if (!showVersions || runVersionStage(run, versionsQuery.data) === "active") {
+                                return void handlePromoteRun(run);
+                              }
+                              void usedByResult.refetch();
+                              setRunToPromote(run);
+                            }}
                           >
                             Promote
                           </Button>
@@ -1451,6 +1474,40 @@ const MLModelDetail: React.FC = () => {
         title="This run's inputs differ from the live version"
         description={`${runToConfirm?.detail ?? ""} Workflows that call this model will need to send the new inputs.`}
       />
+
+      <Dialog open={runToPromote !== null} onOpenChange={(open) => !open && setRunToPromote(null)}>
+        <DialogContent className="max-h-[85vh] max-w-lg overflow-y-auto">
+          <DialogHeader>
+            <DialogTitle>Promote this run</DialogTitle>
+            <DialogDescription>
+              {runToPromote && runVersionStage(runToPromote, versionsQuery.data)
+                ? "The version this run made becomes Active. The current Active version is retired."
+                : "If this run made a model file, it becomes Active and the current Active version is retired. Otherwise only the default pipeline changes."}
+            </DialogDescription>
+          </DialogHeader>
+          <ActiveChangeWarning
+            usedBy={usedByResult.data}
+            failed={usedByResult.isError}
+            activeVersion={versionsQuery.data?.find((v) => v.stage === "active")}
+            versions={versionsQuery.data}
+          />
+          <DialogFooter className="mt-4">
+            <Button type="button" variant="outline" onClick={() => setRunToPromote(null)}>
+              Cancel
+            </Button>
+            <Button
+              type="button"
+              onClick={() => {
+                const run = runToPromote;
+                setRunToPromote(null);
+                if (run) void handlePromoteRun(run);
+              }}
+            >
+              Promote
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
     </PageLayout>
   );
 };

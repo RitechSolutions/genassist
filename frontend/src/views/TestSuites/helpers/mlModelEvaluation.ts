@@ -25,6 +25,8 @@ export interface ModelEvaluationMetrics {
   // The naive forecast scored on the same validation rows (GEN-81), when the
   // model was trained after it was added.
   baseline?: BaselineMetrics;
+  // How the stored scores were made (training_metrics.scoring), when recorded.
+  scoring?: Record<string, unknown>;
 }
 
 export function extractTrainingMetrics(
@@ -61,17 +63,37 @@ export function extractTrainingMetrics(
   return { taskType: null, metrics: {} };
 }
 
-function extractPipelineRunMetrics(executionOutput: Record<string, unknown> | undefined): ModelEvaluationMetrics {
-  const output = (executionOutput?.output ?? {}) as Record<string, unknown>;
-  const extracted = extractTrainingMetrics(output.metrics as Record<string, unknown> | undefined);
-  const baseline = extractBaseline(output.baseline);
-  return baseline ? { ...extracted, baseline } : extracted;
+/** Scores with the baseline scored next to them and how they were made, when recorded. */
+function withDetails(scores: unknown, baselineScores: unknown, scoring: unknown): ModelEvaluationMetrics {
+  const extracted = extractTrainingMetrics(scores as Record<string, unknown> | null | undefined);
+  const baseline = extractBaseline(baselineScores);
+  return {
+    ...extracted,
+    ...(baseline ? { baseline } : {}),
+    ...(extracted.taskType && typeof scoring === 'object' && scoring !== null
+      ? { scoring: scoring as Record<string, unknown> }
+      : {}),
+  };
 }
 
+function extractPipelineRunMetrics(executionOutput: Record<string, unknown> | undefined): ModelEvaluationMetrics {
+  const output = (executionOutput?.output ?? {}) as Record<string, unknown>;
+  return withDetails(output.metrics, output.baseline, output.scoring);
+}
+
+/** Scores as a model or version stores them, with their baseline and how they were made. */
+export function extractStoredMetrics(
+  trainingMetrics: Record<string, unknown> | null | undefined
+): ModelEvaluationMetrics {
+  return withDetails(trainingMetrics, trainingMetrics?.baseline, trainingMetrics?.scoring);
+}
+
+/** Scored by cross-validation on its training rows: not comparable with a validation split's scores. */
+export const isCrossValidated = ({ scoring }: Pick<ModelEvaluationMetrics, 'scoring'>): boolean =>
+  scoring?.method === 'cross_validation';
+
 export async function getModelEvaluationMetrics(model: MLModel): Promise<ModelEvaluationMetrics> {
-  const extracted = extractTrainingMetrics(model.training_metrics);
-  const storedBaseline = extractBaseline(model.training_metrics?.baseline);
-  const stored = storedBaseline ? { ...extracted, baseline: storedBaseline } : extracted;
+  const stored = extractStoredMetrics(model.training_metrics);
   // Any stored value is final: an empty object means the model's current file has
   // no validation metrics, so an older run's metrics must not stand in for it.
   if (model.training_metrics != null) return stored;

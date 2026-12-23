@@ -1,4 +1,5 @@
 import React, { useEffect, useMemo, useState } from "react";
+import { useQuery } from "@tanstack/react-query";
 import { toast } from "react-hot-toast";
 import { BarChart3, Loader2, Scale, Trash2 } from "lucide-react";
 
@@ -11,22 +12,32 @@ import { ConfirmDialog } from "@/components/ConfirmDialog";
 import { Dialog, DialogContent, DialogHeader, DialogTitle } from "@/components/dialog";
 import { PageListSkeleton } from "@/components/skeletons";
 
-import { deleteMLModel, getAllMLModels, getMLModel } from "@/services/mlModels";
+import {
+  deleteMLModel,
+  getAllMLModels,
+  getMLModel,
+  getMLModelEvaluations,
+  getMLModelVersions,
+} from "@/services/mlModels";
 import { MLModel } from "@/interfaces/ml-model.interface";
 import { modelTypeLabel as getModelTypeLabel } from "@/views/MLModels/helpers/modelTypes";
+import { scoringLabel } from "@/views/MLModels/helpers/recipe";
 import {
   ClassificationMetrics,
   getModelEvaluationMetrics,
+  isCrossValidated,
   MLTaskType,
   RegressionMetrics,
 } from "@/views/TestSuites/helpers/mlModelEvaluation";
 import {
   BaselineComparison,
-  BaselineGradeLabel,
   BaselineMetrics,
   compareToBaseline,
   describeBaseline,
 } from "@/views/TestSuites/helpers/baselineGrade";
+import { BaselineGradeBadge } from "@/views/TestSuites/components/BaselineGradeBadge";
+import { ModelEvaluationsTable } from "@/views/TestSuites/components/ModelEvaluationsTable";
+import { evaluateModel } from "@/views/TestSuites/helpers/modelAttention";
 import { useFeatureFlagVisible } from "@/components/featureFlag";
 import { FeatureFlags } from "@/config/featureFlags";
 
@@ -35,6 +46,20 @@ interface EvaluationResult {
   taskType: MLTaskType | null;
   metrics: RegressionMetrics & ClassificationMetrics;
   baseline?: BaselineMetrics;
+  // How the live version's scores were made (training_metrics.scoring).
+  scoring?: Record<string, unknown>;
+  // Why the live version has no scores (its score note), when known.
+  notScoredReason?: string | null;
+}
+
+/** Why the model's live version has no scores, from its score note; null when not known. */
+async function liveVersionScoreNote(modelId: string): Promise<string | null> {
+  try {
+    const versions = await getMLModelVersions(modelId);
+    return versions.find((version) => version.stage === "active")?.score_note ?? null;
+  } catch {
+    return null;
+  }
 }
 
 function formatMetric(value: number | undefined): string {
@@ -79,40 +104,6 @@ function QualityBadge({ label }: { label: QualityLabel }) {
   return <Badge className={styles[label]}>{label}</Badge>;
 }
 
-function BaselineGradeBadge({
-  comparison,
-  hasBaseline = false,
-}: {
-  comparison: BaselineComparison | null | undefined;
-  hasBaseline?: boolean;
-}) {
-  if (!comparison && hasBaseline) {
-    return (
-      <Badge variant="secondary" title="The model and its baseline have no score to compare (e.g. no RMSE or accuracy on one of them, or a baseline RMSE of 0).">
-        Not comparable
-      </Badge>
-    );
-  }
-  if (!comparison) {
-    return (
-      <Badge variant="secondary" title="Trained before baselines were scored. Retrain to compare.">
-        No baseline yet
-      </Badge>
-    );
-  }
-  const styles: Record<BaselineGradeLabel, string> = {
-    "Much better than baseline": "border-transparent bg-green-600 text-white hover:bg-green-600/80",
-    "Better than baseline": "border-transparent bg-blue-600 text-white hover:bg-blue-600/80",
-    "About the same as baseline": "border-transparent bg-amber-500 text-white hover:bg-amber-500/80",
-    "Worse than baseline": "border-transparent bg-destructive text-destructive-foreground hover:bg-destructive/80",
-  };
-  return (
-    <Badge className={styles[comparison.grade]} title={`${comparison.text} (${comparison.baselineLabel})`}>
-      {comparison.grade}
-    </Badge>
-  );
-}
-
 interface RankedModel {
   model: MLModel;
   taskType: MLTaskType;
@@ -122,19 +113,26 @@ interface RankedModel {
   rankInGroup: number;
   comparison: BaselineComparison | null;
   hasBaseline: boolean;
+  // How its scores were made (training_metrics.scoring).
+  scoring: Record<string, unknown> | undefined;
 }
 
+/** What Compare models shows of a model. */
+type ComparedModel = Pick<RankedModel, "model" | "metrics" | "comparison" | "hasBaseline" | "scoring"> &
+  Partial<Pick<RankedModel, "quality">>;
+
 /** The grade a model shows: against its baseline with the ML redesign on, else the fixed bands. */
-function ModelGrade({ byBaseline, entry }: { byBaseline: boolean; entry: RankedModel }) {
+function ModelGrade({ byBaseline, entry }: { byBaseline: boolean; entry: ComparedModel }) {
   return byBaseline ? (
     <BaselineGradeBadge comparison={entry.comparison} hasBaseline={entry.hasBaseline} />
-  ) : (
+  ) : entry.quality ? (
     <QualityBadge label={entry.quality} />
-  );
+  ) : null;
 }
 
 const MLModelEvaluationsPage: React.FC = () => {
-  // GEN-81: grade against a baseline instead of fixed R² bands.
+  // GEN-81: grade against a baseline instead of fixed R² bands. GEN-101: also
+  // show one evaluation per model instead of the rankings and the model list.
   const gradeByBaseline = useFeatureFlagVisible(FeatureFlags.WORKFLOW.ML_REDESIGN);
   const [models, setModels] = useState<MLModel[]>([]);
   const [isLoading, setIsLoading] = useState(true);
@@ -150,6 +148,18 @@ const MLModelEvaluationsPage: React.FC = () => {
   const [modelPendingDelete, setModelPendingDelete] = useState<MLModel | null>(null);
   const [isDeleting, setIsDeleting] = useState(false);
   const [isCompareOpen, setIsCompareOpen] = useState(false);
+
+  // Always re-read on opening: a run or a promotion may have changed it since.
+  const evaluationsQuery = useQuery({
+    queryKey: ["ml-model-evaluations"],
+    queryFn: getMLModelEvaluations,
+    enabled: gradeByBaseline,
+    staleTime: 0,
+  });
+  const evaluations = useMemo(
+    () => evaluationsQuery.data && new Map(evaluationsQuery.data.map((e) => [e.model_id, evaluateModel(e)])),
+    [evaluationsQuery.data]
+  );
 
   useEffect(() => {
     let cancelled = false;
@@ -172,7 +182,7 @@ const MLModelEvaluationsPage: React.FC = () => {
   }, []);
 
   useEffect(() => {
-    if (models.length === 0) return;
+    if (models.length === 0 || gradeByBaseline) return;
     let cancelled = false;
 
     const loadRankings = async () => {
@@ -181,7 +191,7 @@ const MLModelEvaluationsPage: React.FC = () => {
       try {
         const perModel = await Promise.all(
           models.map(async (model) => {
-            const { taskType, metrics, baseline } = await getModelEvaluationMetrics(model);
+            const { taskType, metrics, baseline, scoring } = await getModelEvaluationMetrics(model);
             if (!taskType) return null;
             const rating = getQualityRating(taskType, metrics);
             if (!rating) return null;
@@ -194,6 +204,7 @@ const MLModelEvaluationsPage: React.FC = () => {
               score: rating.score,
               comparison,
               hasBaseline: !!baseline,
+              scoring,
             };
           })
         );
@@ -203,18 +214,13 @@ const MLModelEvaluationsPage: React.FC = () => {
           .filter((r): r is Omit<RankedModel, "rankInGroup"> => r !== null)
           .sort((a, b) => {
             if (a.taskType !== b.taskType) return a.taskType.localeCompare(b.taskType);
-            if (gradeByBaseline) {
-              // Improvement over each model's own baseline compares across
-              // datasets; models without one come last.
-              const ai = a.comparison?.improvement ?? Number.NEGATIVE_INFINITY;
-              const bi = b.comparison?.improvement ?? Number.NEGATIVE_INFINITY;
-              if (ai !== bi) return bi - ai;
-            }
             return b.score - a.score;
           });
 
         const groupCounts: Partial<Record<MLTaskType, number>> = {};
         const ranked: RankedModel[] = sorted.map((entry) => {
+          // Compare shows it with a label; its scores don't rank next to a validation split's.
+          if (isCrossValidated(entry)) return { ...entry, rankInGroup: 0 };
           groupCounts[entry.taskType] = (groupCounts[entry.taskType] ?? 0) + 1;
           return { ...entry, rankInGroup: groupCounts[entry.taskType]! };
         });
@@ -232,6 +238,18 @@ const MLModelEvaluationsPage: React.FC = () => {
       cancelled = true;
     };
   }, [models, gradeByBaseline]);
+
+  // With the switch on, Compare shows the live versions' evaluations, as the table does.
+  const compared = useMemo<ComparedModel[]>(() => {
+    if (!gradeByBaseline) return rankings;
+    return models.flatMap((model) => {
+      const evaluation = evaluations?.get(model.id);
+      if (!evaluation?.taskType) return [];
+      const { metrics, comparison, baseline, scoring } = evaluation;
+      return [{ model, metrics, comparison, hasBaseline: !!baseline, scoring }];
+    });
+  }, [gradeByBaseline, rankings, models, evaluations]);
+  const ranked = useMemo(() => rankings.filter((entry) => !isCrossValidated(entry)), [rankings]);
 
   const filteredModels = useMemo(() => {
     const query = searchQuery.trim().toLowerCase();
@@ -270,11 +288,22 @@ const MLModelEvaluationsPage: React.FC = () => {
     setEvaluateError(null);
     setResult(null);
     try {
+      if (gradeByBaseline) {
+        const { data, error } = await evaluationsQuery.refetch();
+        if (error) throw error;
+        const current = data?.find((e) => e.model_id === listed.id);
+        if (!current) throw new Error("This model no longer exists.");
+        const { taskType, metrics, baseline, scoring } = evaluateModel(current);
+        // A model with no scores says why (its live version's note).
+        const notScoredReason = taskType ? undefined : await liveVersionScoreNote(listed.id);
+        setResult({ model: listed, taskType, metrics, baseline, scoring, notScoredReason });
+        return;
+      }
       // The list is loaded with the page; re-read the model so a retrain or
       // promotion since then shows its current metrics.
       const model = (await getMLModel(listed.id)) ?? listed;
-      const { taskType, metrics, baseline } = await getModelEvaluationMetrics(model);
-      setResult({ model, taskType, metrics, baseline });
+      const { taskType, metrics, baseline, scoring } = await getModelEvaluationMetrics(model);
+      setResult({ model, taskType, metrics, baseline, scoring });
     } catch (error) {
       setEvaluateError(error instanceof Error ? error.message : "Failed to fetch pipeline runs for this model.");
     } finally {
@@ -286,71 +315,69 @@ const MLModelEvaluationsPage: React.FC = () => {
     <PageLayout>
       <PageHeader
         title="Evaluate ML models"
-        subtitle="Select a model to view the metrics captured during its last training run."
+        subtitle={
+          gradeByBaseline
+            ? "How each model's live version is doing, and what needs attention."
+            : "Select a model to view the metrics captured during its last training run."
+        }
         searchQuery={searchQuery}
         onSearchChange={setSearchQuery}
         searchPlaceholder="Search models..."
       />
 
-      <div className="rounded-lg border bg-card dark:bg-zinc-900 overflow-hidden">
-        <div className="px-6 py-3 border-b bg-muted text-sm font-semibold">Model rankings</div>
-        {isLoadingRankings ? (
-          <PageListSkeleton variant="standard" bordered={false} />
-        ) : rankingsError ? (
-          <div className="px-6 py-4 text-sm text-destructive">Couldn't load rankings: {rankingsError}</div>
-        ) : rankings.length === 0 ? (
-          <div className="px-6 py-4 text-sm text-muted-foreground">
-            No models with a completed training run yet. Rankings appear once at least one model has trained
-            successfully.
-          </div>
-        ) : (
-          <div className="overflow-x-auto">
-            <table className="w-full text-sm">
-              <thead>
-                <tr className="border-b bg-muted text-left text-xs font-medium text-muted-foreground">
-                  <th className="px-6 py-3 font-medium w-10">#</th>
-                  <th className="px-6 py-3 font-medium">Model</th>
-                  <th className="px-6 py-3 font-medium">Task</th>
-                  <th className="px-6 py-3 font-medium">Primary metric</th>
-                  <th className="px-6 py-3 font-medium">Quality</th>
-                </tr>
-              </thead>
-              <tbody className="divide-y divide-border">
-                {rankings.map((entry, index) => {
-                  const isNewGroup = index > 0 && rankings[index - 1].taskType !== entry.taskType;
-                  return (
-                    <tr key={entry.model.id} className={isNewGroup ? "border-t-2 border-border" : ""}>
-                      <td className="px-6 py-4 text-muted-foreground">{entry.rankInGroup}</td>
-                      <td className="px-6 py-4 font-medium">{entry.model.name}</td>
-                      <td className="px-6 py-4">
-                        <Badge variant="secondary">
-                          {entry.taskType === "regression" ? "Regression" : "Classification"}
-                        </Badge>
-                      </td>
-                      <td className="px-6 py-4 text-muted-foreground">
-                        {entry.taskType === "regression"
-                          ? `R² = ${formatMetric(entry.metrics.r2_score)}`
-                          : `F1 = ${formatMetric(entry.metrics.f1_score ?? entry.metrics.accuracy)}`}
-                        {gradeByBaseline && entry.comparison && (
-                          <div className="text-xs">{entry.comparison.text}</div>
-                        )}
-                        {gradeByBaseline && entry.comparison?.reason && (
-                          <div className="text-xs" data-testid="baseline-reason">
-                            vs {entry.comparison.baselineLabel}
-                          </div>
-                        )}
-                      </td>
-                      <td className="px-6 py-4">
-                        <ModelGrade byBaseline={gradeByBaseline} entry={entry} />
-                      </td>
-                    </tr>
-                  );
-                })}
-              </tbody>
-            </table>
-          </div>
-        )}
-      </div>
+      {!gradeByBaseline && (
+        <div className="rounded-lg border bg-card dark:bg-zinc-900 overflow-hidden">
+          <div className="px-6 py-3 border-b bg-muted text-sm font-semibold">Model rankings</div>
+          {isLoadingRankings ? (
+            <PageListSkeleton variant="standard" bordered={false} />
+          ) : rankingsError ? (
+            <div className="px-6 py-4 text-sm text-destructive">Couldn't load rankings: {rankingsError}</div>
+          ) : ranked.length === 0 ? (
+            <div className="px-6 py-4 text-sm text-muted-foreground">
+              No models with a completed training run yet. Rankings appear once at least one model has trained
+              successfully.
+            </div>
+          ) : (
+            <div className="overflow-x-auto">
+              <table className="w-full text-sm">
+                <thead>
+                  <tr className="border-b bg-muted text-left text-xs font-medium text-muted-foreground">
+                    <th className="px-6 py-3 font-medium w-10">#</th>
+                    <th className="px-6 py-3 font-medium">Model</th>
+                    <th className="px-6 py-3 font-medium">Task</th>
+                    <th className="px-6 py-3 font-medium">Primary metric</th>
+                    <th className="px-6 py-3 font-medium">Quality</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-border">
+                  {ranked.map((entry, index) => {
+                    const isNewGroup = index > 0 && ranked[index - 1].taskType !== entry.taskType;
+                    return (
+                      <tr key={entry.model.id} className={isNewGroup ? "border-t-2 border-border" : ""}>
+                        <td className="px-6 py-4 text-muted-foreground">{entry.rankInGroup}</td>
+                        <td className="px-6 py-4 font-medium">{entry.model.name}</td>
+                        <td className="px-6 py-4">
+                          <Badge variant="secondary">
+                            {entry.taskType === "regression" ? "Regression" : "Classification"}
+                          </Badge>
+                        </td>
+                        <td className="px-6 py-4 text-muted-foreground">
+                          {entry.taskType === "regression"
+                            ? `R² = ${formatMetric(entry.metrics.r2_score)}`
+                            : `F1 = ${formatMetric(entry.metrics.f1_score ?? entry.metrics.accuracy)}`}
+                        </td>
+                        <td className="px-6 py-4">
+                          <ModelGrade byBaseline={gradeByBaseline} entry={entry} />
+                        </td>
+                      </tr>
+                    );
+                  })}
+                </tbody>
+              </table>
+            </div>
+          )}
+        </div>
+      )}
 
       <div className="flex items-center justify-between">
         <p className="text-sm text-muted-foreground">
@@ -362,7 +389,7 @@ const MLModelEvaluationsPage: React.FC = () => {
           <Button
             variant="outline"
             onClick={() => setIsCompareOpen(true)}
-            disabled={selectedIds.length < 2}
+            disabled={selectedIds.length < 2 || (gradeByBaseline && !evaluations)}
           >
             <Scale className="h-4 w-4 mr-2" />
             Compare models
@@ -399,6 +426,31 @@ const MLModelEvaluationsPage: React.FC = () => {
                 : "Add an ML model under Connect > ML Models to evaluate it here."}
             </p>
           </div>
+        ) : gradeByBaseline && evaluationsQuery.isError && !evaluations ? (
+          <div className="flex flex-col items-center gap-3 py-16 text-center">
+            <p className="text-sm text-destructive">Couldn't load the evaluations.</p>
+            <Button variant="outline" onClick={() => void evaluationsQuery.refetch()}>
+              Try again
+            </Button>
+          </div>
+        ) : gradeByBaseline ? (
+          <>
+            {evaluationsQuery.isError && (
+              <div className="flex items-center justify-between gap-3 border-b px-6 py-3" role="alert">
+                <p className="text-sm text-destructive">Couldn't refresh the evaluations. These may be out of date.</p>
+                <Button variant="outline" size="sm" onClick={() => void evaluationsQuery.refetch()}>
+                  Try again
+                </Button>
+              </div>
+            )}
+            <ModelEvaluationsTable
+              models={filteredModels}
+              evaluations={evaluations}
+              selectedIds={selectedIds}
+              onToggle={toggleSelected}
+              onDelete={setModelPendingDelete}
+            />
+          </>
         ) : (
           <div className="overflow-x-auto">
             <table className="w-full text-sm">
@@ -489,6 +541,12 @@ const MLModelEvaluationsPage: React.FC = () => {
             );
           })()}
 
+          {(gradeByBaseline || isCrossValidated(result)) && result.taskType && scoringLabel(result.scoring) && (
+            <div className="px-6 py-3 border-b text-sm text-muted-foreground" data-testid="scored-by">
+              {gradeByBaseline ? "Live version scored by" : "Scored by"}: {scoringLabel(result.scoring)}.
+            </div>
+          )}
+
           {result.taskType === "regression" && (
             <div className="grid grid-cols-2 sm:grid-cols-4 divide-x divide-border">
               <MetricTile label="RMSE" value={formatMetric(result.metrics.rmse)} />
@@ -508,8 +566,12 @@ const MLModelEvaluationsPage: React.FC = () => {
           )}
 
           {result.taskType === null && (
-            <div className="px-6 py-4 text-sm text-muted-foreground">
-              No training metrics are available for this model. Train it with validation data to generate metrics.
+            <div className="px-6 py-4 text-sm text-muted-foreground" data-testid="not-scored">
+              {gradeByBaseline
+                ? `The live version of this model has no stored scores${
+                    result.notScoredReason ? ` (${result.notScoredReason})` : ""
+                  }. Retrain it to store its scores.`
+                : "No training metrics are available for this model. Train it with validation data to generate metrics."}
             </div>
           )}
         </div>
@@ -530,7 +592,7 @@ const MLModelEvaluationsPage: React.FC = () => {
         isOpen={isCompareOpen}
         onOpenChange={setIsCompareOpen}
         models={models.filter((m) => selectedIds.includes(m.id))}
-        rankings={rankings}
+        rankings={compared}
         gradeByBaseline={gradeByBaseline}
       />
     </PageLayout>
@@ -547,7 +609,7 @@ function CompareModelsDialog({
   isOpen: boolean;
   onOpenChange: (open: boolean) => void;
   models: MLModel[];
-  rankings: RankedModel[];
+  rankings: ComparedModel[];
   gradeByBaseline: boolean;
 }) {
   const rows: Array<{ label: string; get: (m: RegressionMetrics & ClassificationMetrics) => string }> = [
@@ -579,7 +641,14 @@ function CompareModelsDialog({
                       {(() => {
                         const entry = rankings.find((r) => r.model.id === model.id);
                         return entry ? (
-                          <ModelGrade byBaseline={gradeByBaseline} entry={entry} />
+                          <>
+                            <ModelGrade byBaseline={gradeByBaseline} entry={entry} />
+                            {isCrossValidated(entry) && (
+                              <span className="font-normal" data-testid="compare-cross-validated">
+                                Scored by {scoringLabel(entry.scoring)}
+                              </span>
+                            )}
+                          </>
                         ) : (
                           <Badge variant="secondary">No data</Badge>
                         );

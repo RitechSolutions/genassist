@@ -4,6 +4,14 @@
  * the random seed. Reads defensively: a recipe is stored JSON.
  */
 
+import type { MLTaskType, ModelMetrics } from "@/views/TestSuites/helpers/mlModelEvaluation";
+import {
+  BaselineComparison,
+  compareToBaseline,
+  describeBaseline,
+  extractBaseline,
+} from "@/views/TestSuites/helpers/baselineGrade";
+
 export interface RecipeRow {
   label: string;
   value: string;
@@ -96,6 +104,7 @@ export function recipeSections(recipe: unknown): RecipeSection[] {
         ["Method", split.method === "time_based" ? "Time-based" : split.method === "random" ? "Random" : split.method],
         ["Validation share", typeof split.validation_split === "number" ? `${Math.round(split.validation_split * 100)}%` : undefined],
         ["Stratified", split.stratified],
+        ["Scored by", scoringLabel(split.scored_by)],
       ]),
     },
     {
@@ -167,6 +176,19 @@ export function scoreRows(metrics: unknown): RecipeRow[] {
   });
 }
 
+/** How a version's scores were made, from training_metrics.scoring or a recipe's split.scored_by. */
+export function scoringLabel(scoring: unknown): string | undefined {
+  const s = record(scoring);
+  if (s.method === "validation_split") return "Validation split";
+  if (s.method === "cross_validation") {
+    const method = typeof s.folds === "number" ? `${s.folds}-fold cross-validation` : "Cross-validation";
+    const onRows = typeof s.rows === "number" ? ` on ${s.rows.toLocaleString("en-US")} of the training rows` : "";
+    const tuned = s.tuned === true ? ", the rows its parameters were tuned on" : "";
+    return `${method}${onRows}${tuned} (no validation split)`;
+  }
+  return undefined;
+}
+
 /** The one score a version is read by: R² for regression, accuracy for classification. */
 export function mainScore(metrics: unknown): string | undefined {
   const rows = scoreRows(metrics);
@@ -174,10 +196,52 @@ export function mainScore(metrics: unknown): string | undefined {
   return row ? `${row.label} ${row.value}` : undefined;
 }
 
-/** The Scores section followed by the recipe's sections. */
-export function versionSections(metrics: unknown, recipe: unknown): RecipeSection[] {
+/**
+ * The version's Scores section: its scores and how they were made or, with no
+ * scores, why (the version's score note). Empty for no scores and no note.
+ */
+function scoresSection(metrics: unknown, scoreNote?: string | null): RecipeSection[] {
   const scores = scoreRows(metrics);
-  return [...(scores.length > 0 ? [{ title: "Scores", rows: scores }] : []), ...recipeSections(recipe)];
+  if (scores.length > 0) {
+    return [{ title: "Scores", rows: [...scores, ...rows([["Scored by", scoringLabel(record(metrics).scoring)]])] }];
+  }
+  return scoreNote ? [{ title: "Scores", rows: [{ label: "Not scored", value: scoreNote }] }] : [];
+}
+
+function taskTypeOf(metrics: Json): MLTaskType | null {
+  if (typeof metrics.rmse === "number") return "regression";
+  if (typeof metrics.accuracy === "number") return "classification";
+  return null;
+}
+
+/** How the version did against the baseline stored with it (GEN-98), or null
+ * when it has none or the two share no score. */
+export function baselineComparison(metrics: unknown): BaselineComparison | null {
+  const m = record(metrics);
+  return compareToBaseline(taskTypeOf(m), m as ModelMetrics, extractBaseline(m.baseline));
+}
+
+/** The baseline scored on the version's validation rows (GEN-81, GEN-98):
+ * which one it is, its scores, and how the version compares. Empty without one. */
+export function baselineRows(metrics: unknown): RecipeRow[] {
+  const baseline = extractBaseline(record(metrics).baseline);
+  if (!baseline) return [];
+  const comparison = baselineComparison(metrics);
+  return [
+    { label: "Compared with", value: describeBaseline(baseline) },
+    ...scoreRows(baseline),
+    ...(comparison ? [{ label: "Model vs baseline", value: `${comparison.grade} (${comparison.text})` }] : []),
+  ];
+}
+
+/** The Scores and Baseline sections followed by the recipe's sections. */
+export function versionSections(metrics: unknown, recipe: unknown, scoreNote?: string | null): RecipeSection[] {
+  const baseline = baselineRows(metrics);
+  return [
+    ...scoresSection(metrics, scoreNote),
+    ...(baseline.length > 0 ? [{ title: "Baseline (same validation rows)", rows: baseline }] : []),
+    ...recipeSections(recipe),
+  ];
 }
 
 export interface ComparedRow {
@@ -193,11 +257,11 @@ export interface ComparedSection {
 
 /** Two versions side by side: every score and recipe row either has, marked where they differ. */
 export function compareVersions(
-  a: { metrics: unknown; recipe: unknown },
-  b: { metrics: unknown; recipe: unknown }
+  a: { metrics: unknown; recipe: unknown; scoreNote?: string | null },
+  b: { metrics: unknown; recipe: unknown; scoreNote?: string | null }
 ): ComparedSection[] {
-  const left = versionSections(a.metrics, a.recipe);
-  const right = versionSections(b.metrics, b.recipe);
+  const left = versionSections(a.metrics, a.recipe, a.scoreNote);
+  const right = versionSections(b.metrics, b.recipe, b.scoreNote);
   const titles = [...new Set([...left, ...right].map((s) => s.title))];
   return titles.flatMap((title) => {
     const l = left.find((s) => s.title === title)?.rows ?? [];

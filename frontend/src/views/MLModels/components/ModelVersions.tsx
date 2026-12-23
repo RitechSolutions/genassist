@@ -20,7 +20,7 @@ import { extractErrorMessage } from "@/helpers/apiError";
 import { formatDateTime } from "@/helpers/utils";
 import { changeActiveMLModelVersion, MLModelVersion } from "@/services/mlModels";
 import { modelVersionsQuery } from "../helpers/modelVersionsQuery";
-import { mainScore } from "../helpers/recipe";
+import { baselineComparison, mainScore } from "../helpers/recipe";
 import { compareVersionDetails, versionDetailSections } from "../helpers/versionDetails";
 import { isForbidden, PROMOTE_REFUSED_MESSAGE, PromoteAccess } from "../helpers/pipelineRuns";
 import {
@@ -31,6 +31,8 @@ import {
   versionActionLabel,
 } from "../helpers/versionActions";
 import { versionCreatorLabel } from "../helpers/createdBy";
+import { usedByQuery, versionUsedBy } from "../helpers/usedBy";
+import { ActiveChangeWarning, UsedByList } from "./UsedBy";
 
 const SOURCE_LABEL: Record<MLModelVersion["source"], string> = {
   training: "Trained",
@@ -68,6 +70,7 @@ export const ModelVersions: React.FC<{
   const [comparing, setComparing] = useState(false);
   const versionsQuery = useQuery(modelVersionsQuery(modelId));
   const { refetch } = versionsQuery;
+  const usedByResult = useQuery({ ...usedByQuery(modelId), enabled: open !== null || pending !== null });
   const lastRefreshKey = useRef(refreshKey);
   useEffect(() => {
     if (lastRefreshKey.current === refreshKey) return;
@@ -147,6 +150,7 @@ export const ModelVersions: React.FC<{
           const recipe = version.recipe ?? null;
           const rows = (recipe?.data as { rows?: { training?: number } } | undefined)?.rows;
           const score = mainScore(version.training_metrics);
+          const vsBaseline = baselineComparison(version.training_metrics);
           const action = versionAction(version);
           return (
             <div key={version.id} className="flex flex-wrap items-center justify-between gap-3 px-4 py-3">
@@ -164,7 +168,24 @@ export const ModelVersions: React.FC<{
                   </Badge>
                 )}
                 {version.stage === "retired" && <Badge variant="secondary">Retired</Badge>}
-                {score && <span className="font-medium">{score}</span>}
+                {score ? (
+                  <span className="font-medium" title={version.score_note ?? undefined}>
+                    {score}
+                  </span>
+                ) : (
+                  <span className="text-muted-foreground" title={version.score_note ?? undefined}>
+                    Not scored
+                  </span>
+                )}
+                {vsBaseline && (
+                  <span
+                    className="text-muted-foreground"
+                    title={`${vsBaseline.text} (${vsBaseline.baselineLabel}, same validation rows)`}
+                    data-testid="version-vs-baseline"
+                  >
+                    {vsBaseline.grade}
+                  </span>
+                )}
                 <span className="text-muted-foreground">
                   {SOURCE_LABEL[version.source] ?? version.source} · {formatDateTime(version.created_at)} · by{" "}
                   {versionCreatorLabel(version)}
@@ -226,6 +247,22 @@ export const ModelVersions: React.FC<{
                 </dl>
               </div>
             ))}
+            {open && (
+              <div>
+                <h3 className="mb-1 text-sm font-semibold">Used by</h3>
+                {usedByResult.data ? (
+                  <UsedByList
+                    usedBy={versionUsedBy(usedByResult.data, open)}
+                    versions={versions}
+                    empty="No workflow uses this version."
+                  />
+                ) : usedByResult.isError ? (
+                  <p className="text-sm text-destructive">Couldn't load where this version is used.</p>
+                ) : (
+                  <Skeleton className="h-10 w-full" />
+                )}
+              </div>
+            )}
             {open && !open.recipe && (
               <p className="text-xs text-muted-foreground">
                 No recipe. Only versions made by Train Model since recipes were recorded have one.
@@ -241,7 +278,7 @@ export const ModelVersions: React.FC<{
           if (!isOpen && !changing) setPending(null);
         }}
       >
-        <DialogContent className="max-w-lg">
+        <DialogContent className="max-h-[85vh] max-w-lg overflow-y-auto">
           <DialogHeader>
             <DialogTitle>
               {pending?.action === "roll_back" ? "Roll back to" : "Promote"} v{pending?.version.version_number}
@@ -252,6 +289,12 @@ export const ModelVersions: React.FC<{
                 : "This version becomes Active and workflows that call the model use it. The current Active version is retired."}
             </DialogDescription>
           </DialogHeader>
+          <ActiveChangeWarning
+            usedBy={usedByResult.data}
+            failed={usedByResult.isError}
+            activeVersion={versions.find((v) => v.stage === "active")}
+            versions={versions}
+          />
           {pending?.differences && (
             <p
               className="rounded-md border border-amber-300 bg-amber-50 p-3 text-sm dark:bg-amber-500/10"

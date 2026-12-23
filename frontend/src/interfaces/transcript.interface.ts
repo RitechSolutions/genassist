@@ -146,6 +146,8 @@ export interface Transcript {
   thumbs_down_count?: number;
   custom_attributes?: Record<string, string> | null;
   replyStats?: ReplyStats;
+  /** Whether the backend has an LLM analysis for it; unset when the source does not say. */
+  analyzed?: boolean;
   /** UI-only: newest message text from a websocket update, ahead of `messages` until a refetch. */
   last_message_preview?: string;
 }

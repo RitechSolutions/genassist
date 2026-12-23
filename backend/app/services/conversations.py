@@ -407,11 +407,14 @@ class ConversationService:
 
 
     async def finalize_in_progress_conversation(self, conversation_id: UUID,
-            llm_analyst_id: Optional[UUID] = None) -> ConversationAnalysisRead:
+            llm_analyst_id: Optional[UUID] = None) -> Optional[ConversationAnalysisRead]:
         """
         Finalize conversation and run GPT analysis.
         llm_analyst_id should be resolved by the caller (route) using: explicit override >
         agent's configured llm_analyst_id > default seed analyst.
+
+        Returns None when the conversation was finalized without an analysis because its
+        analyst is inactive: the analysis backfill task analyzes it once the analyst is active again.
         """
         conversation = await self.conversation_repo.fetch_conversation_by_id(conversation_id)
         if not conversation:
@@ -429,73 +432,108 @@ class ConversationService:
         conversation.finalize_llm_analyst_id = resolved_analyst_id
         saved_conversation = await self.conversation_repo.update_conversation(conversation)
 
-        # Get messages for analysis
-        gpt_analysis = await self._analyze_transcript(conversation_id, resolved_analyst_id)
-
-        # Snapshot any pre-existing analysis so a replace (e.g. a concurrent backfill
-        # already created one) adjusts operator stats instead of double-counting.
-        previous_analysis = await self.conversation_analysis_service.get_by_conversation_id(
-                saved_conversation.id)
-
-        conversation_analysis = (
-            await self.conversation_analysis_service.create_conversation_analysis(gpt_analysis, resolved_analyst_id,
-                    saved_conversation.id))
-        await self._fill_topic_from_analysis(saved_conversation.id, conversation_analysis)
-
-        # Update operator statistics
-        await self.operator_statistics_service.update_from_analysis(conversation_analysis, conversation.operator_id,
-                saved_conversation.duration, previous_analysis=previous_analysis)
-
-        # Store in Zendesk if enabled
-        store_in_zendesk = (os.getenv("STORE_CONVERSATIONS_IN_ZENDESK", "false").lower() == "true")
-        if store_in_zendesk:
-            await self.store_zendesk_analysis(saved_conversation, conversation_analysis)
+        gpt_analysis = await self._analyze_unless_analyst_inactive(conversation_id, resolved_analyst_id)
+        conversation_analysis = None
+        if gpt_analysis is not None:
+            conversation_analysis = await self._save_analysis(saved_conversation, gpt_analysis,
+                    resolved_analyst_id)
+            await self._store_in_zendesk_if_enabled(saved_conversation, conversation_analysis)
 
         await invalidate_conversation_cache(conversation_id)
 
         if hostility_at_finalize >= 50:
-            try:
-                # Lazy imports avoid circular import: dependency_injection → … → ConversationService
-                from app.core.tenant_scope import get_tenant_context
-                from app.dependencies.injector import injector
-                from app.modules.websockets.socket_connection_manager import (
-                    SocketConnectionManager,
-                )
-                from app.services.realtime_notifications import (
-                    emit_notification,
-                    notification_payload,
-                    transcript_conversation_notification_url,
-                )
+            self._notify_finalized_with_hostility(saved_conversation, hostility_at_finalize)
 
-                socket_manager = injector.get(SocketConnectionManager)
-                emit_notification(
-                    socket_connection_manager=socket_manager,
-                    tenant_id=get_tenant_context(),
-                    current_user_id=get_current_user_id(),
-                    payload=notification_payload(
-                        notification_id=f"conversation_finalized_hostility:{conversation_id}",
-                        title="Live conversation finalized",
-                        description=(
-                            f"Conversation {str(conversation_id)[:8]}... finalized with hostility score "
-                            f"{hostility_at_finalize}%."
-                        ),
-                        level="warning",
-                        action_url=transcript_conversation_notification_url(conversation_id),
-                        timestamp=saved_conversation.updated_at
-                        or datetime.now(timezone.utc),
-                        group_id=getattr(saved_conversation, "group_id", None),
-                        entity_kind="conversation",
-                        entity_id=conversation_id,
-                        event_key=f"conversation_finalized_hostility:{conversation_id}",
-                    ),
-                )
-            except Exception:
-                logger.warning(
-                    "Emit finalized high-hostility notification failed",
-                    exc_info=True,
-                )
-
+        if conversation_analysis is None:
+            return None
         return ConversationAnalysisRead.model_validate(conversation_analysis)
+
+
+    async def _analyze_unless_analyst_inactive(self, conversation_id: UUID,
+            analyst_id: UUID | str) -> AnalysisResult | None:
+        """
+        Run the finalize analysis. An inactive analyst does not block the finalize: the reason is
+        recorded and the backfill task analyzes the conversation once the analyst is active again.
+        Nothing was tried, so it does not use up one of the backfill's attempts.
+        """
+        try:
+            return await self._analyze_transcript(conversation_id, analyst_id)
+        except AppException as exc:
+            if exc.error_key != ErrorKey.LLM_ANALYST_INACTIVE:
+                raise
+            logger.warning(f"Finalized conversation {conversation_id} without an analysis: "
+                           f"LLM analyst {analyst_id} is inactive")
+            await self.conversation_repo.set_analysis_last_error(conversation_id, f"{type(exc).__name__}: {exc}")
+            return None
+
+
+    async def _save_analysis(self, conversation: ConversationModel, gpt_analysis: AnalysisResult,
+            analyst_id: UUID | str) -> ConversationAnalysisModel:
+        # Snapshot any pre-existing analysis so a replace (e.g. a concurrent backfill
+        # already created one) adjusts operator stats instead of double-counting.
+        previous_analysis = await self.conversation_analysis_service.get_by_conversation_id(conversation.id)
+
+        conversation_analysis = (
+            await self.conversation_analysis_service.create_conversation_analysis(gpt_analysis, analyst_id,
+                    conversation.id))
+        await self._fill_topic_from_analysis(conversation.id, conversation_analysis)
+
+        # Update operator statistics
+        await self.operator_statistics_service.update_from_analysis(conversation_analysis,
+                conversation.operator_id, conversation.duration, previous_analysis=previous_analysis)
+
+        return conversation_analysis
+
+
+    async def _store_in_zendesk_if_enabled(self, conversation: ConversationModel,
+            conversation_analysis: ConversationAnalysisModel) -> None:
+        if os.getenv("STORE_CONVERSATIONS_IN_ZENDESK", "false").lower() == "true":
+            await self.store_zendesk_analysis(conversation, conversation_analysis)
+
+
+    def _notify_finalized_with_hostility(self, saved_conversation: ConversationModel,
+            hostility_at_finalize: int) -> None:
+        conversation_id = saved_conversation.id
+        try:
+            # Lazy imports avoid circular import: dependency_injection → … → ConversationService
+            from app.core.tenant_scope import get_tenant_context
+            from app.dependencies.injector import injector
+            from app.modules.websockets.socket_connection_manager import (
+                SocketConnectionManager,
+            )
+            from app.services.realtime_notifications import (
+                emit_notification,
+                notification_payload,
+                transcript_conversation_notification_url,
+            )
+
+            socket_manager = injector.get(SocketConnectionManager)
+            emit_notification(
+                socket_connection_manager=socket_manager,
+                tenant_id=get_tenant_context(),
+                current_user_id=get_current_user_id(),
+                payload=notification_payload(
+                    notification_id=f"conversation_finalized_hostility:{conversation_id}",
+                    title="Live conversation finalized",
+                    description=(
+                        f"Conversation {str(conversation_id)[:8]}... finalized with hostility score "
+                        f"{hostility_at_finalize}%."
+                    ),
+                    level="warning",
+                    action_url=transcript_conversation_notification_url(conversation_id),
+                    timestamp=saved_conversation.updated_at
+                    or datetime.now(timezone.utc),
+                    group_id=getattr(saved_conversation, "group_id", None),
+                    entity_kind="conversation",
+                    entity_id=conversation_id,
+                    event_key=f"conversation_finalized_hostility:{conversation_id}",
+                ),
+            )
+        except Exception:
+            logger.warning(
+                "Emit finalized high-hostility notification failed",
+                exc_info=True,
+            )
 
 
     async def _analyze_transcript(self, conversation_id: UUID,
@@ -522,27 +560,29 @@ class ConversationService:
         return gpt_analysis
 
 
-    async def re_analyze_conversation(self, conversation_id: UUID,
-            llm_analyst_id: UUID = seed_test_data.llm_analyst_kpi_analyzer_id) -> None:
+    async def re_analyze_conversation(self, conversation_id: UUID) -> None:
         """
-        Run analysis for an already-finalized conversation that has no analysis entry.
+        Run analysis for an already-finalized conversation that has no analysis entry, with the
+        analyst it was finalized with. The default analyst stands in when none was recorded or
+        the recorded one was deleted.
         Skips the status update — conversation must already be FINALIZED.
         """
         conversation = await self.conversation_repo.fetch_conversation_by_id(conversation_id)
         if not conversation:
             raise AppException(ErrorKey.CONVERSATION_NOT_FOUND)
 
-        gpt_analysis = await self._analyze_transcript(conversation_id, llm_analyst_id)
-        # Snapshot any pre-existing analysis so re-analysis replaces the row and adjusts
-        # operator stats in place rather than counting the conversation twice.
-        previous_analysis = await self.conversation_analysis_service.get_by_conversation_id(
-                conversation_id)
-        conversation_analysis = (
-            await self.conversation_analysis_service.create_conversation_analysis(gpt_analysis, llm_analyst_id,
-                    conversation_id))
-        await self._fill_topic_from_analysis(conversation_id, conversation_analysis)
-        await self.operator_statistics_service.update_from_analysis(conversation_analysis, conversation.operator_id,
-                conversation.duration, previous_analysis=previous_analysis)
+        analyst_id = conversation.finalize_llm_analyst_id
+        if not analyst_id or not await self.llm_analyst_service.get_by_id(analyst_id, include_inactive=True,
+                throw_not_found=False):
+            analyst_id = seed_test_data.llm_analyst_kpi_analyzer_id
+
+        gpt_analysis = await self._analyze_transcript(conversation_id, analyst_id)
+        conversation_analysis = await self._save_analysis(conversation, gpt_analysis, analyst_id)
+        try:
+            await self._store_in_zendesk_if_enabled(conversation, conversation_analysis)
+        except Exception:
+            # Raising would roll back the analysis, and a Zendesk outage would use up its attempts
+            logger.exception(f"Conversation {conversation_id} was analyzed but not stored in Zendesk")
 
 
     async def _fill_topic_from_analysis(self, conversation_id: UUID,

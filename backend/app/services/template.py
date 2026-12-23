@@ -19,6 +19,8 @@ from app.schemas.template import (
     TemplateInstallResponse,
     TemplateListItem,
     TemplateRead,
+    caseless,
+    tidy_text,
 )
 from app.schemas.workflow import WorkflowCreate
 from app.services.agent_config import AgentConfigService
@@ -27,6 +29,9 @@ from app.services.template_sanitizer import sanitize_template_graph, validate_no
 from app.services.workflow import WorkflowService
 
 logger = logging.getLogger(__name__)
+
+# The categories the gallery gives their own color and icon (CATEGORIES in frontend templateMeta.ts).
+SUGGESTED_CATEGORIES = ("Customer Support", "Knowledge", "HR", "Productivity", "Messaging", "Sales")
 
 
 @inject
@@ -212,7 +217,7 @@ class TemplateService:
         template = TemplateModel(
             title=data.title,
             description=data.description,
-            category=data.category,
+            category=await self._known_category(data.category, own_by=user_id),
             icon=data.icon,
             tags=data.tags or [],
             node_types=node_types,
@@ -230,6 +235,7 @@ class TemplateService:
         row = await self._own_private_template(template_id, user_id, lock=True)
 
         graph = sanitize_template_graph(row.graph)
+        category = await self._known_category(row.category)
 
         current_tenant = get_tenant_context()
         async with self._master_repo() as mrepo:
@@ -250,7 +256,7 @@ class TemplateService:
             published = TemplateModel(
                 title=row.title,
                 description=row.description,
-                category=row.category,
+                category=category,
                 icon=row.icon,
                 tags=row.tags or [],
                 node_types=row.node_types or [],
@@ -375,6 +381,26 @@ class TemplateService:
         if not row or row.is_deleted or row.created_by != user_id or row.status != TemplateStatus.PRIVATE:
             raise AppException(error_key=ErrorKey.TEMPLATE_NOT_FOUND, status_code=404)
         return row
+
+    async def _known_category(self, category: Optional[str], *, own_by: Optional[UUID] = None) -> Optional[str]:
+        """How the shelf spells this category, whatever its case: suggested, official, shared, then the user's own."""
+        category = tidy_text(category)
+        if not category:
+            return None
+        wanted = caseless(category)
+        official = [template.get("category") for template in get_official_templates()]
+        for known in (*SUGGESTED_CATEGORIES, *official):
+            if known and caseless(known) == wanted:
+                return known
+        async with self._master_repo() as mrepo:
+            shared = await mrepo.category_spelling(category, TemplateStatus.APPROVED)
+        if shared:
+            return shared
+        if own_by is not None:
+            own = await self.repository.category_spelling(category, TemplateStatus.PRIVATE, own_by)
+            if own:
+                return own
+        return category
 
     async def _withdraw_shared_copies(self, template_id: UUID, statuses: tuple[TemplateStatus, ...]) -> None:
         # Copies published from this tenant only; duplicates go too. Fails closed without a tenant.

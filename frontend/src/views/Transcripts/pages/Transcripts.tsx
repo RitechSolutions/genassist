@@ -58,7 +58,9 @@ import {
   replySortValue,
   type ReplyFilters,
 } from "../helpers/replyFilters";
-import { formatDuration, getEffectiveSentiment, isLiveTranscript, HOSTILITY_POSITIVE_MAX, HOSTILITY_NEUTRAL_MAX } from "../helpers/formatting";
+import { createSearchRefetchGate } from "../helpers/searchRefetchGate";
+import { asLocallyFinalized, formatDuration, getEffectiveSentiment, isFinalizedWithoutAnalysis, isLiveTranscript, HOSTILITY_POSITIVE_MAX, HOSTILITY_NEUTRAL_MAX } from "../helpers/formatting";
+import type { FinalizeConversationResult } from "@/interfaces/liveConversation.interface";
 import { Badge } from "@/components/badge";
 import { useLocation, useNavigate } from "react-router-dom";
 import { useToast } from "@/hooks/useToast";
@@ -165,7 +167,8 @@ const Transcripts = () => {
   const [isLiveTranscriptSelected, setIsLiveTranscriptSelected] = useState(false);
   // Conversations finalized from this page. The live list can be websocket-driven, where a row
   // only disappears once the server announces it — until then it would still read as live.
-  const [locallyFinalizedIds, setLocallyFinalizedIds] = useState<string[]>([]);
+  // The value says whether the finalize skipped the analysis.
+  const [locallyFinalized, setLocallyFinalized] = useState<Record<string, boolean>>({});
   const [viewMode, setViewMode] = useState<ConversationsViewMode>(() =>
     readConversationsViewMode(searchParams)
   );
@@ -321,16 +324,16 @@ const Transcripts = () => {
   const transcripts = useMemo(() => {
     const base = isLiveFeed ? wsConversations.map(enrichConversationItem) : apiTranscripts;
 
-    if (locallyFinalizedIds.length === 0 && Object.keys(rowUpdates).length === 0) return base;
+    if (Object.keys(locallyFinalized).length === 0 && Object.keys(rowUpdates).length === 0) return base;
 
-    const finalized = new Set(locallyFinalizedIds);
     return base.map((transcript) => {
       if (!isLiveTranscript(transcript)) return transcript;
-      if (finalized.has(transcript.id)) return { ...transcript, status: "finalized" };
+      const analysisSkipped = locallyFinalized[transcript.id];
+      if (analysisSkipped !== undefined) return asLocallyFinalized(transcript, analysisSkipped);
       const update = rowUpdates[transcript.id];
       return update ? applyConversationUpdate(transcript, update) : transcript;
     });
-  }, [isLiveFeed, wsConversations, apiTranscripts, locallyFinalizedIds, rowUpdates]);
+  }, [isLiveFeed, wsConversations, apiTranscripts, locallyFinalized, rowUpdates]);
 
   // Read by the websocket effects below, which must fire per event rather than per render.
   const transcriptsRef = useRef(transcripts);
@@ -339,8 +342,20 @@ const Transcripts = () => {
   refetchRef.current = refetch;
   const statusFilterRef = useRef(statusFilter);
   statusFilterRef.current = statusFilter;
+  const committedSearchRef = useRef(committedSearch);
+  committedSearchRef.current = committedSearch;
   // Conversations not on the page that already cost one background refetch.
   const lookedUpConversationIdsRef = useRef(new Set<string>());
+  // A search query is costly, so live updates rerun it at most every 30 s and one at a time.
+  const searchRefetchGateRef = useRef(createSearchRefetchGate());
+
+  // The page fetches each newly committed search itself; live reruns wait from that point,
+  // and a rerun still waiting for the previous search is dropped.
+  useEffect(() => {
+    const gate = searchRefetchGateRef.current;
+    if (committedSearch.trim() !== "") gate.markStarted();
+    return () => gate.cancelPending();
+  }, [committedSearch]);
 
   useEffect(() => {
     const payload = lastConversationUpdate?.payload;
@@ -359,8 +374,15 @@ const Transcripts = () => {
     // the filters exclude would otherwise refetch the list on each of its messages.
     if (statusFilterRef.current === "finalized") return;
     if (lookedUpConversationIdsRef.current.has(conversationId)) return;
+
+    const refetchSilently = () => refetchRef.current({ silent: true });
+    const isSearchActive = committedSearchRef.current.trim() !== "";
+    if (isSearchActive) {
+      searchRefetchGateRef.current.tryStart(refetchSilently);
+    } else {
+      void refetchSilently();
+    }
     lookedUpConversationIdsRef.current.add(conversationId);
-    void refetchRef.current({ silent: true });
   }, [lastConversationUpdate]);
 
   const totalCount = isLiveFeed ? wsConversations.length : apiTotal;
@@ -758,12 +780,10 @@ const Transcripts = () => {
 
   // Finalizing swaps the live surface for the finalized one in place. Awaited by the detail
   // pane, which keeps its "finalizing" overlay up until this resolves.
-  const handleConversationFinalized = useCallback(async (transcriptId: string) => {
+  const handleConversationFinalized = useCallback(async (transcriptId: string, result: FinalizeConversationResult) => {
     // Drop the live badge immediately — the row must not keep offering a finished
     // conversation as live while the refreshed data is on its way.
-    setLocallyFinalizedIds((prev) =>
-      prev.includes(transcriptId) ? prev : [...prev, transcriptId]
-    );
+    setLocallyFinalized((prev) => ({ ...prev, [transcriptId]: result.analysisSkipped }));
 
     try {
       const backend =
@@ -774,7 +794,7 @@ const Transcripts = () => {
     } catch {
       // The finalize itself succeeded, so fall back to the finalized surface regardless.
       setSelectedTranscript((prev) =>
-        prev?.id === transcriptId ? { ...prev, status: "finalized" } : prev
+        prev?.id === transcriptId ? asLocallyFinalized(prev, result.analysisSkipped) : prev
       );
       setIsLiveTranscriptSelected(false);
     }
@@ -1419,10 +1439,16 @@ const Transcripts = () => {
                           <div className="flex items-center gap-2 flex-wrap">
                             <h3 className="font-semibold">
                               {isCallTranscript(transcript) ? "Call" : "Chat"} #
-                              {(transcript?.metadata?.title ?? "----").slice(-4) || "Untitled"}{" - "}
-                              {topicLabel(
-                                transcript?.metadata?.topic ?? "",
-                                transcript?.metadata?.subtopic,
+                              {(transcript?.metadata?.title ?? "----").slice(-4) || "Untitled"}
+                              {/* A conversation that was never analyzed has no topic, only the "Unknown" default */}
+                              {!isFinalizedWithoutAnalysis(transcript) && (
+                                <>
+                                  {" - "}
+                                  {topicLabel(
+                                    transcript?.metadata?.topic ?? "",
+                                    transcript?.metadata?.subtopic,
+                                  )}
+                                </>
                               )}
                             </h3>
                             {isLiveTranscript(transcript) && (

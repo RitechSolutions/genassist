@@ -18,7 +18,8 @@ export type VersionDetails = Pick<
   | "inference_params"
   | "training_metrics"
   | "recipe"
->;
+> &
+  Partial<Pick<MLModelVersion, "score_note">>;
 
 const SECTION_TITLE = "File and inputs";
 const NONE = "—";
@@ -69,7 +70,7 @@ export function fileAndInputs(v: VersionDetails): RecipeSection {
 
 /** Everything a version's dialog shows: its file and inputs, then its scores and recipe. */
 export function versionDetailSections(v: VersionDetails): RecipeSection[] {
-  return [fileAndInputs(v), ...versionSections(v.training_metrics, v.recipe)];
+  return [fileAndInputs(v), ...versionSections(v.training_metrics, v.recipe, v.score_note)];
 }
 
 /** Retrains keep the same file name, so the checksum decides; without both, the stored file does. */
@@ -120,8 +121,8 @@ export function compareVersionDetails(a: VersionDetails, b: VersionDetails): Com
   return [
     compareFileAndInputs(a, b),
     ...compareVersions(
-      { metrics: a.training_metrics, recipe: a.recipe },
-      { metrics: b.training_metrics, recipe: b.recipe }
+      { metrics: a.training_metrics, recipe: a.recipe, scoreNote: a.score_note },
+      { metrics: b.training_metrics, recipe: b.recipe, scoreNote: b.score_note }
     ),
   ];
 }

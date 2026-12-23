@@ -6,6 +6,7 @@ from typing import Any, Dict, Optional
 from uuid import UUID
 
 from injector import inject
+from sqlalchemy.orm.attributes import set_committed_value
 
 from app.core.utils.encryption_utils import decrypt_key, encrypt_key
 from app.db.models import DataSourceModel
@@ -56,9 +57,7 @@ class DataSourceService:
     ) -> Optional[DataSourceModel]:
         db_datasource = await self.repository.get_by_id(datasource_id)
         if decrypt_sensitive:
-            db_datasource.connection_data = await self.decrypt_connection_data_fields(
-                db_datasource.connection_data
-            )
+            await self._attach_decrypted_connection_data(db_datasource)
 
         return db_datasource
 
@@ -149,12 +148,7 @@ class DataSourceService:
         db_datasources = await self.repository.get_by_type(source_type)
         if decrypt_sensitive:
             for datasource in db_datasources:
-                if datasource.connection_data:
-                    datasource.connection_data = (
-                        await self.decrypt_connection_data_fields(
-                            datasource.connection_data, datasource.id
-                        )
-                    )
+                await self._attach_decrypted_connection_data(datasource)
         return db_datasources
 
     async def encrypt_connection_data_fields(
@@ -190,6 +184,15 @@ class DataSourceService:
                         f"Error decrypting datasource field '{field_name}' for datasource ID '{datasource_id}': {e}"
                     )
         return connection_data
+
+    async def _attach_decrypted_connection_data(self, datasource: DataSourceModel) -> None:
+        if not datasource.connection_data:
+            return
+        decrypted = await self.decrypt_connection_data_fields(
+            dict(datasource.connection_data), datasource.id
+        )
+        # Plain assignment would mark the row changed and could flush the secrets in plaintext.
+        set_committed_value(datasource, "connection_data", decrypted)
 
     async def test_connection(
         self,

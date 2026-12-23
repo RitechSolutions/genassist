@@ -430,6 +430,9 @@ class MLModelPipelineRunService:
             # The baseline scored on the same rows (GEN-81) follows its metrics.
             if isinstance(execution_output.get("baseline"), dict):
                 training_metrics = {**run_metrics, "baseline": execution_output["baseline"]}
+            # And so does how they were made (validation split or cross-validation).
+            if run_metrics and isinstance(execution_output.get("scoring"), dict):
+                training_metrics = {**training_metrics, "scoring": execution_output["scoring"]}
 
         versions = getattr(self.model_service, "versions", None)
         active_before = model.active_version_id

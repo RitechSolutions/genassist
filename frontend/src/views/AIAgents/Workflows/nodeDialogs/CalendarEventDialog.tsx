@@ -76,7 +76,7 @@ export const CalendarEventDialog: React.FC<CalendarEventDialogProps> = (
           />
         </div>
 
-        <div className="space-y-2">
+        <div className="space-y-2" data-field="dataSourceId">
           <Label htmlFor="connector-select">Select Connector</Label>
           <Select
             value={values.dataSourceId}
@@ -104,7 +104,7 @@ export const CalendarEventDialog: React.FC<CalendarEventDialogProps> = (
           <div className="space-y-2">
             <Label className="font-bold">Calendar Event</Label>
             <div className="space-y-2">
-              <div className="space-y-2">
+              <div className="space-y-2" data-field="summary">
                 <Label htmlFor="summary">Summary</Label>
                 <DraggableInput
                   id="summary"
@@ -115,7 +115,7 @@ export const CalendarEventDialog: React.FC<CalendarEventDialogProps> = (
                   className="w-full"
                 />
               </div>
-              <div className="space-y-2">
+              <div className="space-y-2" data-field="operation">
                 <Label htmlFor="operation-select">Operation</Label>
                 <Select
                   value={values.operation}
