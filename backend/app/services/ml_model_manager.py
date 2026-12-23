@@ -114,6 +114,16 @@ class CachedMLModel:
         """Check if the cached model is stale (model has been updated)"""
         return self.updated_at < current_updated_at
 
+    def holds_file(self, pkl_file: Optional[str], pkl_file_id: Optional[str]) -> bool:
+        """Whether the cached model came from the file asked for. A run that read the
+        model row just before a promote must not get the newly promoted file: it would
+        answer with one version and name another."""
+        if self.pkl_file_id or pkl_file_id:
+            return str(self.pkl_file_id or "") == str(pkl_file_id or "")
+        if not self.pkl_file or not pkl_file:
+            return self.pkl_file == pkl_file
+        return os.path.realpath(self.pkl_file) == os.path.realpath(pkl_file)
+
 
 @inject
 class MLModelManager:
@@ -181,7 +191,7 @@ class MLModelManager:
         # Check if model is cached and not stale
         if model_id_str in self._cached_models:
             cached = self._cached_models[model_id_str]
-            if not cached.is_stale(updated_at):
+            if not cached.is_stale(updated_at) and cached.holds_file(pkl_file, pkl_file_id):
                 logger.debug(f"Using cached model {model_id_str}")
                 return cached.model
             else:
@@ -198,7 +208,7 @@ class MLModelManager:
             # Double-check pattern - model might have been loaded while waiting
             if model_id_str in self._cached_models:
                 cached = self._cached_models[model_id_str]
-                if not cached.is_stale(updated_at):
+                if not cached.is_stale(updated_at) and cached.holds_file(pkl_file, pkl_file_id):
                     return cached.model
 
             # if pkl_file_id is provided, download the file from the file manager service
@@ -213,8 +223,11 @@ class MLModelManager:
 
             # Load the model
             logger.info(f"Loading ML model {model_id_str} from {pkl_file} and pkl_file_id: {pkl_file_id}")
+            source_file = None if pkl_file_id else await asyncio.to_thread(_source_file, pkl_file)
             loaded = await self._load_model_from_file(pkl_file)
             model_payload = self._normalize_loaded_model(loaded)
+            if source_file is not None:
+                model_payload["source_file"] = source_file
 
             # Cache the model
             self._cached_models[model_id_str] = CachedMLModel(
@@ -484,6 +497,15 @@ def file_changed_at(path: str) -> datetime:
     """When a model file was last written, for a cached copy to go stale when a
     file used in place is replaced."""
     return datetime.fromtimestamp(os.stat(path).st_mtime, tz=timezone.utc)
+
+
+def _source_file(path: str) -> Optional[Dict[str, Any]]:
+    """What a local model file was when it was loaded. It can be replaced under the same
+    name while the loaded copy stays cached, so the file on disk doesn't say what answers."""
+    try:
+        return {"sha256": file_digest(path), "changed_at": file_changed_at(path)}
+    except OSError:
+        return None
 
 
 def file_digest(path: str) -> str:
