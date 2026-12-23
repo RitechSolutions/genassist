@@ -7,6 +7,8 @@ from app.schemas.datasource import DataSourceCreate, DataSourceUpdate
 from app.core.exceptions.error_messages import ErrorKey
 from app.core.exceptions.exception_classes import AppException
 from app.db.models.datasource import DataSourceModel
+from sqlalchemy.orm import Session, make_transient_to_detached
+from app.core.utils.encryption_utils import encrypt_key
 
 @pytest.fixture
 def mock_repository():
@@ -186,3 +188,31 @@ async def test_update_data_source_success(data_source_service, mock_repository):
     }
     mock_repository.update.assert_called_once_with(source_id, expected_update)
     assert result == mock_updated_source 
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "read, stored, expected",
+    [
+        ("get_by_id", {"bucket_name": "docs", "secret_key": encrypt_key("s3cret")}, {"bucket_name": "docs", "secret_key": "s3cret"}),
+        ("get_by_type", {"bucket_name": "docs", "secret_key": encrypt_key("s3cret")}, {"bucket_name": "docs", "secret_key": "s3cret"}),
+        ("get_by_id", None, None),
+    ],
+    ids=["by-id", "by-type", "by-id-without-connection-data"],
+)
+async def test_decrypting_read_returns_secrets_without_marking_the_row_changed(
+    read, stored, expected, data_source_service, mock_repository
+):
+    source = DataSourceModel(id=uuid4(), source_type="S3", connection_data=stored)
+    make_transient_to_detached(source)
+    with Session() as session:
+        session.add(source)
+        mock_repository.get_by_id.return_value = source
+        mock_repository.get_by_type.return_value = [source]
+
+        if read == "get_by_id":
+            result = await data_source_service.get_by_id(source.id, decrypt_sensitive=True)
+        else:
+            [result] = await data_source_service.get_by_type("S3", decrypt_sensitive=True)
+
+        assert result.connection_data == expected
+        assert source not in session.dirty

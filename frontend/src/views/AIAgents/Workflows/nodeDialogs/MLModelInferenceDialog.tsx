@@ -226,7 +226,7 @@ export const MLModelInferenceDialog: React.FC<
     >
       <div className="space-y-4">
         {/* Model Selection */}
-        <div className="space-y-2">
+        <div className="space-y-2" data-field="modelId">
           <Label htmlFor="model">ML Model</Label>
           <Select
             value={values.modelId}

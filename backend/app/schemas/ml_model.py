@@ -288,6 +288,50 @@ class MLModelVersionRead(BaseModel):
         return cls(**data)
 
 
+class MLModelOtherVersionRead(BaseModel):
+    """A version that isn't live but could be made live (GEN-101)."""
+
+    version_number: int
+    is_candidate: bool = Field(description="True while it waits to be promoted; False when retired.")
+    same_target: bool = Field(description="Whether it predicts the same column as the live version.")
+    training_metrics: Optional[dict] = None
+
+
+class MLModelEvaluationRead(BaseModel):
+    """How one model's live (Active) version is doing (GEN-101)."""
+
+    model_id: UUID
+    live_version_number: Optional[int] = Field(default=None, description="None when no version is Active.")
+    training_metrics: Optional[dict] = Field(
+        default=None, description="The live version's own scores, with its baseline when one was scored."
+    )
+    trained_at: Optional[datetime] = Field(
+        default=None, description="When the live version's file was trained. None when that wasn't recorded."
+    )
+    file_added_at: Optional[datetime] = Field(
+        default=None,
+        description="When the live version's file was trained, or else uploaded. None when neither is known.",
+    )
+    file_known_since: Optional[datetime] = Field(
+        default=None,
+        description=(
+            "trained_at, or else the earliest date the live version's file is known to have existed, "
+            "so it was trained then or before. Set for every live version."
+        ),
+    )
+    last_run_status: Optional[Literal["completed", "failed"]] = Field(
+        default=None, description="How the newest finished pipeline run ended. None when none has finished."
+    )
+    last_run_ended_at: Optional[datetime] = None
+    last_trained_at: Optional[datetime] = Field(
+        default=None, description="When any of its versions was last trained. None when no training date was recorded."
+    )
+    other_versions: list[MLModelOtherVersionRead] = Field(
+        default_factory=list,
+        description="Newest first, the versions that could be made live: open candidates, and retired ones with scores.",
+    )
+
+
 class MLModelVersionPromote(BaseModel):
     """Promote or Roll back a version."""
 

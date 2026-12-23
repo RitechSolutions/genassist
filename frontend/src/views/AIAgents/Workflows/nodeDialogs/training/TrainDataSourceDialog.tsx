@@ -344,7 +344,7 @@ export const TrainDataSourceDialog: React.FC<TrainDataSourceDialogProps> = (prop
         </div>
 
         {/* Source Type */}
-        <div className="space-y-2">
+        <div className="space-y-2" data-field="sourceType">
           <Label htmlFor="sourceType">Source Type *</Label>
           <Select value={values.sourceType} onValueChange={handleSourceTypeChange}>
             <SelectTrigger id="sourceType" className="w-full">
@@ -363,7 +363,7 @@ export const TrainDataSourceDialog: React.FC<TrainDataSourceDialogProps> = (prop
 
         {/* Database Configuration */}
         {visibleFields.dataSource && (
-          <div className="space-y-2">
+          <div className="space-y-2" data-field="dataSourceId">
             <Label htmlFor="dataSourceId">Data Source *</Label>
             <Select
               value={values.dataSourceId ?? ''}
@@ -386,7 +386,7 @@ export const TrainDataSourceDialog: React.FC<TrainDataSourceDialogProps> = (prop
           </div>
         )}
         {visibleFields.query && (
-          <div className="space-y-2">
+          <div className="space-y-2" data-field="query">
             <Label htmlFor="query">Query *</Label>
             <DraggableTextArea
               id="query"
@@ -409,51 +409,53 @@ export const TrainDataSourceDialog: React.FC<TrainDataSourceDialogProps> = (prop
 
         {/* Uploaded File Configuration */}
         {visibleFields.trainingFile && (
-          <FileUploader
-            key={uploaderKey}
-            label="Training File *"
-            acceptedFileTypes={TRAINING_FILE_TYPES}
-            initialServerFilePath={values.csvFilePath ?? ''}
-            initialServerFileUrl={values.csvFileUrl ?? ''}
-            initialOriginalFileName={values.csvFileName ?? ''}
-            onUploadingChange={setIsFileUploading}
-            uploadPurpose="training_data"
-            maxFileSizeBytes={trainingLimits?.max_upload_bytes}
-            maxFileSizeLabel={trainingLimits?.max_upload_label}
-            onUploadComplete={(result) => {
-              if (!isCurrentUpload(uploaderKey, liveUploaderKey.current, isOpenRef.current)) {
-                // Its dialog was closed, reopened, cleared or unmounted: nothing will use it.
-                if (result.file_id) void discardTrainingUpload(result.file_id);
-                return;
-              }
-              // Replacing a file picked in this dialog removes that earlier upload.
-              dialogUploads.discard(values.csvFileId, discardTrainingUpload);
-              dialogUploads.add(result.file_id);
-              setValues((v) => ({
-                ...v,
-                csvFileName: result.original_filename,
-                csvFilePath: result.file_path,
-                csvFileId: result.file_id,
-                csvFileUrl: result.file_url,
-                sheetName: null,
-                analysisResult: null,
-              }));
-              if (result.file_id || result.file_path) {
-                handleAnalyzeFile({
-                  fileId: result.file_id,
-                  filePath: result.file_path,
-                  fileName: result.original_filename,
-                });
-              }
-            }}
-            onRemove={() => {
-              previewRequests.start(); // a preview still running is for the removed file
-              setIsAnalyzing(false);
-              dialogUploads.discard(values.csvFileId, discardTrainingUpload);
-              setValues((v) => ({ ...v, ...EMPTY_TRAINING_FILE }));
-            }}
-            placeholder="Select a CSV, Parquet, Excel or JSON file to upload"
-          />
+          <div data-field="csvFilePath">
+            <FileUploader
+              key={uploaderKey}
+              label="Training File *"
+              acceptedFileTypes={TRAINING_FILE_TYPES}
+              initialServerFilePath={values.csvFilePath ?? ''}
+              initialServerFileUrl={values.csvFileUrl ?? ''}
+              initialOriginalFileName={values.csvFileName ?? ''}
+              onUploadingChange={setIsFileUploading}
+              uploadPurpose="training_data"
+              maxFileSizeBytes={trainingLimits?.max_upload_bytes}
+              maxFileSizeLabel={trainingLimits?.max_upload_label}
+              onUploadComplete={(result) => {
+                if (!isCurrentUpload(uploaderKey, liveUploaderKey.current, isOpenRef.current)) {
+                  // Its dialog was closed, reopened, cleared or unmounted: nothing will use it.
+                  if (result.file_id) void discardTrainingUpload(result.file_id);
+                  return;
+                }
+                // Replacing a file picked in this dialog removes that earlier upload.
+                dialogUploads.discard(values.csvFileId, discardTrainingUpload);
+                dialogUploads.add(result.file_id);
+                setValues((v) => ({
+                  ...v,
+                  csvFileName: result.original_filename,
+                  csvFilePath: result.file_path,
+                  csvFileId: result.file_id,
+                  csvFileUrl: result.file_url,
+                  sheetName: null,
+                  analysisResult: null,
+                }));
+                if (result.file_id || result.file_path) {
+                  handleAnalyzeFile({
+                    fileId: result.file_id,
+                    filePath: result.file_path,
+                    fileName: result.original_filename,
+                  });
+                }
+              }}
+              onRemove={() => {
+                previewRequests.start(); // a preview still running is for the removed file
+                setIsAnalyzing(false);
+                dialogUploads.discard(values.csvFileId, discardTrainingUpload);
+                setValues((v) => ({ ...v, ...EMPTY_TRAINING_FILE }));
+              }}
+              placeholder="Select a CSV, Parquet, Excel or JSON file to upload"
+            />
+          </div>
         )}
         {visibleFields.trainingFile && (
           <p className="text-xs text-muted-foreground">

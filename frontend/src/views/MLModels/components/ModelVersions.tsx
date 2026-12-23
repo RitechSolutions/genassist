@@ -20,7 +20,7 @@ import { extractErrorMessage } from "@/helpers/apiError";
 import { formatDateTime } from "@/helpers/utils";
 import { changeActiveMLModelVersion, MLModelVersion } from "@/services/mlModels";
 import { modelVersionsQuery } from "../helpers/modelVersionsQuery";
-import { mainScore } from "../helpers/recipe";
+import { baselineComparison, mainScore } from "../helpers/recipe";
 import { compareVersionDetails, versionDetailSections } from "../helpers/versionDetails";
 import { isForbidden, PROMOTE_REFUSED_MESSAGE, PromoteAccess } from "../helpers/pipelineRuns";
 import {
@@ -147,6 +147,7 @@ export const ModelVersions: React.FC<{
           const recipe = version.recipe ?? null;
           const rows = (recipe?.data as { rows?: { training?: number } } | undefined)?.rows;
           const score = mainScore(version.training_metrics);
+          const vsBaseline = baselineComparison(version.training_metrics);
           const action = versionAction(version);
           return (
             <div key={version.id} className="flex flex-wrap items-center justify-between gap-3 px-4 py-3">
@@ -165,6 +166,15 @@ export const ModelVersions: React.FC<{
                 )}
                 {version.stage === "retired" && <Badge variant="secondary">Retired</Badge>}
                 {score && <span className="font-medium">{score}</span>}
+                {vsBaseline && (
+                  <span
+                    className="text-muted-foreground"
+                    title={`${vsBaseline.text} (${vsBaseline.baselineLabel}, same validation rows)`}
+                    data-testid="version-vs-baseline"
+                  >
+                    {vsBaseline.grade}
+                  </span>
+                )}
                 <span className="text-muted-foreground">
                   {SOURCE_LABEL[version.source] ?? version.source} · {formatDateTime(version.created_at)} · by{" "}
                   {versionCreatorLabel(version)}

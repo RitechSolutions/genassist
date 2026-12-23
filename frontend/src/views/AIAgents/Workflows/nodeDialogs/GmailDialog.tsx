@@ -100,7 +100,7 @@ export const GmailDialog: React.FC<GmailDialogProps> = (props) => {
           />
         </div>
 
-        <div className="space-y-2">
+        <div className="space-y-2" data-field="dataSourceId">
           <Label htmlFor="connector-select">Select Connector</Label>
           <Select
             value={values.dataSourceId}
@@ -126,7 +126,7 @@ export const GmailDialog: React.FC<GmailDialogProps> = (props) => {
           </Select>
         </div>
 
-        <div className="space-y-2">
+        <div className="space-y-2" data-field="operation">
           <Label htmlFor="operation-select">Operation</Label>
           <Select
             value={values.operation}
@@ -151,7 +151,7 @@ export const GmailDialog: React.FC<GmailDialogProps> = (props) => {
         <div className="space-y-2">
           <Label className="font-bold">Recipients</Label>
           <div className="space-y-2">
-            <div className="space-y-2">
+            <div className="space-y-2" data-field="to">
               <Label htmlFor="to">To</Label>
               <DraggableInput
                 id="to"
@@ -192,7 +192,7 @@ export const GmailDialog: React.FC<GmailDialogProps> = (props) => {
         <div className="space-y-2">
           <Label className="font-bold">Message Content</Label>
           <div className="space-y-2">
-            <div className="space-y-2">
+            <div className="space-y-2" data-field="subject">
               <Label htmlFor="subject">Subject</Label>
               <DraggableInput
                 id="subject"
@@ -202,7 +202,7 @@ export const GmailDialog: React.FC<GmailDialogProps> = (props) => {
                 className="w-full"
               />
             </div>
-            <div className="space-y-2">
+            <div className="space-y-2" data-field="body">
               <Label htmlFor="body">Body</Label>
               <DraggableTextArea
                 id="body"

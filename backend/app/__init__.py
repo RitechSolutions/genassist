@@ -455,14 +455,17 @@ def create_celery():
     if settings.CELERY_ENABLE_IMPORT_S3_FILES_TASK:
         beat_schedule["import-s3-files"] = {
             "task": "app.tasks.s3_tasks.import_s3_files_to_kb",
-            "schedule": crontab(hour="*/1"),  # Run every 1 hours
-            "options": {"expires": 3000},  # Task expires after 50mins
+            # The task checks each KB's own sync schedule, so beat only ticks often enough to check.
+            "schedule": crontab(minute="*/15"),
+            "options": {
+                "expires": 900,  # Task expires after 15 minutes
+            },
         }
 
     if settings.CELERY_ENABLE_TRANSCRIBE_S3_FILES_TASK:
         beat_schedule["transcribe-s3-files"] = {
             "task": "app.tasks.audio_tasks.transcribe_audio_files_from_s3",
-            "schedule": crontab(hour="*/1"),  # Run every 1 hours
+            "schedule": crontab(minute="0", hour="*"),  # Run at the start of every hour
             "options": {"expires": 3000},  # Task expires after 50mins
         }
 
@@ -504,14 +507,17 @@ def create_celery():
     if settings.CELERY_ENABLE_IMPORT_SHAREPOINT_FILES_TASK:
         beat_schedule["import-sharepoint-files-to-kb"] = {
             "task": "app.tasks.sharepoint_tasks.import_sharepoint_files_to_kb",
-            "schedule": crontab(hour="*/1"),  # Run every 1 hours
-            "options": {"expires": 3000},  # Task expires after 50mins
+            # The task checks each KB's own sync schedule, so beat only ticks often enough to check.
+            "schedule": crontab(minute="*/15"),
+            "options": {
+                "expires": 900,  # Task expires after 15 minutes
+            },
         }
 
     if settings.CELERY_ENABLE_TRANSCRIBE_AUDIO_FILES_FROM_SMB_TASK:
         beat_schedule["transcribe-audio-files-from-smb"] = {
             "task": "app.tasks.share_folder_tasks.transcribe_audio_files_from_smb",
-            "schedule": crontab(hour="*/1"),  # Run every 1 hours
+            "schedule": crontab(minute="0", hour="*"),  # Run at the start of every hour
             "options": {
                 "expires": 3000,  # Task expires after 50mins
             },

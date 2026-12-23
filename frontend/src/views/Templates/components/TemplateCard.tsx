@@ -4,10 +4,11 @@ import { ArrowRight, Loader2, Trash2, Undo2, Upload } from "lucide-react";
 import { cn } from "@/helpers/utils";
 import { Button } from "@/components/button";
 import { TemplateListItem } from "@/interfaces/template.interface";
-import { capabilities, categoryColor, iconFor } from "../templateMeta";
+import { categoryColor, iconFor } from "../templateMeta";
 import { rejectionNote } from "../templateCopy";
 import { templateOrigin } from "../templateDetail";
 import { TemplateOriginBadge } from "./TemplateOriginBadge";
+import { TemplateTags } from "./TemplateTags";
 
 interface TemplateCardProps {
   template: TemplateListItem;
@@ -43,7 +44,6 @@ export function TemplateCard({
 }: TemplateCardProps) {
   const Icon = iconFor(template.icon, template.category);
   const color = categoryColor(template.category);
-  const caps = capabilities(template.node_types).slice(0, 3);
 
   const reviewMode = !!onApprove;
   const published =
@@ -126,6 +126,8 @@ export function TemplateCard({
         {template.description || "No description yet."}
       </p>
 
+      <TemplateTags tags={template.tags ?? []} className="-mt-2 mb-4" />
+
       {reason ? (
         // Above the card link, so hovering still shows the whole reason.
         <p
@@ -134,19 +136,6 @@ export function TemplateCard({
         >
           Reason: {reason}
         </p>
-      ) : null}
-
-      {caps.length ? (
-        <div className="mb-4 flex flex-wrap gap-1.5">
-          {caps.map((cap) => (
-            <span
-              key={cap}
-              className="rounded-md border bg-muted/60 px-1.5 py-0.5 font-mono text-[10px] font-medium text-muted-foreground"
-            >
-              {cap}
-            </span>
-          ))}
-        </div>
       ) : null}
 
       <div className="mt-auto flex items-center justify-between gap-2">
