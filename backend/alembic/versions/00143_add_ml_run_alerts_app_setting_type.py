@@ -5,6 +5,10 @@ constraint, so an admin can save the ML Run Alerts settings (email
 recipients, Slack channel, web app address) that scheduled pipeline runs
 alert with (GEN-95).
 
+The check goes back NOT VALID and is validated after the migration's
+transaction commits, an exception to alembic/README section 6: VALIDATE takes
+SHARE UPDATE EXCLUSIVE, which blocks no app reads or writes.
+
 Revision ID: 6c2e9f4a8b13
 Revises: 15c63a7817a2
 Create Date: 2026-12-15 00:00:00.000000
@@ -29,8 +33,13 @@ _NEW_TYPES = _OLD_TYPES + ", 'MLRunAlerts'"
 
 
 def upgrade() -> None:
-    op.drop_constraint(_CONSTRAINT, _TABLE, type_="check")
-    op.create_check_constraint(_CONSTRAINT, _TABLE, f"type IN ({_NEW_TYPES})")
+    op.execute(
+        f"-- squawk-ignore ban-drop-constraint\n"
+        f"ALTER TABLE {_TABLE} DROP CONSTRAINT IF EXISTS {_CONSTRAINT}"
+    )
+    op.execute(f"ALTER TABLE {_TABLE} ADD CONSTRAINT {_CONSTRAINT} CHECK (type IN ({_NEW_TYPES})) NOT VALID")
+    with op.get_context().autocommit_block():
+        op.execute(f"ALTER TABLE {_TABLE} VALIDATE CONSTRAINT {_CONSTRAINT}")
 
 
 def downgrade() -> None:

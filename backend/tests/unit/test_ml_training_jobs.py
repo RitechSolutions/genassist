@@ -30,8 +30,8 @@ from app.modules.workflow.engine.workflow_engine import WorkflowEngine
 from app.modules.workflow.engine.workflow_state import WorkflowState
 from app.tasks import ml_training_job_tasks
 
-# The test routes take the request first; no X-Keepalive header runs them inline.
-NO_KEEPALIVE = SimpleNamespace(headers={})
+# The test routes take the request first; no keepalive query param runs them inline.
+NO_KEEPALIVE = SimpleNamespace(query_params={})
 
 
 class FakeRedis:
@@ -1306,3 +1306,70 @@ def test_the_kept_model_gets_the_core_allowance_not_one_thread(monkeypatch):
     assert result["best_params"] == {
         key: value for key, value in result["model"].get_params().items() if key in result["best_params"]
     }
+
+
+# --- The job runs as the user who started it ---
+
+OWNER = UUID("00000000-0000-4000-8000-0000000000a1")
+
+
+@pytest.mark.asyncio
+async def test_a_training_job_runs_as_the_user_who_started_it(runner_env, monkeypatch):
+    from app.auth.utils import get_acting_user_id, get_current_user_id
+    from app.modules.workflow.engine import workflow_engine
+
+    seen = {}
+
+    async def behaviour(_kwargs):
+        # The node saves the model in the event loop and fits in a thread.
+        seen["credited"] = get_current_user_id()
+        seen["acting"] = get_acting_user_id()
+        seen["in_thread"] = await asyncio.to_thread(get_current_user_id)
+        return _FakeState()
+
+    monkeypatch.setattr(workflow_engine, "WorkflowEngine", _fake_engine(behaviour))
+    job, _ = await runner_env.start("tenant-a", str(OWNER), "node")
+
+    await ml_training_job_tasks.run_training_job_async(job["job_id"], {"workflow_config": {}})
+
+    assert seen == {"credited": OWNER, "acting": None, "in_thread": OWNER}
+    # The user is cleared when the job ends.
+    assert get_current_user_id() is None
+
+
+@pytest.mark.asyncio
+async def test_the_user_is_cleared_after_a_failed_job(runner_env, monkeypatch):
+    from app.auth.utils import get_current_user_id
+    from app.modules.workflow.engine import workflow_engine
+
+    async def behaviour(_kwargs):
+        assert get_current_user_id() == OWNER
+        raise RuntimeError("fit failed")
+
+    monkeypatch.setattr(workflow_engine, "WorkflowEngine", _fake_engine(behaviour))
+    job, _ = await runner_env.start("tenant-a", str(OWNER), "node")
+
+    await ml_training_job_tasks.run_training_job_async(job["job_id"], {"workflow_config": {}})
+
+    stored = await runner_env.get("tenant-a", job["job_id"])
+    assert stored["status"] == training_jobs.STATUS_FAILED
+    assert get_current_user_id() is None
+
+
+@pytest.mark.asyncio
+async def test_a_job_whose_owner_is_not_a_user_id_credits_nobody(runner_env, monkeypatch):
+    from app.auth.utils import get_current_user_id
+    from app.modules.workflow.engine import workflow_engine
+
+    seen = {}
+
+    async def behaviour(_kwargs):
+        seen["credited"] = get_current_user_id()
+        return _FakeState()
+
+    monkeypatch.setattr(workflow_engine, "WorkflowEngine", _fake_engine(behaviour))
+    job, _ = await runner_env.start("tenant-a", "user-1", "node")
+
+    await ml_training_job_tasks.run_training_job_async(job["job_id"], {"workflow_config": {}})
+
+    assert seen["credited"] is None

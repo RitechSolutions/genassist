@@ -4,6 +4,8 @@ and dates, the steps, the parameters, the library versions and the random
 seed - so its result can be explained and repeated.
 """
 
+import hashlib
+import json
 import uuid
 from datetime import datetime, timezone
 
@@ -22,6 +24,10 @@ from tests.unit.ml_training_fixtures import training_sandbox
 @pytest.fixture(autouse=True)
 def _training_sandbox(monkeypatch, tmp_path):
     training_sandbox(monkeypatch, tmp_path)
+    # The key the recipe's hashes of data values are derived from
+    from app.core.config.settings import settings
+
+    monkeypatch.setattr(settings, "FERNET_KEY", "test-key", raising=False)
 
 
 class TestRecipeParts:
@@ -80,7 +86,7 @@ class TestRecipeParts:
             run={"workflow_id": None, "node_id": "train"},
             trained_at=datetime(2026, 12, 10, tzinfo=timezone.utc),
         )
-        assert recipe["schema_version"] == 1
+        assert recipe["schema_version"] == 2
         assert recipe["trained_at"] == "2026-12-10T00:00:00+00:00"
         assert recipe["data"]["rows"]["received"] == 3
         assert recipe["data"]["split_periods"] == {}
@@ -89,9 +95,13 @@ class TestRecipeParts:
         assert recipe["model"]["parameters_used"]["n_estimators"] == 5
         assert recipe["random_seed"] == {"split": 42, "model": 7}
         assert recipe["libraries"]["scikit-learn"].count(".") == 1  # major.minor only
-        # Step types and columns, never values from the data
-        assert recipe["steps"]["missing_value_handling"] == [{"columnName": "age", "strategy": "impute_constant"}]
-        assert recipe["steps"]["feature_engineering"] == [{"newColumnName": "spend", "strategy": "custom_expression"}]
+        # Every setting, with values from the data only as a hash (GEN-171)
+        [fill] = recipe["steps"]["missing_value_handling"]
+        assert fill["columnName"] == "age" and fill["strategy"] == "impute_constant"
+        assert fill["imputeValue"].startswith("hmac-sha256:") and "999" not in fill["imputeValue"]
+        [derived] = recipe["steps"]["feature_engineering"]
+        assert derived["newColumnName"] == "spend" and derived["strategy"] == "custom_expression"
+        assert derived["expression"].startswith("hmac-sha256:") and "price" not in derived["expression"]
 
     def test_a_tuned_run_records_the_search_seed(self):
         recipe = recipe_module.build_recipe(
@@ -253,3 +263,208 @@ async def test_a_split_that_could_not_be_stratified_says_so(tmp_path):
     df["target"] = ["a"] * 20 + ["b"] * 20
     recipe = (await _train(tmp_path, df, modelType="random_forest", taskType="classification"))["recipe"]
     assert recipe["split"]["stratified"] is True
+
+
+class TestStepSettings:
+    """GEN-171: a recipe lists every step setting, so two versions trained with
+    different settings show different recipes; only the settings that hold
+    values from the data (imputeValue, ordinalMapping, expression) are hidden,
+    as a keyed hash."""
+
+    def test_every_setting_that_is_not_a_data_value_is_kept(self):
+        steps = [
+            {"columnName": "x", "strategy": "remove_outliers", "method": "zscore", "zScoreThreshold": 5},
+            {"columnName": "y", "strategy": "cap_outliers", "iqrMultiplier": 2.0},
+            {"newColumnName": "x_bin", "strategy": "bin_numeric", "binColumn": "x", "numBins": 7, "binStrategy": "quantile"},
+            {"newColumnName": "p", "strategy": "polynomial", "polynomialColumns": ["a"], "polynomialDegree": 3},
+            {"newColumnName": "pc", "strategy": "pca", "sourceColumns": ["a", "b"], "pcaComponents": 2,
+             "pcaStandardize": False, "replaceSourceColumns": True},
+            {"newColumnName": "q", "strategy": "quantile_transform", "sourceColumns": ["a"],
+             "quantileOutputDistribution": "normal", "nQuantiles": 50, "replaceSourceColumns": False},
+            {"newColumnName": "w", "strategy": "power_transform", "sourceColumns": ["a"], "powerMethod": "box-cox"},
+            {"newColumnName": "m", "strategy": "math_transform", "sourceColumns": ["a"], "mathFunction": "sqrt"},
+            {"newColumnName": "d", "strategy": "datetime_features", "datetimeColumn": "date", "datetimeParts": ["month"]},
+            {"columnName": "c", "strategy": "one_hot", "dropFirst": True},
+            {"type": "ratio", "baselineColumn": "last_week"},
+        ]
+        assert recipe_module.summarize_steps(steps) == steps
+
+    def test_every_setting_train_model_reads_is_a_recipe_setting(self):
+        import re
+        from pathlib import Path
+
+        from app.modules.workflow.engine.nodes.ml import train_model_node
+
+        source = Path(train_model_node.__file__).read_text()
+        read = set(re.findall(r'\b(?:item|target_transform)\.get\("(\w+)"', source))
+        assert read, "no step settings found in train_model_node"
+        assert read <= recipe_module._STEP_SETTINGS, read - recipe_module._STEP_SETTINGS
+
+    def test_keys_come_out_sorted_whatever_the_config_order(self):
+        a = {"zScoreThreshold": 5, "method": "zscore", "strategy": "remove_outliers", "columnName": "x"}
+        b = {"columnName": "x", "strategy": "remove_outliers", "method": "zscore", "zScoreThreshold": 5}
+        assert list(recipe_module.summarize_steps(a)) == sorted(a)
+        assert json.dumps(recipe_module.summarize_steps(a)) == json.dumps(recipe_module.summarize_steps(b))
+
+    @pytest.mark.parametrize(
+        "step, key, secret",
+        [
+            ({"columnName": "c", "strategy": "impute_constant", "imputeValue": 999}, "imputeValue", "999"),
+            ({"columnName": "c", "strategy": "ordinal", "ordinalMapping": {"low": 0, "high": 1}}, "ordinalMapping", "low"),
+            ({"newColumnName": "c", "strategy": "custom_expression", "expression": "price * 12.5"}, "expression", "price"),
+        ],
+    )
+    def test_a_data_value_is_shown_only_as_a_keyed_hash(self, step, key, secret, monkeypatch):
+        [summary] = recipe_module.summarize_steps([step])
+        assert summary["strategy"] == step["strategy"]
+        assert summary[key].startswith("hmac-sha256:") and secret not in summary[key]
+        # The same value gives the same hash, another value another one
+        [again] = recipe_module.summarize_steps([dict(step)])
+        [other] = recipe_module.summarize_steps([{**step, key: "something else"}])
+        assert again[key] == summary[key] != other[key]
+        # Keyed: a plain SHA-256 of the value doesn't give it, and another key another hash
+        plain = hashlib.sha256(json.dumps(step[key], sort_keys=True, separators=(",", ":")).encode()).hexdigest()
+        assert plain[:16] not in summary[key]
+        from app.core.config.settings import settings
+
+        monkeypatch.setattr(settings, "FERNET_KEY", "another-key", raising=False)
+        [rekeyed] = recipe_module.summarize_steps([step])
+        assert rekeyed[key] != summary[key]
+
+    def test_without_a_server_key_a_data_value_is_left_out(self, monkeypatch):
+        from app.core.config.settings import settings
+
+        monkeypatch.setattr(settings, "FERNET_KEY", None, raising=False)
+        [summary] = recipe_module.summarize_steps([{"columnName": "c", "strategy": "impute_constant", "imputeValue": 999}])
+        assert summary == {"columnName": "c", "strategy": "impute_constant"}
+
+    def test_the_whole_value_is_hashed_not_the_first_500_characters(self):
+        head = "a + " * 200
+        [one, two] = recipe_module.summarize_steps([
+            {"strategy": "custom_expression", "expression": head + "b"},
+            {"strategy": "custom_expression", "expression": head + "c"},
+        ])
+        assert one["expression"] != two["expression"]
+
+    def test_keys_training_does_not_read_are_left_out(self):
+        summary = recipe_module.summarize_steps(
+            {"columnName": "r", "strategy": "impute_constant", "imputeValue": 1,
+             "impute_value": "plain", "fill_value": "plain", "categories": ["plain"]}
+        )
+        assert set(summary) == {"columnName", "strategy", "imputeValue"}
+        assert "plain" not in json.dumps(summary)
+
+    def test_ids_counts_empty_values_and_unused_leftovers_are_left_out(self):
+        steps = [
+            # A dialog row: its id, and counts from the file analysed when set up
+            {"id": "6f1c", "columnName": "x", "missingCount": 12, "missingPercentage": 4.0, "strategy": "impute_median",
+             "imputeValue": 0},
+            # Switched from custom_expression to PCA: the old expression is not used
+            {"id": "a1", "newColumnName": "pc", "strategy": "pca", "expression": "", "sourceColumns": ["a", "b"],
+             "pcaComponents": 2},
+            {"newColumnName": "pc2", "strategy": "pca", "expression": "a*b", "sourceColumns": ["a"], "pcaComponents": 1},
+            # Switched from zscore to iqr (the default method)
+            {"columnName": "y", "strategy": "cap_outliers", "zScoreThreshold": 5, "iqrMultiplier": 1.5},
+            # Switched from ordinal to one_hot
+            {"columnName": "c", "strategy": "one_hot", "ordinalMapping": {"low": 0}},
+        ]
+        assert recipe_module.summarize_steps(steps) == [
+            {"columnName": "x", "strategy": "impute_median"},
+            {"newColumnName": "pc", "strategy": "pca", "sourceColumns": ["a", "b"], "pcaComponents": 2},
+            {"newColumnName": "pc2", "strategy": "pca", "sourceColumns": ["a"], "pcaComponents": 1},
+            {"columnName": "y", "strategy": "cap_outliers", "iqrMultiplier": 1.5},
+            {"columnName": "c", "strategy": "one_hot"},
+        ]
+
+    def test_source_columns_and_no_action_outlier_settings_are_left_out_where_unused(self):
+        steps = [
+            # Switched from PCA to custom_expression: its source columns are not used
+            {"newColumnName": "f", "strategy": "custom_expression", "expression": "a", "sourceColumns": ["a", "b"],
+             "replaceSourceColumns": True},
+            # normalize reads its source columns but doesn't replace them
+            {"newColumnName": "n", "strategy": "normalize", "sourceColumns": ["a"], "replaceSourceColumns": True},
+            # An outlier row left at no_action (explicit or by default) is skipped by training
+            {"columnName": "x", "strategy": "no_action", "method": "zscore", "zScoreThreshold": 5},
+            {"columnName": "y", "method": "iqr", "iqrMultiplier": 2},
+        ]
+        summary = recipe_module.summarize_steps(steps)
+        assert set(summary[0]) == {"newColumnName", "strategy", "expression"}
+        assert summary[1] == {"newColumnName": "n", "strategy": "normalize", "sourceColumns": ["a"]}
+        assert summary[2] == {"columnName": "x", "strategy": "no_action"}
+        assert summary[3] == {"columnName": "y"}
+
+    @pytest.mark.parametrize("strategy", ["log_transform", "quantile_transform", "power_transform", "math_transform", "pca"])
+    def test_every_column_transform_keeps_its_source_columns_and_replace_setting(self, strategy):
+        from app.modules.workflow.engine.nodes.ml.ml_utils import COLUMN_TRANSFORM_STRATEGY_LABELS
+
+        # The list above is every transform training has: a new one needs a row here
+        assert strategy in COLUMN_TRANSFORM_STRATEGY_LABELS
+        keep, replace = recipe_module.summarize_steps([
+            {"newColumnName": "f", "strategy": strategy, "sourceColumns": ["a"], "replaceSourceColumns": False},
+            {"newColumnName": "f", "strategy": strategy, "sourceColumns": ["b"], "replaceSourceColumns": True},
+        ])
+        assert keep["sourceColumns"] == ["a"] and keep["replaceSourceColumns"] is False
+        assert replace["sourceColumns"] == ["b"] and replace["replaceSourceColumns"] is True
+        assert keep != replace
+
+    def test_every_column_transform_training_knows_is_covered(self):
+        from app.modules.workflow.engine.nodes.ml.ml_utils import COLUMN_TRANSFORM_STRATEGY_LABELS
+
+        for strategy in COLUMN_TRANSFORM_STRATEGY_LABELS:
+            [summary] = recipe_module.summarize_steps(
+                [{"newColumnName": "f", "strategy": strategy, "sourceColumns": ["a"], "replaceSourceColumns": True}]
+            )
+            assert summary.get("sourceColumns") == ["a"], strategy
+            assert summary.get("replaceSourceColumns") is True, strategy
+
+    def test_the_same_steps_with_other_row_ids_or_counts_give_the_same_summary(self):
+        a = [{"id": "1", "columnName": "x", "missingCount": 3, "strategy": "drop_rows"}]
+        b = [{"id": "2", "columnName": "x", "missingCount": 9, "strategy": "drop_rows"}]
+        assert recipe_module.summarize_steps(a) == recipe_module.summarize_steps(b)
+
+
+@pytest.mark.asyncio
+async def test_two_runs_that_differ_only_in_the_outlier_threshold_show_different_recipes(tmp_path):
+    df = _daily()
+    recipes = [
+        (await _train(
+            tmp_path, df,
+            outlierHandling=[{"columnName": "x", "strategy": "remove_outliers", "method": "zscore", "zScoreThreshold": t}],
+        ))["recipe"]
+        for t in (3, 5)
+    ]
+    thresholds = [r["steps"]["outlier_handling"][0]["zScoreThreshold"] for r in recipes]
+    assert thresholds == [3, 5]
+    assert recipes[0]["steps"] != recipes[1]["steps"]
+
+
+@pytest.mark.asyncio
+async def test_a_trained_recipe_hashes_the_constant_fill_value(tmp_path):
+    df = _daily()
+    df.loc[[10, 11], "x"] = np.nan
+    result = await _train(
+        tmp_path, df,
+        missingValueHandling=[{"columnName": "x", "strategy": "impute_constant", "imputeValue": 4242}],
+    )
+    [fill] = result["recipe"]["steps"]["missing_value_handling"]
+    assert fill["strategy"] == "impute_constant"
+    assert fill["imputeValue"].startswith("hmac-sha256:") and "4242" not in str(result["recipe"])
+
+
+@pytest.mark.asyncio
+async def test_two_runs_whose_log_transform_differs_show_different_recipes(tmp_path):
+    df = _daily()
+    df["z"] = df["x"].abs() + 1
+    steps = []
+    for columns, replace in ((["z"], False), (["x"], True)):
+        result = await _train(
+            tmp_path, df.assign(x=df["x"].abs() + 1),
+            featureColumns=["x", "z"],
+            featureEngineering=[{"newColumnName": "lg", "strategy": "log_transform",
+                                 "sourceColumns": columns, "replaceSourceColumns": replace}],
+        )
+        [step] = result["recipe"]["steps"]["feature_engineering"]
+        steps.append(step)
+    assert steps[0]["sourceColumns"] == ["z"] and steps[0]["replaceSourceColumns"] is False
+    assert steps[1]["sourceColumns"] == ["x"] and steps[1]["replaceSourceColumns"] is True
+    assert steps[0] != steps[1]

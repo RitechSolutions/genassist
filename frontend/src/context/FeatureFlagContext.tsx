@@ -1,13 +1,11 @@
 import React, { createContext, useContext, useState, useEffect, useRef, ReactNode } from 'react';
-import { FEATURE_FLAG_READ_PERMISSION, getFeatureFlagsForCurrentUser } from '@/services/featureFlags';
-import { useHasPermission } from '@/hooks/useHasPermission';
-import { useIsLoadingPermissions } from '@/context/PermissionContext';
-import { FeatureFlag, ParsedFeatureFlag } from '@/interfaces/featureFlag.interface';
+import { getFeatureFlagStates } from '@/services/featureFlags';
+import { FeatureFlagState, ParsedFeatureFlag } from '@/interfaces/featureFlag.interface';
 import { parseFeatureFlags, isFeatureEnabled as checkFeatureEnabled, getFeatureValue as getFeatureValueHelper } from '@/helpers/featureFlag';
 import { isAuthenticated } from '@/services/auth';
 
 interface FeatureFlagContextType {
-  flags: FeatureFlag[];
+  flags: FeatureFlagState[];
   loading: boolean;
   /** Latches true once the first fetch settles; never returns to false. */
   hydrated: boolean;
@@ -26,14 +24,10 @@ interface FeatureFlagProviderProps {
 }
 
 export const FeatureFlagProvider: React.FC<FeatureFlagProviderProps> = ({ children }) => {
-  const [flags, setFlags] = useState<FeatureFlag[]>([]);
+  const [flags, setFlags] = useState<FeatureFlagState[]>([]);
   const [loading, setLoading] = useState(true);
   const [hydrated, setHydrated] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const canReadFlags = useHasPermission(FEATURE_FLAG_READ_PERMISSION);
-  const isLoadingPermissions = useIsLoadingPermissions();
-  // A stored list without the permission may be out of date, so /auth/me decides
-  const isAwaitingPermissions = !canReadFlags && isLoadingPermissions;
   const latestRequestRef = useRef(0);
 
   const fetchFlags = async () => {
@@ -41,12 +35,14 @@ export const FeatureFlagProvider: React.FC<FeatureFlagProviderProps> = ({ childr
     const isLatestRequest = () => requestId === latestRequestRef.current;
     try {
       setLoading(true);
-      const fetchedFlags = await getFeatureFlagsForCurrentUser();
+      const fetchedFlags = await getFeatureFlagStates();
       if (!isLatestRequest()) return;
       setFlags(fetchedFlags);
       setError(null);
     } catch (err) {
       if (!isLatestRequest()) return;
+      // Never keep a previous user's states; screens read a missing flag as off
+      setFlags([]);
       setError('Failed to load feature flags');
     } finally {
       if (isLatestRequest()) {
@@ -56,16 +52,15 @@ export const FeatureFlagProvider: React.FC<FeatureFlagProviderProps> = ({ childr
     }
   };
 
-  // Reload when the user's access to flags changes, e.g. once /auth/me answers
+  // Every signed-in user may read the states, so this doesn't wait for /auth/me; sign-in calls refreshFlags
   useEffect(() => {
     if (!isAuthenticated()) {
       // no fetch runs for anonymous visitors, so flag state is already final
       setHydrated(true);
       return;
     }
-    if (isAwaitingPermissions) return;
     fetchFlags();
-  }, [canReadFlags, isAwaitingPermissions]);
+  }, []);
 
   const isEnabled = (key: string): boolean => {
     return checkFeatureEnabled(flags, key);

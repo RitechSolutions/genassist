@@ -1,3 +1,4 @@
+import asyncio
 import logging
 from inspect import signature
 from typing import Any, Callable, cast
@@ -7,6 +8,8 @@ from fastapi_cache import FastAPICache
 from fastapi_cache.backends.redis import RedisBackend
 from redis.asyncio import Redis
 from redis.exceptions import ResponseError
+from sqlalchemy import event
+from sqlalchemy.orm import Session
 from starlette.datastructures import State
 
 logger = logging.getLogger(__name__)
@@ -227,3 +230,39 @@ async def invalidate_fallback_chain_cache(chain_id: UUID | None = None):
 
 async def invalidate_user_cache(user_id: UUID):
     await invalidate_cache("users:get_by_id_for_auth", user_id)
+
+
+_PENDING_USER_INVALIDATIONS = "user_cache_invalidations"
+_running_invalidations: set[asyncio.Task] = set()
+
+
+def invalidate_user_cache_after_commit(session: Any, user_id: UUID) -> None:
+    """Clear the user's cached auth data again once ``session`` commits"""
+    info = getattr(session, "sync_session", session).info
+    info.setdefault(_PENDING_USER_INVALIDATIONS, set()).add(user_id)
+
+
+@event.listens_for(Session, "after_commit")
+def _invalidate_committed_user_changes(session: Session) -> None:
+    # A request between an early invalidation and the commit may have cached the old data (GEN-182)
+    if session.in_nested_transaction():
+        return
+    user_ids = session.info.pop(_PENDING_USER_INVALIDATIONS, ())
+    if not user_ids:
+        return
+    try:
+        loop = asyncio.get_running_loop()
+    except RuntimeError:
+        logger.warning("No event loop to clear the auth cache of %d users after commit", len(user_ids))
+        return
+    for user_id in user_ids:
+        task = loop.create_task(invalidate_user_cache(user_id))
+        _running_invalidations.add(task)
+        task.add_done_callback(_running_invalidations.discard)
+
+
+@event.listens_for(Session, "after_rollback")
+def _drop_rolled_back_user_changes(session: Session) -> None:
+    if session.in_nested_transaction():
+        return
+    session.info.pop(_PENDING_USER_INVALIDATIONS, None)

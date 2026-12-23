@@ -10,6 +10,8 @@ Nothing in it is needed to predict; it only describes the run.
 """
 
 import hashlib
+import hmac
+import json
 import platform
 from datetime import datetime, timezone
 from importlib import metadata as importlib_metadata
@@ -18,7 +20,10 @@ from typing import Any, Dict, Iterable, Optional
 import numpy as np
 import pandas as pd
 
-RECIPE_SCHEMA_VERSION = 1
+from app.modules.workflow.engine.nodes.ml.ml_utils import COLUMN_TRANSFORM_STRATEGY_LABELS
+
+# 2 (GEN-171): steps keep every setting, data values as a keyed hash; 1 kept only type and columns.
+RECIPE_SCHEMA_VERSION = 2
 
 # The libraries a trained model's result depends on.
 RECIPE_LIBRARIES = (
@@ -71,29 +76,132 @@ def short_versions(versions: Dict[str, Optional[str]]) -> Dict[str, Optional[str
     return short
 
 
-# The keys of a step's settings the recipe keeps: what kind of step it is and
-# which columns it uses or makes, not values from the data (a constant fill,
-# category names, an expression).
-_STEP_KEYS = (
-    "columnName",
-    "newColumnName",
-    "strategy",
-    "method",
-    "binColumn",
-    "datetimeColumn",
-    "sourceColumns",
-    "polynomialColumns",
-    "type",
-    "baselineColumn",
-)
+# Every setting Train Model reads from a step (see test_model_recipe, which
+# checks this against train_model_node, so a new setting can't go missing from
+# the recipe). Any other key on a step (the dialog's row id, counts from the
+# file analysed when the step was set up, a field training ignores) is left
+# out, so it can't carry data values into the recipe.
+_STEP_SETTINGS = frozenset({
+    "columnName", "newColumnName", "strategy", "method", "type", "baselineColumn",
+    "iqrMultiplier", "zScoreThreshold", "dropFirst", "ordinalMapping", "imputeValue",
+    "expression", "sourceColumns", "replaceSourceColumns", "binColumn", "numBins",
+    "binStrategy", "polynomialColumns", "polynomialDegree", "datetimeColumn",
+    "datetimeParts", "quantileOutputDistribution", "nQuantiles", "powerMethod",
+    "mathFunction", "pcaComponents", "pcaStandardize",
+})
+
+# The settings that hold values from the data (a constant fill, category names
+# and their codes, an expression naming values). The recipe shows each as a
+# keyed hash, so two versions that differ in one still show different recipes
+# without the value being recoverable; every other setting (thresholds, bin and
+# component counts, methods, columns) is shown as it is.
+_DATA_VALUE_KEYS = frozenset({"imputeValue", "ordinalMapping", "expression"})
+
+# Settings a step reads only for some strategies or methods. A field left over
+# from a strategy the user switched away from is not shown: the step never
+# used it. An outlier row left at no_action is skipped by training, so its
+# method and thresholds are not shown either.
+_Step = Dict[str, Any]
+
+
+def _strategy_in(*names: str):
+    return lambda step: step.get("strategy") in names
+
+
+def _outlier_method(name: str):
+    # Outlier handling: strategy defaults to no_action, method to iqr.
+    return lambda step: step.get("strategy", "no_action") != "no_action" and step.get("method", "iqr") == name
+
+
+# The column transforms (Log Transform, Quantile, Power, Math Function, PCA)
+# read sourceColumns and replaceSourceColumns, so the lists come from the same
+# table Train Model uses and a transform can't be left out (GEN-171: Log
+# Transform was). The retired normalize and standardize read only sourceColumns.
+_COLUMN_TRANSFORM_STRATEGIES = tuple(COLUMN_TRANSFORM_STRATEGY_LABELS)
+_SOURCE_COLUMN_STRATEGIES = ("normalize", "standardize", *_COLUMN_TRANSFORM_STRATEGIES)
+
+_USED_ONLY_WHEN = {
+    "imputeValue": _strategy_in("impute_constant"),
+    "ordinalMapping": _strategy_in("ordinal"),
+    "dropFirst": _strategy_in("one_hot"),
+    "method": lambda step: step.get("strategy", "no_action") != "no_action",
+    "iqrMultiplier": _outlier_method("iqr"),
+    "zScoreThreshold": _outlier_method("zscore"),
+    "expression": _strategy_in("custom_expression"),
+    "sourceColumns": _strategy_in(*_SOURCE_COLUMN_STRATEGIES),
+    "replaceSourceColumns": _strategy_in(*_COLUMN_TRANSFORM_STRATEGIES),
+    "binColumn": _strategy_in("bin_numeric"),
+    "numBins": _strategy_in("bin_numeric"),
+    "binStrategy": _strategy_in("bin_numeric"),
+    "polynomialColumns": _strategy_in("polynomial"),
+    "polynomialDegree": _strategy_in("polynomial"),
+    "datetimeColumn": _strategy_in("datetime_features"),
+    "datetimeParts": _strategy_in("datetime_features"),
+    "quantileOutputDistribution": _strategy_in("quantile_transform"),
+    "nQuantiles": _strategy_in("quantile_transform"),
+    "powerMethod": _strategy_in("power_transform"),
+    "mathFunction": _strategy_in("math_transform"),
+    "pcaComponents": _strategy_in("pca"),
+    "pcaStandardize": _strategy_in("pca"),
+}
+
+_HASH_LENGTH = 16
+_HASH_CONTEXT = b"genassist/recipe-step-value\x00"
+
+
+def _hash_key() -> Optional[bytes]:
+    """The key of value_hash, derived from the server's FERNET_KEY (never
+    stored or shown), or None when the server has none."""
+    from app.core.config.settings import settings
+
+    secret = getattr(settings, "FERNET_KEY", None)
+    if not secret:
+        return None
+    return hashlib.sha256(_HASH_CONTEXT + str(secret).encode("utf-8")).digest()
+
+
+def value_hash(value: Any) -> Optional[str]:
+    """A keyed hash (HMAC-SHA256) of a setting's whole value, as
+    "hmac-sha256:<hex>"; None when the server has no key. Keyed, so a
+    recipe reader can't find the value by hashing candidates."""
+    key = _hash_key()
+    if key is None:
+        return None
+    text = json.dumps(value, sort_keys=True, separators=(",", ":"), default=str)
+    return "hmac-sha256:" + hmac.new(key, text.encode("utf-8"), hashlib.sha256).hexdigest()[:_HASH_LENGTH]
+
+
+def _is_empty(value: Any) -> bool:
+    return value is None or (isinstance(value, (str, list, tuple, dict, set)) and len(value) == 0)
+
+
+def _is_used(key: str, step: _Step) -> bool:
+    condition = _USED_ONLY_WHEN.get(key)
+    return condition is None or bool(condition(step))
 
 
 def summarize_steps(value: Any) -> Any:
-    """Step settings reduced to their type and columns (see _STEP_KEYS)."""
+    """Every setting of each step (see _STEP_SETTINGS), in key order, except
+    values from the data (see _DATA_VALUE_KEYS), which are shown as a keyed
+    hash or left out when the server has no key. Other keys, empty values and
+    settings the step's strategy doesn't read are left out."""
     if isinstance(value, list):
         return [summarize_steps(item) for item in value]
     if isinstance(value, dict):
-        return {key: json_safe(value[key]) for key in _STEP_KEYS if key in value}
+        summary: Dict[str, Any] = {}
+        # Sorted, so the same settings give the same recipe whatever order the
+        # config lists them in (versions are compared as text).
+        for key in sorted(value, key=str):
+            item = value[key]
+            if key not in _STEP_SETTINGS or _is_empty(item) or not _is_used(key, value):
+                continue
+            if key in _DATA_VALUE_KEYS:
+                hashed = value_hash(item)
+                if hashed is not None:
+                    summary[str(key)] = hashed
+                continue
+            summary[str(key)] = summarize_steps(item)
+        return summary
     return json_safe(value)
 
 
@@ -183,8 +291,8 @@ def build_recipe(
             "fingerprint": fingerprint,
         },
         "split": json_safe(split),
-        # Each step's settings reduced to type and columns; lists of column
-        # names and the scaling choice are kept as they are.
+        # Each step's settings, with the ones that hold data values hashed;
+        # lists of column names and the scaling choice are kept as they are.
         "steps": {
             name: summarize_steps(value) if name != "scaling" and name != "automatic_fills" else json_safe(value)
             for name, value in (steps or {}).items()

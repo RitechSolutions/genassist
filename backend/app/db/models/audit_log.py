@@ -190,6 +190,9 @@ def before_flush(session, flush_context, instances):
         current_user_id = get_current_user_id()
         if current_user_id is not None or not _outside_request():
             instance.updated_by = current_user_id
+        # Checked after the stamp: a changed updated_by is a real UPDATE and keeps its row.
+        if not session.is_modified(instance, include_collections=False):
+            continue
 
         changes = {}
         column_keys = {c.key for c in inspect(instance).mapper.column_attrs}

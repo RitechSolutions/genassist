@@ -17,7 +17,9 @@ from app.auth.dependencies_agent_security import (
     get_agent_for_update,
 )
 from app.auth.dependencies_conversations import (
+    auth_for_conversation_resource,
     auth_for_conversation_update,
+    auth_for_message,
     permissions_for_conversation,
     require_visible_conversation,
     socket_auth_conversation,
@@ -952,6 +954,9 @@ async def _any_conversation_read(request: Request):
     """Allow access if the caller has either READ or READ_IN_PROGRESS."""
     from app.auth.utils import has_permission
 
+    # A guest was bound to this conversation by auth_for_conversation_resource (GEN-182)
+    if get_current_auth_mode() == "guest_token" and getattr(request.state, "guest_token", None):
+        return
     for source in ("guest_token", "api_key", "user"):
         obj = getattr(request.state, source, None)
         if obj is None:
@@ -971,7 +976,7 @@ async def _agent_id_of_conversation(service: ConversationService, conversation_i
 @router.get(
     "/{conversation_id}/messages/{message_id}/audio",
     dependencies=[
-        Depends(auth),
+        Depends(auth_for_conversation_resource),
         Depends(_any_conversation_read),
     ],
 )
@@ -1243,7 +1248,7 @@ async def gdpr_delete_conversation(
 @router.patch(
     "/message/add-feedback/{message_id}",
     dependencies=[
-        Depends(auth),
+        Depends(auth_for_message),
         Depends(permissions(P.Conversation.UPDATE_IN_PROGRESS)),
     ],
 )

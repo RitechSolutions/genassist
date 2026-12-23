@@ -22,11 +22,13 @@ def _training_sandbox(monkeypatch, tmp_path):
     training_sandbox(monkeypatch, tmp_path)
 
 
-def _hourly(weeks: int = 4, noise: float = 0.0, seed: int = 0) -> pd.DataFrame:
-    """Hourly rows with a weekly pattern: the same hour last week is a strong guess."""
+def _hourly(weeks: int = 4, noise: float = 0.0, seed: int = 0, growth_per_week: float = 0.0) -> pd.DataFrame:
+    """Hourly rows with a weekly pattern: the same hour last week is a strong
+    guess. growth_per_week adds a steady upward trend."""
     rng = np.random.default_rng(seed)
     dates = pd.date_range("2024-01-01", periods=weeks * 7 * 24, freq="h")
     weekly = 100 + 30 * np.sin(2 * np.pi * (dates.dayofweek * 24 + dates.hour) / (7 * 24))
+    weekly = weekly + growth_per_week * np.arange(len(dates)) / (7 * 24)
     return pd.DataFrame(
         {
             "date": dates,
@@ -77,33 +79,40 @@ class TestScoreBaseline:
         assert result["rmse"] == pytest.approx(0.0, abs=1e-9)  # an exact weekly pattern
         assert result["improvement"] is None  # a perfect baseline can't be improved on
 
-    def test_a_validation_window_longer_than_a_week_reaches_back_to_training_weeks(self):
-        """Daily rows, the default 20% validation (28 days): rows more than a week
-        past the training rows take the same weekday from the last training week."""
-        dates = pd.date_range("2024-01-01", periods=140, freq="D")
-        target = pd.Series(100 + 10 * dates.dayofweek.to_numpy(dtype=float))
-        val_ids = np.arange(112, 140)
+    def test_a_validation_window_longer_than_a_week_uses_last_weeks_actual_value(self):
+        """GEN-164: hourly rows growing steadily, ten weeks of validation. Every
+        row is predicted with the actual value exactly 7 days earlier, from
+        training and validation rows alike - not the last training week repeated."""
+        df = _hourly(weeks=30, noise=2.0, growth_per_week=5.0)
+        week = 7 * 24
+        cut = len(df) - 10 * week
+        val_ids = np.arange(cut, len(df))
         result = baselines.score_baseline(
             is_classification=False,
-            y_train=target.iloc[:112],
-            y_val=target.iloc[112:],
+            y_train=df["target"].iloc[:cut],
+            y_val=df["target"].iloc[cut:],
             model_metrics={"rmse": 1.0},
-            full_target=target,
-            row_dates=pd.Series(dates),
+            full_target=df["target"],
+            row_dates=df["date"],
             val_row_ids=val_ids,
-            train_row_ids=np.arange(112),
         )
+        week_before = df["target"].to_numpy()[val_ids - week]
         assert result["method"] == "same_time_last_week"
-        assert result["rmse"] == pytest.approx(0.0, abs=1e-9)  # every weekday found
+        assert result["label"] == "Same time last week"
+        assert result["mae"] == pytest.approx(np.mean(np.abs(df["target"].to_numpy()[val_ids] - week_before)))
+        repeated = df["target"].to_numpy()[cut - week + (np.arange(len(val_ids)) % week)]
+        assert result["mae"] < np.mean(np.abs(df["target"].to_numpy()[val_ids] - repeated)) / 2
 
-    def test_a_gap_of_a_week_or_more_still_finds_the_last_training_weeks(self):
+    def test_a_hole_in_the_data_is_left_empty_not_filled_from_an_older_week(self):
+        """Only y(t - 7 days) counts: where that day has no value, the row gets
+        NaN (and later the training average), never the value two weeks back."""
         dates = pd.date_range("2024-01-01", periods=140, freq="D")
-        target = pd.Series(dates.dayofweek.to_numpy(dtype=float))
-        train_ids = np.arange(100)  # 12 days of gap before validation
+        target = pd.Series(np.arange(140, dtype=float))
+        known = target.drop(index=[105, 106])  # two days missing, a week before rows 112-113
         val_ids = np.arange(112, 140)
-        found = baselines.same_time_last_week(target.reindex(train_ids), pd.Series(dates), val_ids)
-        assert not np.isnan(found).any()
-        assert (found == target.iloc[112:].to_numpy()).all()
+        found = baselines.same_time_last_week(known, pd.Series(dates), val_ids)
+        assert np.isnan(found[:2]).all()
+        assert (found[2:] == target.iloc[114:140].to_numpy() - 7).all()
 
     def test_shared_timestamps_fall_back_to_the_average(self):
         df = _hourly(weeks=2)
@@ -119,6 +128,73 @@ class TestScoreBaseline:
             val_row_ids=val_ids,
         )
         assert result["method"] == "average"
+        assert result["reason"] == baselines.REASON_SHARED_TIMESTAMPS
+
+    def test_with_a_group_column_each_series_is_matched_with_its_own_last_week(self):
+        # GEN-165: two locations per hour, on very different levels. Matched
+        # within each location, last week's value is exact.
+        a, b = _hourly(weeks=2), _hourly(weeks=2)
+        b["target"] += 200
+        both = pd.concat([a.assign(location="A"), b.assign(location="B")], ignore_index=True)
+        both = both.sort_values(["date", "location"], ignore_index=True)
+        val_ids = np.arange(len(both) - 48, len(both))  # the last day, both locations
+        result = baselines.score_baseline(
+            is_classification=False,
+            y_train=both["target"].iloc[:-48],
+            y_val=both["target"].iloc[-48:],
+            model_metrics={"rmse": 1.0},
+            full_target=both["target"],
+            row_dates=both["date"],
+            val_row_ids=val_ids,
+            row_groups=both["location"],
+        )
+        assert result["method"] == "same_time_last_week"
+        assert result["rmse"] == pytest.approx(0.0)
+        assert "reason" not in result
+
+    def test_a_timestamp_shared_within_a_group_still_falls_back_with_its_reason(self):
+        df = _hourly(weeks=2)
+        doubled = pd.concat([df, df], ignore_index=True).assign(location="A")
+        val_ids = np.arange(len(doubled) - 24, len(doubled))
+        result = baselines.score_baseline(
+            is_classification=False,
+            y_train=doubled["target"].iloc[:-24],
+            y_val=doubled["target"].iloc[-24:],
+            model_metrics={"rmse": 1.0},
+            full_target=doubled["target"],
+            row_dates=doubled["date"],
+            val_row_ids=val_ids,
+            row_groups=doubled["location"],
+        )
+        assert result["method"] == "average"
+        assert result["reason"] == baselines.REASON_SHARED_TIMESTAMPS_IN_GROUP
+
+    def test_one_repeated_hour_leaves_only_that_hour_without_a_value(self):
+        """A duplicated record or a repeated daylight-saving hour doesn't switch
+        the whole baseline to the average: only the ambiguous hour is unknown."""
+        df = _hourly(weeks=3)
+        repeated = pd.concat([df, df.iloc[[len(df) - 168 - 5]]], ignore_index=True)  # one hour, a week before validation
+        val_ids = np.arange(len(df) - 24, len(df))
+        result = baselines.score_baseline(
+            is_classification=False,
+            y_train=repeated["target"].iloc[: len(df) - 24],
+            y_val=repeated["target"].iloc[val_ids],
+            model_metrics={"rmse": 1.0},
+            full_target=repeated["target"],
+            row_dates=repeated["date"],
+            val_row_ids=val_ids,
+        )
+        assert result["method"] == "same_time_last_week"
+        assert "reason" not in result
+        found = baselines.same_time_last_week(repeated["target"], repeated["date"], val_ids)
+        assert np.isnan(found).sum() == 1
+
+    def test_a_missing_group_is_a_series_of_its_own(self):
+        df = _hourly(weeks=2)
+        found = baselines.same_time_last_week(
+            df["target"], df["date"], np.arange(len(df) - 24, len(df)), pd.Series([None] * len(df))
+        )
+        assert (found == df["target"].iloc[-192:-168].to_numpy()).all()
 
     def test_too_few_rows_a_week_back_fall_back_to_the_average(self):
         df = _hourly(weeks=1)  # validation rows have no week before them
@@ -133,6 +209,38 @@ class TestScoreBaseline:
             val_row_ids=val_ids,
         )
         assert result["method"] == "average"
+        assert result["reason"] == baselines.REASON_LOW_COVERAGE
+
+    @pytest.mark.parametrize("duplicated", ["last hour", "first hour"])
+    def test_one_duplicated_hour_does_not_hide_low_coverage(self, duplicated):
+        """8 days of hourly data, most validation rows with no week before them,
+        and one record written twice: the reason is still the low coverage, not
+        shared timestamps, which a group column could not fix."""
+        df = _hourly(weeks=2).iloc[: 8 * 24]  # 8 days
+        row = len(df) - 1 if duplicated == "last hour" else 0
+        repeated = pd.concat([df, df.iloc[[row]]], ignore_index=True)
+        val_ids = np.arange(len(df) - 48, len(df))  # the last 2 days: only the last day has a week before it
+        result = baselines.score_baseline(
+            is_classification=False,
+            y_train=repeated["target"].iloc[: len(df) - 48],
+            y_val=repeated["target"].iloc[val_ids],
+            model_metrics={"rmse": 1.0},
+            full_target=repeated["target"],
+            row_dates=repeated["date"],
+            val_row_ids=val_ids,
+        )
+        assert result["method"] == "average"
+        assert result["reason"] == baselines.REASON_LOW_COVERAGE
+
+    def test_without_dates_the_average_needs_no_reason(self):
+        result = baselines.score_baseline(
+            is_classification=False,
+            y_train=pd.Series([1.0, 2.0, 3.0]),
+            y_val=pd.Series([2.0, 2.0]),
+            model_metrics={"rmse": 1.0},
+        )
+        assert result["method"] == "average"
+        assert "reason" not in result
 
     def test_nothing_to_score_without_validation_rows(self):
         assert baselines.score_baseline(
@@ -195,6 +303,50 @@ async def test_baseline_uses_the_rows_left_after_outlier_removal(tmp_path):
     assert result["validation_samples"] == 168
 
 
+def _two_locations(weeks: int = 6) -> pd.DataFrame:
+    """Hourly rows for two locations per hour on different levels (GEN-165).
+    is_b, the only feature, says which location a row is, so the model knows
+    nothing of the weekly pattern."""
+    a, b = _hourly(weeks=weeks, noise=2.0, seed=1), _hourly(weeks=weeks, noise=2.0, seed=2)
+    b["target"] += 200
+    both = pd.concat([a.assign(location="A", is_b=0), b.assign(location="B", is_b=1)], ignore_index=True)
+    both["date"] = both["date"].dt.strftime("%Y-%m-%d %H:%M")
+    return both.sample(frac=1, random_state=0).reset_index(drop=True)
+
+
+@pytest.mark.asyncio
+async def test_a_group_column_scores_each_series_against_its_own_last_week(tmp_path):
+    result = await _train(
+        tmp_path, _two_locations(), modelType="linear_regression", taskType="regression",
+        featureColumns=["is_b"], splitMethod="time_based", dateColumn="date", groupColumn="location",
+    )
+    baseline = result["baseline"]
+    assert baseline["method"] == "same_time_last_week"
+    # Knowing only the location, the model is far behind last week's value.
+    assert baseline["rmse"] < result["metrics"]["rmse"]
+    assert baseline["improvement"]["text"].endswith("higher than baseline")
+
+
+@pytest.mark.asyncio
+async def test_several_series_without_a_group_column_say_why_the_average_is_used(tmp_path):
+    result = await _train(
+        tmp_path, _two_locations(), modelType="linear_regression", taskType="regression",
+        featureColumns=["is_b"], splitMethod="time_based", dateColumn="date",
+    )
+    assert result["baseline"]["method"] == "average"
+    assert result["baseline"]["reason"] == baselines.REASON_SHARED_TIMESTAMPS
+
+
+@pytest.mark.asyncio
+async def test_a_group_column_missing_from_the_data_is_reported(tmp_path):
+    result = await _train(
+        tmp_path, _two_locations(), modelType="linear_regression", taskType="regression",
+        featureColumns=["is_b"], splitMethod="time_based", dateColumn="date", groupColumn="store",
+    )
+    assert result["success"] is False
+    assert "store" in result["error"]
+
+
 @pytest.mark.asyncio
 async def test_random_split_classification_uses_the_most_common_class(tmp_path):
     rng = np.random.default_rng(1)
@@ -228,3 +380,22 @@ def test_stored_training_metrics_keep_the_baseline():
         "baseline": {"method": "same_time_last_week", "label": "Same time last week", "rmse": 6.0},
     }
     assert normalize_training_metrics({"rmse": 1.0, "baseline": "x"}) == {"rmse": 1.0}
+
+
+def test_stored_training_metrics_keep_why_the_average_was_used():
+    """GEN-165: the grade shows why the baseline is the average, so the reason
+    is kept with the model's metrics."""
+    from app.services.ml_models import normalize_training_metrics
+
+    stored = normalize_training_metrics(
+        {
+            "rmse": 2.0,
+            "baseline": {
+                "method": baselines.AVERAGE,
+                "label": "Average of the training rows",
+                "reason": baselines.REASON_SHARED_TIMESTAMPS,
+                "rmse": 9.0,
+            },
+        }
+    )
+    assert stored["baseline"]["reason"] == baselines.REASON_SHARED_TIMESTAMPS

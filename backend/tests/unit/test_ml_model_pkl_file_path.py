@@ -6,6 +6,8 @@ from types import SimpleNamespace
 from unittest.mock import AsyncMock
 from uuid import uuid4
 
+import os
+
 import pytest
 from pydantic import ValidationError
 
@@ -110,30 +112,188 @@ class TestUpdatePklFile:
 
 
 class TestDeleteKeepsFilesOutsideMlModelsDir:
+    """A model's local file is queued for removal when the delete commits, only if it
+    is inside the ML models folder and no other live model or version uses it."""
+
+    @staticmethod
+    def _service(pkl_file, referenced=False):
+        repository = AsyncMock()
+        # a row stored before pkl_file was validated may point anywhere
+        repository.get_by_id.return_value = SimpleNamespace(
+            id=uuid4(), pkl_file=pkl_file, pkl_file_id=None, active_version_id=None
+        )
+        repository.is_file_referenced.return_value = referenced
+        repository.is_live_upload_stored_at.return_value = False
+        return MLModelsService(repository), repository
+
+    @pytest.fixture
+    def queued(self, monkeypatch):
+        calls = []
+        monkeypatch.setattr(
+            "app.services.ml_models.remove_files_after_commit",
+            lambda session, model_id=None, paths=(): calls.append(tuple(paths)),
+        )
+        return calls
+
     @pytest.mark.asyncio
-    async def test_does_not_remove_file_outside(self, ml_models_dir, tmp_path):
+    async def test_does_not_remove_file_outside(self, ml_models_dir, tmp_path, queued):
         outside = tmp_path / "keep.txt"
         outside.write_text("x")
-        repository = AsyncMock()
-        # a row stored before pkl_file was validated
-        repository.get_by_id.return_value = SimpleNamespace(pkl_file=str(outside), pkl_file_id=None)
+        service, repository = self._service(str(outside))
 
-        await MLModelsService(repository).delete(uuid4())
+        await service.delete(uuid4())
 
         assert outside.exists()
+        assert queued == [()]
         repository.delete.assert_awaited_once()
 
     @pytest.mark.asyncio
-    async def test_removes_file_inside(self, ml_models_dir):
+    async def test_removes_file_inside(self, ml_models_dir, queued):
         inside = ml_models_dir / "model.pkl"
         inside.write_text("x")
+        service, repository = self._service(str(inside))
+
+        await service.delete(uuid4())
+
+        assert queued == [(str(inside),)]
+        repository.delete.assert_awaited_once()
+
+    @pytest.mark.asyncio
+    async def test_keeps_file_inside_another_model_uses(self, ml_models_dir, queued):
+        inside = ml_models_dir / "model.pkl"
+        inside.write_text("x")
+        service, repository = self._service(str(inside), referenced=True)
+
+        await service.delete(uuid4())
+
+        assert queued == [()]
+        repository.delete.assert_awaited_once()
+
+    @staticmethod
+    def _uploaded(ml_models_dir, monkeypatch, used_by_id, delete_fails=False):
+        """A model whose pkl_file is its upload's stored file, saved under a name that
+        isn't the upload's File Manager id (as older releases saved it on local storage)."""
+        from app.dependencies import injector as injector_module
+
+        stored = ml_models_dir / "9f3c-stored-name.pkl"
+        stored.write_text("x")
+        file_id = uuid4()
+        record = SimpleNamespace(
+            id=file_id, storage_provider="local", storage_path=str(ml_models_dir.parent), path=f"{ml_models_dir.name}/{stored.name}"
+        )
+        live = {"record": True}
+        file_manager = AsyncMock()
+        file_manager.get_file_by_id.return_value = record
+
+        async def delete_file(fid, **kwargs):
+            if delete_fails:
+                raise RuntimeError("settings lookup failed")
+            live["record"] = False
+
+        file_manager.delete_file.side_effect = delete_file
+        monkeypatch.setattr(injector_module.injector, "get", lambda cls: file_manager)
         repository = AsyncMock()
-        repository.get_by_id.return_value = SimpleNamespace(pkl_file=str(inside), pkl_file_id=None)
+        repository.get_by_id.return_value = SimpleNamespace(
+            id=uuid4(), pkl_file=str(stored), pkl_file_id=file_id, active_version_id=None
+        )
+
+        async def referenced(fid, paths=()):
+            # Another model uses the upload by its id only; nothing names the stored path.
+            return used_by_id and fid is not None
+
+        async def stored_at(path):
+            return live["record"] and os.path.normpath(path) == os.path.normpath(str(stored))
+
+        repository.is_file_referenced.side_effect = referenced
+        repository.is_live_upload_stored_at.side_effect = stored_at
+        return MLModelsService(repository), file_manager, stored, file_id
+
+    @pytest.mark.asyncio
+    async def test_an_upload_another_model_uses_by_id_keeps_its_stored_file(self, ml_models_dir, queued, monkeypatch):
+        service, file_manager, stored, _ = self._uploaded(ml_models_dir, monkeypatch, used_by_id=True)
+
+        await service.delete(uuid4())
+
+        assert queued == [()]  # the stored file is not removed as a local file
+        file_manager.delete_file.assert_not_awaited()
+        assert stored.exists()
+
+    @pytest.mark.asyncio
+    async def test_an_unused_upload_is_deleted_through_file_manager_then_its_path(self, ml_models_dir, queued, monkeypatch):
+        service, file_manager, stored, file_id = self._uploaded(ml_models_dir, monkeypatch, used_by_id=False)
+
+        await service.delete(uuid4())
+
+        file_manager.delete_file.assert_awaited_once_with(str(file_id), storage_after_commit=True)
+        assert queued == [(str(stored),)]  # its record is gone, so the path the model named goes too
+
+    @pytest.mark.asyncio
+    async def test_a_failed_file_manager_delete_keeps_the_stored_file(self, ml_models_dir, queued, monkeypatch):
+        service, _, stored, _ = self._uploaded(ml_models_dir, monkeypatch, used_by_id=False, delete_fails=True)
+
+        await service.delete(uuid4())
+
+        assert queued == [()]  # the record is still live, so its file is not removed
+        assert stored.exists()
+
+    @pytest.mark.asyncio
+    async def test_an_unreadable_versions_folder_still_deletes_the_model(self, ml_models_dir, queued, monkeypatch):
+        from app.services import ml_model_versions as versions_module
+
+        service, repository = self._service(None)
+        monkeypatch.setattr(versions_module, "VERSION_FILES_DIR", str(ml_models_dir / "versions"))
+        version_dir = ml_models_dir / "versions" / str(repository.get_by_id.return_value.id)
+        version_dir.mkdir(parents=True)
+        real_listdir = os.listdir
+
+        def listdir(path):
+            if os.path.normpath(str(path)) == os.path.normpath(str(version_dir)):
+                raise PermissionError("denied")
+            return real_listdir(path)
+
+        monkeypatch.setattr(os, "listdir", listdir)
+
+        await service.delete(uuid4())
+
+        repository.delete.assert_awaited_once()
+        assert queued == [()]
+
+    @pytest.mark.asyncio
+    async def test_a_path_only_model_keeps_another_uploads_stored_file(self, ml_models_dir, queued):
+        stored = ml_models_dir / "b-stored-name.pkl"
+        stored.write_text("x")
+        service, repository = self._service(str(stored))
+        repository.is_live_upload_stored_at.return_value = True  # upload B's stored file; B is live
+
+        await service.delete(uuid4())
+
+        assert queued == [()]
+        assert stored.exists()
+
+    @pytest.mark.asyncio
+    async def test_an_unused_uploads_copy_in_the_ml_models_folder_is_removed(self, ml_models_dir, queued, monkeypatch, tmp_path):
+        """Stored outside the ML models folder, the upload route copies it to <id>.pkl there."""
+        from app.dependencies import injector as injector_module
+        from app.services import ml_models as service_module
+
+        monkeypatch.setattr(service_module, "ML_MODELS_UPLOAD_DIR", str(ml_models_dir))
+        file_id = uuid4()
+        copy = ml_models_dir / f"{file_id}.pkl"
+        copy.write_text("x")
+        record = SimpleNamespace(id=file_id, storage_provider="local", storage_path=str(tmp_path / "custom"), path="u.pkl")
+        file_manager = AsyncMock()
+        file_manager.get_file_by_id.return_value = record
+        monkeypatch.setattr(injector_module.injector, "get", lambda cls: file_manager)
+        repository = AsyncMock()
+        # The model's row names the upload by id only; its copy is the upload route's.
+        repository.get_by_id.return_value = SimpleNamespace(id=uuid4(), pkl_file=None, pkl_file_id=file_id, active_version_id=None)
+        repository.is_file_referenced.return_value = False
+        repository.is_live_upload_stored_at.return_value = False
 
         await MLModelsService(repository).delete(uuid4())
 
-        assert not inside.exists()
-        repository.delete.assert_awaited_once()
+        file_manager.delete_file.assert_awaited_once_with(str(file_id), storage_after_commit=True)
+        assert queued == [(str(copy),)]
 
 
 class TestUploadFilePath:

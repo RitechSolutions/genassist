@@ -35,10 +35,13 @@ final class InMemorySecureStore: SecureValueStore, @unchecked Sendable {
 }
 
 /// Answers the start-conversation call with a fixed new conversation, so tests can start one
-/// without a server. Only requests to the tests' own host are answered.
+/// without a server. Only requests to the tests' own host are answered. A conversation read
+/// (GET) answers with `newerMessages`, as the server's messages newer than the saved ones.
 final class StubChatAPI: URLProtocol {
     static let host = "chat.example.invalid"
     static let conversationId = "conv-new"
+    nonisolated(unsafe) static var newerMessages: [Message] = []
+    nonisolated(unsafe) static var conversationReads: [URL] = []
 
     override class func canInit(with request: URLRequest) -> Bool {
         request.url?.host == host
@@ -47,14 +50,33 @@ final class StubChatAPI: URLProtocol {
     override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
 
     override func startLoading() {
+        if request.httpMethod == "GET" {
+            StubChatAPI.conversationReads.append(request.url!)
+            answer(conversationBody())
+            return
+        }
         let body = """
         {"message":"ok","agent_id":"agent-new","conversation_id":"\(StubChatAPI.conversationId)",\
         "agent_welcome_message":"Hi from the new agent","agent_welcome_title":"New welcome"}
         """
+        answer(Data(body.utf8))
+    }
+
+    private func answer(_ body: Data) {
         let response = HTTPURLResponse(url: request.url!, statusCode: 200, httpVersion: nil, headerFields: ["Content-Type": "application/json"])!
         client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
-        client?.urlProtocol(self, didLoad: Data(body.utf8))
+        client?.urlProtocol(self, didLoad: body)
         client?.urlProtocolDidFinishLoading(self)
+    }
+
+    private func conversationBody() -> Data {
+        let messages = (try? JSONEncoder().encode(StubChatAPI.newerMessages)).flatMap { String(data: $0, encoding: .utf8) } ?? "[]"
+        return Data("""
+        {"operator_id":"op","data_source_id":"ds","conversation_date":"2025-10-30T22:00:00Z",\
+        "word_count":0,"customer_ratio":0,"agent_ratio":0,"duration":0,"status":"in_progress",\
+        "conversation_type":"chat","id":"\(StubChatAPI.conversationId)","created_at":"2025-10-30T22:00:00Z",\
+        "updated_at":"2025-10-30T22:00:00Z","messages":\(messages)}
+        """.utf8)
     }
 
     override func stopLoading() {}
@@ -82,7 +104,8 @@ private let stubChatAPIRegistered: Bool = URLProtocol.registerClass(StubChatAPI.
             metadata: ChatMetadata(userInfo: [:]),
             useWs: false,
             tenant: tenant,
-            secureStore: store
+            secureStore: store,
+            historyStore: InMemoryProtectedStore()
         )
     }
 

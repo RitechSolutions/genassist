@@ -18,8 +18,10 @@ import { Textarea } from "@/components/ui/textarea";
 import { cn } from "@/lib/utils";
 import { extractErrorMessage } from "@/helpers/apiError";
 import { formatDateTime } from "@/helpers/utils";
-import { changeActiveMLModelVersion, getMLModelVersions, MLModelVersion } from "@/services/mlModels";
-import { compareVersions, mainScore, versionSections } from "../helpers/recipe";
+import { changeActiveMLModelVersion, MLModelVersion } from "@/services/mlModels";
+import { modelVersionsQuery } from "../helpers/modelVersionsQuery";
+import { baselineComparison, mainScore } from "../helpers/recipe";
+import { compareVersionDetails, versionDetailSections } from "../helpers/versionDetails";
 import { isForbidden, PROMOTE_REFUSED_MESSAGE, PromoteAccess } from "../helpers/pipelineRuns";
 import {
   isInputsDiffer,
@@ -28,6 +30,7 @@ import {
   versionActionDone,
   versionActionLabel,
 } from "../helpers/versionActions";
+import { versionCreatorLabel } from "../helpers/createdBy";
 
 const SOURCE_LABEL: Record<MLModelVersion["source"], string> = {
   training: "Trained",
@@ -44,8 +47,8 @@ interface PendingChange {
 }
 
 /**
- * A model's versions, each with its scores and the recipe it was trained with
- * (GEN-87); any two can be compared side by side. A candidate can be promoted
+ * A model's versions, each with its file and inputs, its scores and
+ * the recipe it was trained with; any two can be compared side by side. A candidate can be promoted
  * and a retired version rolled back to, with an optional reason (GEN-85).
  * Shown on the model page behind workflow.mlRedesign.
  */
@@ -63,10 +66,7 @@ export const ModelVersions: React.FC<{
   const [changing, setChanging] = useState(false);
   const [picked, setPicked] = useState<string[]>([]);
   const [comparing, setComparing] = useState(false);
-  const versionsQuery = useQuery({
-    queryKey: ["ml-model-versions", modelId],
-    queryFn: () => getMLModelVersions(modelId),
-  });
+  const versionsQuery = useQuery(modelVersionsQuery(modelId));
   const { refetch } = versionsQuery;
   const lastRefreshKey = useRef(refreshKey);
   useEffect(() => {
@@ -131,7 +131,7 @@ export const ModelVersions: React.FC<{
   return (
     <>
       <div className="mb-2 flex items-center justify-between gap-2">
-        <p className="text-xs text-muted-foreground">Tick two versions to compare their scores and recipes.</p>
+        <p className="text-xs text-muted-foreground">Tick two versions to compare their files, inputs, scores and recipes.</p>
         <Button
           type="button"
           size="sm"
@@ -147,6 +147,7 @@ export const ModelVersions: React.FC<{
           const recipe = version.recipe ?? null;
           const rows = (recipe?.data as { rows?: { training?: number } } | undefined)?.rows;
           const score = mainScore(version.training_metrics);
+          const vsBaseline = baselineComparison(version.training_metrics);
           const action = versionAction(version);
           return (
             <div key={version.id} className="flex flex-wrap items-center justify-between gap-3 px-4 py-3">
@@ -158,10 +159,25 @@ export const ModelVersions: React.FC<{
                 />
                 <span className="font-medium">v{version.version_number}</span>
                 {version.stage === "active" && <Badge>Active</Badge>}
+                {version.stage === "candidate" && (
+                  <Badge variant="outline" title="Not used by workflows until it is promoted">
+                    Candidate
+                  </Badge>
+                )}
                 {version.stage === "retired" && <Badge variant="secondary">Retired</Badge>}
                 {score && <span className="font-medium">{score}</span>}
+                {vsBaseline && (
+                  <span
+                    className="text-muted-foreground"
+                    title={`${vsBaseline.text} (${vsBaseline.baselineLabel}, same validation rows)`}
+                    data-testid="version-vs-baseline"
+                  >
+                    {vsBaseline.grade}
+                  </span>
+                )}
                 <span className="text-muted-foreground">
-                  {SOURCE_LABEL[version.source] ?? version.source} · {formatDateTime(version.created_at)}
+                  {SOURCE_LABEL[version.source] ?? version.source} · {formatDateTime(version.created_at)} · by{" "}
+                  {versionCreatorLabel(version)}
                   {typeof rows?.training === "number" ? ` · ${rows.training} training rows` : ""}
                   {version.based_on_version_number
                     ? ` · settings edited on v${version.based_on_version_number}`
@@ -184,18 +200,15 @@ export const ModelVersions: React.FC<{
                     {versionActionLabel(action)}
                   </Button>
                 )}
-                {recipe || score ? (
-                  <Button type="button" variant="outline" size="sm" onClick={() => setOpen(version)}>
-                    {recipe ? "Recipe" : "Scores"}
-                  </Button>
-                ) : (
-                  <span
-                    className="text-xs text-muted-foreground"
-                    title="Only versions made by Train Model since recipes were recorded have one."
-                  >
-                    No recipe
-                  </span>
-                )}
+                <Button
+                  type="button"
+                  variant="outline"
+                  size="sm"
+                  aria-label={`Details of v${version.version_number}`}
+                  onClick={() => setOpen(version)}
+                >
+                  Details
+                </Button>
               </div>
             </div>
           );
@@ -205,24 +218,29 @@ export const ModelVersions: React.FC<{
       <Dialog open={open !== null} onOpenChange={(isOpen) => !isOpen && setOpen(null)}>
         <DialogContent className="max-h-[85vh] max-w-2xl overflow-y-auto">
           <DialogHeader>
-            <DialogTitle>
-              {open?.recipe ? "Recipe" : "Scores"} of v{open?.version_number}
-            </DialogTitle>
+            <DialogTitle>Details of v{open?.version_number}</DialogTitle>
           </DialogHeader>
-          <div className="space-y-4" data-testid="model-version-recipe">
-            {versionSections(open?.training_metrics, open?.recipe).map((section) => (
+          <div className="space-y-4" data-testid="model-version-details">
+            {(open ? versionDetailSections(open) : []).map((section) => (
               <div key={section.title}>
                 <h3 className="mb-1 text-sm font-semibold">{section.title}</h3>
                 <dl className="grid grid-cols-[minmax(0,10rem)_minmax(0,1fr)] gap-x-4 gap-y-1 text-sm">
                   {section.rows.map((row) => (
                     <React.Fragment key={row.label}>
                       <dt className="text-muted-foreground">{row.label}</dt>
-                      <dd className="break-words font-mono text-xs leading-5">{row.value}</dd>
+                      <dd className="break-words font-mono text-xs leading-5" title={row.title}>
+                        {row.value}
+                      </dd>
                     </React.Fragment>
                   ))}
                 </dl>
               </div>
             ))}
+            {open && !open.recipe && (
+              <p className="text-xs text-muted-foreground">
+                No recipe. Only versions made by Train Model since recipes were recorded have one.
+              </p>
+            )}
           </div>
         </DialogContent>
       </Dialog>
@@ -284,10 +302,7 @@ export const ModelVersions: React.FC<{
           {compared.length === 2 && (
             <div className="space-y-4" data-testid="model-version-compare">
               <p className="text-xs text-muted-foreground">Rows that differ are highlighted.</p>
-              {compareVersions(
-                { metrics: compared[0].training_metrics, recipe: compared[0].recipe },
-                { metrics: compared[1].training_metrics, recipe: compared[1].recipe }
-              ).map((section) => (
+              {compareVersionDetails(compared[0], compared[1]).map((section) => (
                 <div key={section.title}>
                   <h3 className="mb-1 text-sm font-semibold">{section.title}</h3>
                   <table className="w-full table-fixed text-sm">

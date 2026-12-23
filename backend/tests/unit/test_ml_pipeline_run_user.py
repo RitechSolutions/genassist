@@ -245,3 +245,122 @@ class TestScheduledRunUser:
     @pytest.mark.asyncio
     async def test_a_config_without_a_user_runs_as_nobody(self):
         assert await _run_scheduler(_config(None)) == [None]
+
+
+# --- Workflow schedules run as their owner; webhook triggers credit nobody ---
+
+def _engine(seen, error=None):
+    async def execute_from_node(**_):
+        seen.append(get_current_user_id())
+        if error:
+            raise error
+        state = MagicMock(execution_id=None)
+        state.format_state_as_response.return_value = {}
+        return state
+
+    engine = MagicMock()
+    engine.execute_from_node = execute_from_node
+    return engine
+
+
+def _agent():
+    return SimpleNamespace(workflow=SimpleNamespace(id=uuid4(), nodes=[{"id": "n1", "type": "webhookTriggerNode"}], edges=[]))
+
+
+def _session(active_users):
+    session = AsyncMock()
+    session.execute = AsyncMock(return_value=_user_lookup(active_users))
+    return session
+
+
+async def _run_schedule(schedule, active_users, engine):
+    from app.tasks import workflow_schedule_tasks as module
+
+    run = SimpleNamespace(id=uuid4(), status="pending", schedule_id=schedule.id)
+    run_repository = MagicMock(get_by_id=AsyncMock(return_value=run), update_status=AsyncMock())
+    schedule_repository = MagicMock(get_by_id=AsyncMock(return_value=schedule))
+    agent_repository = MagicMock(get_by_id_full=AsyncMock(return_value=_agent()))
+    manager = MagicMock()
+    manager.get_tenant_session_factory.return_value = _session_factory(_session(active_users))
+    with patch.object(module, "get_tenant_context", return_value="tenant-a"), \
+            patch.object(module, "multi_tenant_manager", manager), \
+            patch.object(module, "WorkflowScheduleRunRepository", return_value=run_repository), \
+            patch.object(module, "WorkflowScheduleRepository", return_value=schedule_repository), \
+            patch.object(module, "AgentRepository", return_value=agent_repository), \
+            patch.object(module, "_notify_run_failed"), \
+            patch("app.modules.workflow.engine.workflow_state.run_failure_message", return_value=None), \
+            patch("app.modules.workflow.engine.workflow_engine.WorkflowEngine", return_value=engine):
+        await module.execute_workflow_run_async(run.id)
+    return run_repository
+
+
+def _schedule(created_by, updated_by=None):
+    return SimpleNamespace(
+        id=uuid4(), agent_id=uuid4(), thread_id_mode="new", fixed_thread_id=None,
+        input_data={}, created_by=created_by, updated_by=updated_by,
+    )
+
+
+class TestWorkflowScheduleRunUser:
+    @pytest.mark.asyncio
+    async def test_a_schedule_runs_as_its_last_editor(self):
+        owner, editor = uuid4(), uuid4()
+        seen = []
+        await _run_schedule(_schedule(owner, editor), [owner, editor], _engine(seen))
+        assert seen == [editor]
+        assert get_current_user_id() is None
+
+    @pytest.mark.asyncio
+    async def test_an_inactive_owner_is_not_credited(self):
+        seen = []
+        await _run_schedule(_schedule(uuid4()), [], _engine(seen))
+        assert seen == [None]
+
+    @pytest.mark.asyncio
+    async def test_the_user_is_cleared_when_the_schedule_run_fails(self):
+        owner = uuid4()
+        seen = []
+        run_repository = await _run_schedule(_schedule(owner), [owner], _engine(seen, RuntimeError("node failed")))
+        assert seen == [owner]
+        assert get_current_user_id() is None
+        assert run_repository.update_status.await_args.kwargs["error_message"] == "node failed"
+
+
+async def _run_webhook(webhook, active_users, engine):
+    from app.tasks import workflow_trigger_tasks as module
+
+    run = SimpleNamespace(
+        id=uuid4(), status="pending", webhook_id=webhook.id, agent_id=uuid4(),
+        node_id="n1", input_data={}, thread_id=None,
+    )
+    run_repository = MagicMock(get_by_id=AsyncMock(return_value=run), update_status=AsyncMock())
+    webhook_repository = MagicMock(get_by_id=AsyncMock(return_value=webhook))
+    agent_repository = MagicMock(get_by_id_full=AsyncMock(return_value=_agent()))
+    manager = MagicMock()
+    manager.get_tenant_session_factory.return_value = _session_factory(_session(active_users))
+    with patch.object(module, "get_tenant_context", return_value="tenant-a"), \
+            patch.object(module, "multi_tenant_manager", manager), \
+            patch.object(module, "WorkflowTriggerRunRepository", return_value=run_repository), \
+            patch.object(module, "WebhookRepository", return_value=webhook_repository), \
+            patch.object(module, "AgentRepository", return_value=agent_repository), \
+            patch.object(module, "_notify_run_failed"), \
+            patch("app.modules.workflow.engine.workflow_state.run_failure_message", return_value=None), \
+            patch("app.modules.workflow.engine.workflow_engine.WorkflowEngine", return_value=engine):
+        await module.execute_webhook_trigger_run_async(run.id)
+    return run_repository
+
+
+def _webhook(created_by, updated_by=None):
+    return SimpleNamespace(id=uuid4(), is_active=1, created_by=created_by, updated_by=updated_by)
+
+
+class TestWebhookTriggerRunUser:
+    """A webhook's input comes from outside, so its run credits no person."""
+
+    @pytest.mark.asyncio
+    async def test_a_webhook_run_credits_nobody_even_with_an_active_owner(self):
+        owner = uuid4()
+        seen = []
+        await _run_webhook(_webhook(owner, owner), [owner], _engine(seen))
+        assert seen == [None]
+        assert get_current_user_id() is None

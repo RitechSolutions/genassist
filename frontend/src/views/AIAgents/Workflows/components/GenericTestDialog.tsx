@@ -18,6 +18,7 @@ import {
 } from "@/services/workflows";
 import { extractDynamicVariables, getValueFromPath, parseInputValue, truncateNodeOutput } from "../utils/helpers";
 import { testNodeSettingsKey, upstreamSourcesKey } from "../utils/trainingInputFile";
+import { previousTestValue, testInputToKeep } from "../utils/testInputMemory";
 import { useWorkflowExecution } from "../context/WorkflowExecutionContext";
 import { WorkflowContext } from "../context/WorkflowContext";
 import { SchemaField, SchemaType } from "../types/schemas";
@@ -181,15 +182,9 @@ export const GenericTestDialog: React.FC<GenericTestDialogProps> = ({
 
       // Get the node's own output to check for previous test input values
       const nodeOutput = nodeId ? getNodeOutput(nodeId) : null;
-      const output = nodeOutput ? nodeOutput.output : null;
 
       allFields.forEach((field) => {
-        let previousValueStr = "";
-        if (output && typeof output === "object" && output !== null) {
-          const outputObj = output as Record<string, unknown>;
-          const prevValue = outputObj[`session.${field.id}`];
-          previousValueStr = prevValue !== undefined ? String(prevValue) : "";
-        }
+        const previousValueStr = previousTestValue(nodeOutput, field.id);
         let defaultValue: string = field.defaultValue || previousValueStr || "";
 
         // Try to get value from availableData using the field ID as a path
@@ -453,7 +448,8 @@ export const GenericTestDialog: React.FC<GenericTestDialogProps> = ({
               truncatedOutput,
               nodeType,
               nodeData.name || nodeType,
-              testSettingsKey()
+              testSettingsKey(),
+              testInputToKeep(nodeType, formData)
             );
         }
       } else {

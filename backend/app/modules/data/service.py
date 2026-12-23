@@ -11,6 +11,7 @@ from app.core.utils.sensitive_data_utils import redact_sensitive_substrings
 from app.core.utils.string_utils import truncate_for_log
 
 from .config import AgentRAGConfig, KbRAGConfig
+from .load_result import EmbeddingFailedError
 # VectorProvider / LegraProvider / LightRAGProvider are imported lazily where they are
 # instantiated: importing them pulls torch/sentence_transformers/faiss (vector, legra)
 # and the lightrag library, which must not be loaded in a Celery prefork master process.
@@ -166,24 +167,35 @@ class AgentRAGService:
 
         Returns:
             Dictionary with provider results
+
+        Raises:
+            EmbeddingFailedError: no provider stored the document and embedding its text failed
         """
         if not self._initialized:
             logger.error("DataSourceService not initialized")
             return {}
 
         results = {}
+        embedding_failure: Optional[EmbeddingFailedError] = None
         for provider in self.data_provider:
             try:
                 if provider.name == "legra":
                     metadata["finalize"] = legra_finalize
                 success = await provider.add_document(doc_id, content, metadata)
                 results[provider.name] = success
+            except EmbeddingFailedError as e:
+                logger.error(f"{provider.name} add_document failed: {e}")
+                results[provider.name] = False
+                embedding_failure = e
             except Exception as e:
                 logger.error(
                     f"{provider.name} add_document failed: {e}")
                 results[provider.name] = False
 
         logger.debug(f"Added document {doc_id}: {results}")
+        no_provider_stored_it = not any(results.values())
+        if embedding_failure is not None and no_provider_stored_it:
+            raise embedding_failure
         return results
 
     async def delete_document(self, doc_id: str) -> Dict[str, bool]:

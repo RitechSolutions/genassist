@@ -22,9 +22,16 @@ export interface MLModelVersion {
   model_id: string;
   version_number: number;
   stage: "active" | "candidate" | "retired";
+  pkl_file_id?: string | null;
+  pkl_file?: string | null;
+  // The model file's name; null when it isn't known.
+  file_name?: string | null;
+  file_sha256?: string | null;
   model_type: string;
+  // In the order the model was trained on.
   features: string[];
   target_variable: string;
+  inference_params?: Record<string, unknown> | null;
   training_metrics?: Record<string, unknown> | null;
   source: "migration" | "training" | "upload" | "edit";
   trained_by_workflow_id?: string | null;
@@ -35,6 +42,9 @@ export interface MLModelVersion {
   // was made before recipes were recorded.
   recipe?: Record<string, unknown> | null;
   created_at: string;
+  // Who created the version and their username; null when not recorded.
+  created_by?: string | null;
+  created_by_name?: string | null;
   // Who last made this version Active, and when (GEN-85).
   promoted_by?: string | null;
   promoted_at?: string | null;
@@ -85,6 +95,37 @@ export const changeActiveMLModelVersion = async (
 /** A model's versions, newest first. */
 export const getMLModelVersions = async (modelId: string): Promise<MLModelVersion[]> =>
   (await apiRequest<MLModelVersion[]>("GET", `${BASE}/${modelId}/versions`)) ?? [];
+
+/** A version that isn't live but could be made live (GEN-101). */
+export interface MLModelOtherVersion {
+  version_number: number;
+  is_candidate: boolean;
+  same_target: boolean;
+  training_metrics: Record<string, unknown> | null;
+}
+
+/** How one model's live version is doing (GEN-101); null where not known. */
+export interface MLModelEvaluation {
+  model_id: string;
+  live_version_number: number | null;
+  // The live version's own scores, with its baseline when one was scored.
+  training_metrics: Record<string, unknown> | null;
+  trained_at: string | null;
+  // When the live file was trained, or else uploaded.
+  file_added_at: string | null;
+  // trained_at, or else a date the live file is known to have existed by.
+  file_known_since: string | null;
+  // The newest finished pipeline run.
+  last_run_status: "completed" | "failed" | null;
+  last_run_ended_at: string | null;
+  // The newest training of any version, live or not.
+  last_trained_at: string | null;
+  // Newest first: open candidates, and retired versions with scores.
+  other_versions: MLModelOtherVersion[];
+}
+
+export const getMLModelEvaluations = async (): Promise<MLModelEvaluation[]> =>
+  (await apiRequest<MLModelEvaluation[]>("GET", `${BASE}/evaluations`)) ?? [];
 
 export const getMLModel = async (id: string): Promise<MLModel | null> => {
    return await apiRequest<MLModel>("GET", `${BASE}/${id}`) ?? null;

@@ -96,6 +96,9 @@ export type TrainModelDialogProps = BaseNodeDialogProps<
   TrainModelNodeData
 >;
 
+// The Group Column choice for "no group column" (a Select item can't be empty).
+const NO_GROUP_COLUMN = "__none__";
+
 /**
  * Train Model in five sections that follow the order the node runs in
  * (3.15): task type and data, split and scoring, prepare, model, tuning, with
@@ -121,6 +124,7 @@ export const TrainModelSectionsDialog: React.FC<TrainModelDialogProps> = (props)
       // A node with a date column and no split method trains on a time split.
       splitMethod: data.splitMethod || (data.dateColumn ? "time_based" : "random"),
       dateColumn: data.dateColumn || "",
+      groupColumn: data.groupColumn || "",
       hyperparameterOptimization: data.hyperparameterOptimization || "none",
       optimizationConfig: data.optimizationConfig || {},
       scalingMethod: data.scalingMethod || "auto",
@@ -161,6 +165,7 @@ export const TrainModelSectionsDialog: React.FC<TrainModelDialogProps> = (props)
           ? data.splitMethod
           : v.splitMethod,
       dateColumn: v.splitMethod === "time_based" ? v.dateColumn : undefined,
+      groupColumn: v.splitMethod === "time_based" && v.groupColumn ? v.groupColumn : undefined,
       hyperparameterOptimization: v.hyperparameterOptimization,
       // With Tuning off only the metric (set under Split and scoring) is kept.
       optimizationConfig:
@@ -896,6 +901,44 @@ export const TrainModelSectionsDialog: React.FC<TrainModelDialogProps> = (props)
                   )}
                   <p className="text-xs text-muted-foreground">
                     Column used to sort rows chronologically before splitting
+                  </p>
+                </div>
+              )}
+
+              {/* Group column (time-based split only, GEN-165) */}
+              {values.splitMethod === "time_based" && (
+                <div className="space-y-2">
+                  <Label htmlFor="groupColumn">Group Column</Label>
+                  {values.analysisResult ? (
+                    <Select
+                      value={values.groupColumn || NO_GROUP_COLUMN}
+                      onValueChange={(v) => setField("groupColumn", v === NO_GROUP_COLUMN ? "" : v)}
+                    >
+                      <SelectTrigger id="groupColumn" className="w-full">
+                        <SelectValue placeholder="None" />
+                      </SelectTrigger>
+                      <SelectContent>
+                        <SelectItem value={NO_GROUP_COLUMN}>None</SelectItem>
+                        {values.analysisResult.column_names.map((columnName) => (
+                          <SelectItem key={columnName} value={columnName}>
+                            {columnName}
+                          </SelectItem>
+                        ))}
+                      </SelectContent>
+                    </Select>
+                  ) : (
+                    <DraggableInput
+                      id="groupColumn"
+                      value={values.groupColumn}
+                      onChange={(e) => setField("groupColumn", e.target.value)}
+                      placeholder="Optional, e.g. location"
+                      className="w-full"
+                    />
+                  )}
+                  <p className="text-xs text-muted-foreground">
+                    Optional. For data with several series (one row per location per
+                    hour, say): the column naming each row's series, so the "same time
+                    last week" baseline compares each row with its own series.
                   </p>
                 </div>
               )}

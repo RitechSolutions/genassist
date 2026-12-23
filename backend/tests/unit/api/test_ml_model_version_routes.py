@@ -4,13 +4,17 @@ Calls the route functions with the real services on a throwaway Postgres
 database (see test_ml_model_versions_service). Synthetic models only.
 """
 
+import os
 import uuid
+from datetime import datetime, timezone
+from types import SimpleNamespace
 
 import pytest
 
 from app.api.v1.routes.ml_models import get_ml_model, get_ml_model_version, list_ml_model_versions
 from app.core.exceptions.error_messages import ErrorKey
 from app.core.exceptions.exception_classes import AppException
+from app.core.utils.model_validator import ML_MODELS_DIR
 from app.schemas.ml_model import MLModelRead, MLModelUpdate
 from app.services.ml_model_versions import VersionOrigin
 from tests.unit.test_ml_model_versions_service import (  # noqa: F401  (fixtures)
@@ -106,6 +110,80 @@ async def test_a_deleted_or_unknown_model_has_no_versions_to_read(sessions):
         with pytest.raises(AppException) as error:
             await get_ml_model_version(model.id, uuid.uuid4(), service=service, versions=versions)
         assert (error.value.error_key, error.value.status_code) == (ErrorKey.ML_MODEL_NOT_FOUND, 404)
+
+
+# -- File names ----------------------------------------------------------------
+
+
+async def _uploaded(session, name):
+    from app.db.models.file import FileModel
+
+    record = FileModel(name=name, path=f"ml_models/{uuid.uuid4().hex}", storage_path="/data", storage_provider="local")
+    session.add(record)
+    await session.flush()
+    return record
+
+
+@pytest.mark.asyncio
+async def test_each_version_names_its_uploaded_file_also_after_the_file_is_deleted(sessions):
+    async with sessions() as session:
+        service, versions = _services(session)
+        first, second = await _uploaded(session, "first.pkl"), await _uploaded(session, "second.pkl")
+        model = await service.create(_create(pkl_file_id=str(first.id)))
+        await service.update(model.id, MLModelUpdate(pkl_file_id=str(second.id)))
+        first.is_deleted = 1
+        await session.commit()
+        listed = await list_ml_model_versions(model.id, service=service, versions=versions)
+        oldest = await get_ml_model_version(model.id, listed[-1].id, service=service, versions=versions)
+
+    assert [v.file_name for v in listed] == ["second.pkl", "first.pkl"]
+    assert oldest.file_name == "first.pkl"
+
+
+@pytest.mark.asyncio
+async def test_a_version_whose_file_has_no_record_has_no_file_name(sessions):
+    async with sessions() as session:
+        service, versions = _services(session)
+        model = await service.create(_create())
+        not_an_id = await service.create(_create())
+        (await versions.list_versions(not_an_id.id))[0].pkl_file_id = "not-a-file-id"
+        await session.commit()
+        (unknown,) = await list_ml_model_versions(model.id, service=service, versions=versions)
+        (malformed,) = await list_ml_model_versions(not_an_id.id, service=service, versions=versions)
+
+    assert (unknown.file_name, malformed.file_name) == (None, None)
+
+
+@pytest.mark.asyncio
+async def test_a_local_file_has_its_registered_name_not_its_copys(sessions, no_file_reads):
+    (no_file_reads["local"] / "synthetic.pkl").write_bytes(b"model")
+    async with sessions() as session:
+        service, versions = _services(session)
+        model = await service.create(
+            _create(pkl_file_id=None, pkl_file=os.path.join(ML_MODELS_DIR, "synthetic.pkl"))
+        )
+        await session.commit()
+        (read,) = await list_ml_model_versions(model.id, service=service, versions=versions)
+        assert read.file_name == "synthetic.pkl"
+        assert not read.pkl_file.endswith("synthetic.pkl")
+
+        # A copy from before its original path was recorded: the random name isn't shown.
+        (await versions.list_versions(model.id))[0].source_pkl_file = None
+        await session.commit()
+        (read,) = await list_ml_model_versions(model.id, service=service, versions=versions)
+    assert read.file_name is None
+
+
+@pytest.mark.asyncio
+async def test_a_migrated_local_file_keeps_its_own_name(sessions):
+    async with sessions() as session:
+        service, versions = _services(session)
+        model = await service.create(_create())
+        (version,) = await versions.list_versions(model.id)
+        version.pkl_file_id, version.pkl_file = None, os.path.join(ML_MODELS_DIR, "older.pkl")
+        await session.commit()
+        (read,) = await list_ml_model_versions(model.id, service=service, versions=versions)
+    assert read.file_name == "older.pkl"
 
 
 # -- Promote, Roll back and the history (GEN-85) -------------------------------
@@ -275,3 +353,103 @@ async def test_promoting_after_a_settings_edit_lists_the_edit_as_based_on_the_pr
         candidate.pkl_file_id, {"featureDefaults": {"a": 5}}
     )
     assert one.based_on_version_number == 2
+
+
+# --- Who created a model and each version, with names ---
+
+class TestCreatorNames:
+    def test_a_model_read_carries_its_creator_and_editors_names(self):
+
+        creator, editor = uuid.uuid4(), uuid.uuid4()
+        row = SimpleNamespace(
+            id=uuid.uuid4(), name="demand", description=None, model_type="xgboost",
+            pkl_file=None, pkl_file_id=None, target_variable="y", features=["a"],
+            inference_params=None, training_metrics=None, active_version_id=None,
+            created_at=datetime.now(timezone.utc), updated_at=datetime.now(timezone.utc),
+            created_by=creator, updated_by=editor,
+        )
+        read = MLModelRead.of(row, {creator: "ana"}, ["note"])
+        assert (read.created_by, read.created_by_name) == (creator, "ana")
+        # An editor the lookup didn't find keeps the id and has no name.
+        assert (read.updated_by, read.updated_by_name) == (editor, None)
+        assert read.registration_notices == ["note"]
+
+    @pytest.mark.asyncio
+    async def test_user_names_skips_blanks_and_queries_once(self):
+        from unittest.mock import AsyncMock, MagicMock
+        from app.repositories.ml_models import MLModelsRepository
+
+        user = uuid.uuid4()
+        db = MagicMock()
+        result = MagicMock()
+        result.all.return_value = [SimpleNamespace(id=user, username="ana")]
+        db.execute = AsyncMock(return_value=result)
+        repository = MLModelsRepository(db)
+
+        assert await repository.user_names([None, None]) == {}
+        db.execute.assert_not_awaited()
+        assert await repository.user_names([user, user, None]) == {user: "ana"}
+        db.execute.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+async def test_the_model_and_its_versions_name_who_created_them(sessions):
+    import sqlalchemy as sa
+    from app.auth.utils import run_as_user
+
+    user, user_type = uuid.uuid4(), uuid.uuid4()
+    name = f"builder-{user.hex[:8]}"
+    async with sessions() as session:
+        await session.execute(
+            sa.text("INSERT INTO user_types (id, name, is_deleted) VALUES (:id, :name, 0)"),
+            {"id": user_type, "name": f"type-{user_type.hex[:8]}"},
+        )
+        await session.execute(
+            sa.text(
+                "INSERT INTO users (id, username, email, hashed_password, user_type_id, is_active, is_deleted) "
+                "VALUES (:id, :name, :email, 'x', :type, 1, 0)"
+            ),
+            {"id": user, "name": name, "email": f"{name}@example.com", "type": user_type},
+        )
+        await session.commit()
+        # As a training job writes them: no request, the job's user set.
+        with run_as_user(user):
+            service, versions, model = await _model_with_two_versions(session)
+        read = await get_ml_model(model.id, service=service)
+        listed = await list_ml_model_versions(model.id, service=service, versions=versions)
+
+    assert (read.created_by, read.created_by_name) == (user, name)
+    assert (read.updated_by, read.updated_by_name) == (user, name)
+    assert [(v.created_by, v.created_by_name) for v in listed] == [(user, name), (user, name)]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("removal", ["is_active = 0", "is_deleted = 1"], ids=["deactivated", "deleted"])
+async def test_a_removed_creator_keeps_their_name(sessions, removal):
+    import sqlalchemy as sa
+    from app.auth.utils import run_as_user
+
+    user, user_type = uuid.uuid4(), uuid.uuid4()
+    name = f"gone-{user.hex[:8]}"
+    async with sessions() as session:
+        await session.execute(
+            sa.text("INSERT INTO user_types (id, name, is_deleted) VALUES (:id, :name, 0)"),
+            {"id": user_type, "name": f"type-{user_type.hex[:8]}"},
+        )
+        await session.execute(
+            sa.text(
+                "INSERT INTO users (id, username, email, hashed_password, user_type_id, is_active, is_deleted) "
+                "VALUES (:id, :name, :email, 'x', :type, 1, 0)"
+            ),
+            {"id": user, "name": name, "email": f"{name}@example.com", "type": user_type},
+        )
+        await session.commit()
+        with run_as_user(user):
+            service, versions, model = await _model_with_two_versions(session)
+        await session.execute(sa.text(f"UPDATE users SET {removal} WHERE id = :id"), {"id": user})
+        await session.commit()
+        read = await get_ml_model(model.id, service=service)
+        listed = await list_ml_model_versions(model.id, service=service, versions=versions)
+
+    assert (read.created_by_name, read.updated_by_name) == (name, name)
+    assert [v.created_by_name for v in listed] == [name, name]

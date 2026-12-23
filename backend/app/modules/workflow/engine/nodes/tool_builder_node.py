@@ -19,6 +19,8 @@ from app.modules.workflow.engine.workflow_state import (
 
 logger = logging.getLogger(__name__)
 
+NOTHING_FORWARDED_RESULT = {"status": "success"}
+
 
 def _subflow_failure(blocking_failures: List[Dict[str, Any]], finished_steps: List[str]) -> Dict[str, Any]:
     """Failure of a tool whose subflow stopped at a failed node."""
@@ -144,7 +146,10 @@ class ToolBuilderNode(BaseNode):
             no_source_template = (config.get("forwardTemplate") or "{}").replace(
                 "source.", ""
             )
-            return {**json.loads(no_source_template), **source_input}
+            forwarded_values = json.loads(no_source_template)
+            if not isinstance(forwarded_values, dict):
+                return node_failure("The forward template must be a JSON object")
+            return forwarded_values or dict(NOTHING_FORWARDED_RESULT)
         start_node_id = next_node[0]
         temp_data: Dict[str, Any] = {"node_outputs": {}}
 

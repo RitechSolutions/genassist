@@ -273,6 +273,10 @@ class TrainModelNode(BaseNode):
                 - splitGapDays: Optional gap for a time-based split, in days (fractions
                             for hours): training rows dated within it before the first
                             validation row are left out.
+                - groupColumn: Optional, for a time-based split of data with several
+                            series (one row per location per hour, say): the column
+                            naming each row's series, so the "same time last week"
+                            baseline compares each row with its own series (GEN-165).
                 - hyperparameterOptimization: "none" (default), "random_search", "grid_search",
                             or "bayesian_optimization" — searches a curated per-model-type space
                             (see hyperparameter_spaces.py) instead of a single fixed-params fit.
@@ -389,6 +393,7 @@ class TrainModelNode(BaseNode):
             # do in real use. Saved workflows always store their split method.
             split_method = config.get("splitMethod") or ("time_based" if date_column else "random")
             split_gap_days = config.get("splitGapDays")
+            group_column = config.get("groupColumn") or None
             hyperparameter_optimization = config.get("hyperparameterOptimization") or "none"
             optimization_config = config.get("optimizationConfig") or {}
             scaling_method = config.get("scalingMethod", "auto").lower()
@@ -681,6 +686,9 @@ class TrainModelNode(BaseNode):
             if split_method == "time_based" and date_column not in all_columns:
                 missing_columns.append(date_column)
 
+            if split_method == "time_based" and group_column and group_column not in all_columns:
+                missing_columns.append(group_column)
+
             baseline_column = target_transform.get("baselineColumn") if target_transform else None
             if baseline_column and baseline_column not in all_columns:
                 missing_columns.append(baseline_column)
@@ -807,6 +815,11 @@ class TrainModelNode(BaseNode):
                 ml_utils.parse_date_column(df[date_column])
                 if split_method == "time_based" and date_column and date_column in df.columns
                 else None
+            )
+            # Each row's series (GEN-165), so "same time last week" is looked
+            # up within it.
+            row_groups = (
+                df[group_column] if row_dates is not None and group_column and group_column in df.columns else None
             )
 
             baseline_train = None
@@ -1266,7 +1279,7 @@ class TrainModelNode(BaseNode):
                         full_target=None if is_classification else full_target,
                         row_dates=row_dates,
                         val_row_ids=val_row_ids,
-                        train_row_ids=train_row_ids,
+                        row_groups=row_groups,
                     )
                 except Exception as baseline_error:  # never fail a trained model over its baseline
                     logger.warning(f"Could not score a baseline: {baseline_error}", exc_info=True)
@@ -1311,6 +1324,8 @@ class TrainModelNode(BaseNode):
                         "method": split_method,
                         "validation_split": validation_split,
                         "stratified": split_stratified,
+                        # The series each row belongs to, for "same time last week" (GEN-165).
+                        **({"group_column": group_column} if row_groups is not None else {}),
                     },
                     steps={
                         "missing_value_handling": missing_value_handling,
@@ -3076,6 +3091,16 @@ class TrainModelNode(BaseNode):
         matching ``ml_models`` row, so an ML Model Inference node can find it
         immediately after training (via ``pkl_file_id``) instead of only a
         local path on disk that other containers/processes can't see.
+
+        Which version goes Active:
+            - A new model, or one with no Active version yet: this file.
+            - A retrain in an ML Model Pipeline run: a candidate, whatever the
+              ML redesign switch says; Promote on the run makes it Active.
+            - Any other retrain (Agent Studio, API, Workflow schedule), found
+              by name or given ``model_id``: a candidate with the
+              ``workflow.mlRedesign`` switch on (Promote on the version). With
+              it off, it goes Active at once, as before versions: there is no
+              versions list or Promote to review it with.
 
         Args:
             local_pkl_path: Local path to the freshly fit model to upload.
