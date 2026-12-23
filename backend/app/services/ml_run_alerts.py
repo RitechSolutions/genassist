@@ -11,7 +11,8 @@ live tells the team by email and/or Slack. A run that went live sends nothing.
   cancelled; nothing cancels a pipeline run yet, so this is ready for when
   something does) and kept (the run finished but the live version stayed
   live). A run is kept when it completed with its version kept as a
-  candidate, as a run on a model with an Active version does (GEN-174), or
+  candidate, as a run does on a model with an Active version (GEN-174) or
+  with a version waiting for its first promotion, or
   when the quality gate of item 1.5 records "kept_live" in the run's output.
   A kept alert shows the candidate's and the live version's scores.
 
@@ -57,6 +58,7 @@ _OUTCOME_LABELS = {
     STOPPED: "was stopped",
     KEPT: "was kept as a candidate; the live version stays live",
 }
+_KEPT_NOTHING_LIVE = "was kept as a candidate; no version is live until someone promotes one"
 
 
 @dataclass(frozen=True)
@@ -80,12 +82,17 @@ class RunAlert:
     url: Optional[str]
     # Lines such as "Candidate v3 scores: ..." for a kept run.
     scores: tuple[str, ...] = ()
+    # False when the model has no live version, so a kept run left nothing live.
+    has_live_version: bool = True
 
     @property
     def subject(self) -> str:
         # One line: a header with a line break is refused by the mail library.
         name = " ".join(self.model_name.split())
-        return f"Scheduled run of {name} {_OUTCOME_LABELS[self.outcome]}"
+        label = _OUTCOME_LABELS[self.outcome]
+        if self.outcome == KEPT and not self.has_live_version:
+            label = _KEPT_NOTHING_LIVE
+        return f"Scheduled run of {name} {label}"
 
     @property
     def text(self) -> str:
@@ -301,7 +308,8 @@ async def alert_scheduled_run(session: Any, run_id: Any) -> Optional[dict]:
         # run's Train Model node may have made its version Active since.
         model = await session.get(MLModel, run.model_id, populate_existing=True)
         active_version_id = getattr(model, "active_version_id", None)
-        # The versions this run registered and kept beside the Active one. A run
+        # The versions this run registered and kept as candidates, beside the Active
+        # one or on a model where nothing has been promoted yet. A run
         # with several Train Model nodes can register more than one; if it made
         # any of them Active it went live, and is not a kept run.
         candidates: list = []
@@ -317,7 +325,7 @@ async def alert_scheduled_run(session: Any, run_id: Any) -> Optional[dict]:
                 .order_by(MLModelVersion.version_number)
             )
             mine = list(versions.scalars().all())
-            if active_version_id is not None and not any(v.id == active_version_id for v in mine):
+            if model is not None and not any(v.id == active_version_id for v in mine):
                 candidates = mine
         outcome = run_outcome(run.status, run.execution_output, kept_candidate=bool(candidates))
         if outcome is None:
@@ -338,6 +346,7 @@ async def alert_scheduled_run(session: Any, run_id: Any) -> Optional[dict]:
             reason=run_reason(outcome, run.error_message, run.execution_output),
             url=model_page_url(recipients.app_link, run.model_id),
             scores=scores,
+            has_live_version=active_version_id is not None,
         )
         email_service = EmailService(AppSettingsService(app_settings_repo))
         return await send_alert(alert, recipients, email_service, SlackConnector)

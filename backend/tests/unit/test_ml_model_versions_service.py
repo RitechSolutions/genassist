@@ -2111,3 +2111,29 @@ class TestEvaluations:
             await self._run(session, model, "running", self.LATER + timedelta(days=1))
             result = await self._evaluation(session, model)
         assert (result.last_run_status, result.last_run_ended_at) == ("failed", self.LATER)
+
+
+class TestTrueIsNotOne:
+    @pytest.mark.asyncio
+    async def test_a_default_changed_from_1_to_true_is_saved_and_served(self, sessions, no_file_reads):
+        one, true = {"feature_defaults": {"a": 1}}, {"feature_defaults": {"a": True}}
+        async with sessions() as session:
+            service, versions = _services(session)
+            model = await service.create(_create(inference_params=one))
+            await session.commit()
+            await service.update(model.id, MLModelUpdate(inference_params=true))
+            await session.commit()
+            model = await service.get_by_id(model.id)
+            await session.refresh(model)
+            v1, v2 = await _versions(session, model.id)
+            assert model.inference_params["feature_defaults"]["a"] is True
+            assert v2.inference_params["feature_defaults"]["a"] is True
+
+            # Going back and forth between the versions changes it too.
+            for version, expected in ((v1, 1), (v2, True)):
+                await versions.promote(model.id, version.id)
+                await session.commit()
+                await session.refresh(model)
+                assert model.active_version_id == version.id
+                served = model.inference_params["feature_defaults"]["a"]
+                assert served == expected and type(served) is type(expected)

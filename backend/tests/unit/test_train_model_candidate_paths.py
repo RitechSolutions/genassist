@@ -18,6 +18,7 @@ from unittest.mock import MagicMock
 import pytest
 
 from app.db.models.workflow import WorkflowModel
+from app.services.ml_model_versions import OPEN_CANDIDATE_LIMIT
 from tests.unit.test_ml_model_versions_service import (  # noqa: F401  (fixtures)
     _create,
     _pipeline_run,
@@ -203,3 +204,59 @@ async def test_a_run_does_not_go_live_over_an_uploaded_file_waiting_to_be_promot
 
         await versions.promote(model.id, uploaded.id, expect="promote")
         assert model.active_version_id == uploaded.id
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("path", ["by_id", "pipeline_run"])
+async def test_no_number_of_runs_retires_a_waiting_upload_or_goes_live(sessions, monkeypatch, tmp_path, path):
+    pkl = tmp_path / "model.pkl"
+    pkl.write_bytes(b"synthetic model bytes")
+    async with sessions() as session:
+        service, _ = _services(session)
+        _patch_dependencies(monkeypatch, service, ml_redesign=True)
+        workflow = WorkflowModel(name="synthetic workflow", version="1", nodes=[], edges=[])
+        session.add(workflow)
+        await session.flush()
+        model = await service.create(_create(), file_as_candidate=True)
+        for _ in range(OPEN_CANDIDATE_LIMIT + 2):
+            node = _make_node(workflow.id)
+            node.state.initial_values = {"model_id": str(model.id)}
+            if path == "pipeline_run":
+                node.state.initial_values["pipeline_run_id"] = str((await _pipeline_run(session, model.id)).id)
+            await session.commit()
+            _, _, error, _ = await _train(node, str(pkl), str(model.id))
+            await session.commit()
+            assert error is None
+            await session.refresh(model)
+            assert model.active_version_id is None
+
+        uploaded, *trained = await _versions(session, model.id)
+    assert uploaded.stage == "candidate"
+    # The oldest runs still make room for the newer ones.
+    assert [v.stage for v in trained] == ["retired"] * 2 + ["candidate"] * OPEN_CANDIDATE_LIMIT
+
+
+@pytest.mark.asyncio
+async def test_a_run_stays_a_candidate_when_only_other_runs_wait(sessions, monkeypatch, tmp_path):
+    """The upload is gone, but no one has chosen what goes live yet."""
+    pkl = tmp_path / "model.pkl"
+    pkl.write_bytes(b"synthetic model bytes")
+    async with sessions() as session:
+        service, _ = _services(session)
+        _patch_dependencies(monkeypatch, service, ml_redesign=True)
+        workflow = WorkflowModel(name="synthetic workflow", version="1", nodes=[], edges=[])
+        session.add(workflow)
+        await session.flush()
+        model = await service.create(_create(), file_as_candidate=True)
+        node = _make_node(workflow.id)
+        node.state.initial_values = {"model_id": str(model.id)}
+        await session.commit()
+        assert (await _train(node, str(pkl), str(model.id)))[2] is None
+        uploaded, _ = await _versions(session, model.id)
+        uploaded.stage = "retired"
+        await session.commit()
+
+        assert (await _train(node, str(pkl), str(model.id)))[2] is None
+        await session.commit()
+        await session.refresh(model)
+        assert model.active_version_id is None

@@ -3364,8 +3364,9 @@ class TrainModelNode(BaseNode):
             if has_active:
                 keep_as_candidate = self._pipeline_run_id() is not None or await _ml_redesign_on()
             elif existing is not None and await _ml_redesign_on():
-                # Its first version is an uploaded file someone has yet to promote.
-                keep_as_candidate = await ml_service.waiting_upload(existing) is not None
+                # Nothing has gone live and a version, such as an uploaded file,
+                # waits for someone to promote it.
+                keep_as_candidate = await ml_service.awaits_first_promotion(existing)
             if keep_as_candidate:
                 # A retrain keeps its result as a candidate: the model's Active
                 # version, and so what Inference serves, changes only when
@@ -3376,8 +3377,8 @@ class TrainModelNode(BaseNode):
                 # also when the run was given the model (model_id) without being
                 # a pipeline run.
                 # A model with no Active version yet has nothing to keep serving,
-                # so it goes Active below too, unless an uploaded file waits to be
-                # promoted: a run must not make that choice, nor retire the file.
+                # so it goes Active below too, unless a version waits to be
+                # promoted: a run must not make that choice, nor retire an uploaded file.
                 if trained_by is not None and _owner(existing) != _owner_key(trained_by):
                     # A model found by name (one from before nodes owned their
                     # models, or a copy's) becomes this node's, as a retrain that

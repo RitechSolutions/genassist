@@ -23,9 +23,11 @@ from sqlalchemy.orm import Session
 
 from app.core.exceptions.error_messages import ErrorKey
 from app.core.exceptions.exception_classes import AppException
+from app.core.utils.json_values import same_json
 from app.core.utils.model_validator import ML_MODELS_DIR, resolve_model_path
 from app.db.models.ml_model import PROMOTION_ACTIONS, MLModel, MLModelPromotion, MLModelVersion
 from app.repositories.ml_model_versions import MLModelVersionsRepository
+from app.repositories.ml_models import set_column
 from app.schemas.ml_model import FEATURE_DEFAULTS_PARAM
 
 logger = logging.getLogger(__name__)
@@ -313,17 +315,6 @@ def _current_settings(active: Any, version: Any) -> Optional[dict]:
     return merged if merged != (version.inference_params or None) else None
 
 
-def same_json(first: Any, second: Any) -> bool:
-    """Equal as JSON values: Python takes true and 1 for equal, a model does not."""
-    if isinstance(first, bool) or isinstance(second, bool):
-        return first is second
-    if isinstance(first, dict) and isinstance(second, dict):
-        return first.keys() == second.keys() and all(same_json(first[key], second[key]) for key in first)
-    if isinstance(first, (list, tuple)) and isinstance(second, (list, tuple)):
-        return len(first) == len(second) and all(map(same_json, first, second))
-    return first == second
-
-
 def _settings_by_key(params: Any) -> dict:
     """Inference settings with each feature's default as a setting of its own."""
     settings = dict(params) if isinstance(params, dict) else {}
@@ -383,7 +374,7 @@ class MLModelVersionsService:
         model = await self.repository.lock_model(model_id)
         active = await self._active(model)
         reference = versioned_values(active) if active is not None else before
-        if versioned_values(model) == reference:
+        if same_json(versioned_values(model), reference):
             return None
         return await self.record_version(model, origin)
 
@@ -532,7 +523,7 @@ class MLModelVersionsService:
             if field == "pkl_file" and version.pkl_file_id:
                 # The model's local download belongs to the file it had before.
                 value = None
-            setattr(model, field, value)
+            set_column(model, field, value)
         await self._make_active(model, version)
         return version
 

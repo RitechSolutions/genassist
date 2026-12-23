@@ -13,6 +13,7 @@ from injector import inject
 from app.auth.utils import get_current_user_id
 from app.core.exceptions.error_messages import ErrorKey
 from app.core.exceptions.exception_classes import AppException
+from app.core.utils.json_values import same_json
 from app.core.utils.storage_path import path_relative_to_tenant_root
 from app.core.utils.training_upload import is_stored_training_upload
 from app.db.models.file import FileModel
@@ -40,7 +41,6 @@ from app.services.ml_model_versions import (
     VersionOrigin,
     VERSIONED_FIELDS,
     remove_files_after_commit,
-    same_json,
     versioned_values,
 )
 
@@ -529,6 +529,13 @@ class MLModelsService:
             (v for v in await self.versions.list_versions(model.id) if v.stage == "candidate" and v.source == "upload"),
             None,
         )
+
+    async def awaits_first_promotion(self, model: MLModel) -> bool:
+        """Whether the model serves nothing yet and has a candidate someone can
+        promote, so a training run must not go live by itself."""
+        if self.versions is None or model.active_version_id is not None or model.pkl_file_id or model.pkl_file:
+            return False
+        return any(v.stage == "candidate" for v in await self.versions.list_versions(model.id))
 
     async def with_waiting_file(self, model: MLModel, ml_model_update: MLModelUpdate) -> Optional[MLModelUpdate]:
         """An edit of the inputs or settings of a model whose uploaded file still waits
