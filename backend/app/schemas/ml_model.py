@@ -337,6 +337,16 @@ class MLModelEvaluationRead(BaseModel):
     last_trained_at: Optional[datetime] = Field(
         default=None, description="When any of its versions was last trained. None when no training date was recorded."
     )
+    last_unversioned_training_at: Optional[datetime] = Field(
+        default=None,
+        description=(
+            "When the newest pipeline run that trained the model without keeping a version ended "
+            "(it ran before versions were kept). None when there is none."
+        ),
+    )
+    has_versions: bool = Field(
+        default=False, description="Whether it has any version, including retired ones that other_versions leaves out."
+    )
     other_versions: list[MLModelOtherVersionRead] = Field(
         default_factory=list,
         description="Newest first, the versions that could be made live: open candidates, and retired ones with scores.",

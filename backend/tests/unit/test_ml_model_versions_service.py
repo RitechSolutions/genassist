@@ -2042,6 +2042,41 @@ class TestEvaluations:
             result = await self._evaluation(session, model)
         assert result.training_metrics == {"rmse": 2.0}
         assert result.trained_at == result.file_known_since == self.OLD
+        assert result.last_unversioned_training_at == self.LATER
+
+    @pytest.mark.asyncio
+    async def test_a_run_from_before_versions_is_a_training_even_after_a_failed_one(self, sessions):
+        def trained_by(node_type):
+            node = {"type": node_type, "status": "success", "output": {"success": True, "model_file_path": "a.pkl"}}
+            return {"output": "done", "state": {"nodeExecutionStatus": {"n1": node}}}
+
+        for stored in (
+            {"output": {"pkl_file_id": "a"}},
+            {"output": {"model_file_path": "ml_models/a.pkl", "pkl_file_id": None}},
+            trained_by("trainModelNode"),
+        ):
+            async with sessions() as session:
+                model = await self._model(session)
+                await self._run(session, model, "completed", self.OLD, stored)
+                await self._run(session, model, "completed", self.OLD + timedelta(days=1), trained_by("otherNode"))
+                await self._run(session, model, "failed", self.LATER, stored)
+                result = await self._evaluation(session, model)
+            assert (result.last_run_status, result.last_unversioned_training_at) == ("failed", self.OLD)
+
+    @pytest.mark.asyncio
+    async def test_a_run_with_a_version_or_without_a_file_is_not_an_unversioned_training(self, sessions):
+        async with sessions() as session:
+            model = await self._model(session)
+            run = await self._run(session, model, "completed", self.OLD, {"output": {"pkl_file_id": "a"}})
+            session.add(MLModelVersion(
+                model_id=model.id, version_number=1, stage="candidate", features=["a"], target_variable="y",
+                model_type="linear_regression", score_status="not_scored", source="training",
+                pipeline_run_id=run.id, pkl_file_id="a",
+            ))
+            await self._run(session, model, "completed", self.LATER, {"output": {"message": "no model"}})
+            await self._run(session, model, "completed", self.LATER)
+            result = await self._evaluation(session, model)
+        assert (result.last_trained_at, result.last_unversioned_training_at) == (self.OLD, None)
 
     @pytest.mark.asyncio
     async def test_a_runs_scores_belong_only_to_the_file_they_describe(self, sessions):
@@ -2111,6 +2146,37 @@ class TestEvaluations:
             await self._run(session, model, "running", self.LATER + timedelta(days=1))
             result = await self._evaluation(session, model)
         assert (result.last_run_status, result.last_run_ended_at) == ("failed", self.LATER)
+
+    @pytest.mark.asyncio
+    async def test_what_the_models_list_shows_for_a_live_version_with_a_newer_candidate(self, sessions):
+        scores = {"rmse": 1.0, "baseline": {"rmse": 2.0, "method": "average"}}
+        async with sessions() as session:
+            model = await self._model(
+                session,
+                {"created_at": self.OLD, "training_metrics": scores},
+                {"created_at": self.LATER},
+                active=1,
+            )
+            await self._run(session, model, "failed", self.LATER)
+            result = await self._evaluation(session, model)
+        assert (result.live_version_number, result.training_metrics) == (1, scores)
+        assert (result.trained_at, result.last_trained_at) == (self.OLD, self.LATER)
+        assert (result.last_run_status, result.last_run_ended_at) == ("failed", self.LATER)
+
+    @pytest.mark.asyncio
+    async def test_a_retired_upload_still_counts_as_a_version(self, sessions):
+        async with sessions() as session:
+            result = await self._evaluation(
+                session, await self._model(session, {"source": "upload", "stage": "retired"})
+            )
+        assert (result.has_versions, result.other_versions, result.last_trained_at) == (True, [], None)
+
+    @pytest.mark.asyncio
+    async def test_a_model_without_versions_or_runs_is_listed_with_nothing_yet(self, sessions):
+        async with sessions() as session:
+            result = await self._evaluation(session, await self._model(session))
+        assert (result.live_version_number, result.training_metrics, result.has_versions) == (None, None, False)
+        assert (result.last_trained_at, result.last_run_status, result.last_run_ended_at) == (None, None, None)
 
 
 class TestTrueIsNotOne:

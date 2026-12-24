@@ -50,6 +50,7 @@ import {
   UploadedModelDetails,
   uploadModelFile,
 } from "@/services/mlModels";
+import { modelEvaluationsQuery, modelListStatus } from "../helpers/modelListStatus";
 import { MLModelType, MODEL_TYPE_OPTIONS, modelTypeLabel } from "../helpers/modelTypes";
 import {
   defaultFieldError,
@@ -63,6 +64,7 @@ import { useModelFileUpload } from "../helpers/useModelFileUpload";
 import { FeatureDefaultFields } from "./FeatureDefaultFields";
 import { ModelFilePicker } from "./ModelFilePicker";
 import { ModelFileReadStatus } from "./ModelFileReadStatus";
+import { ModelListDetails } from "./ModelListDetails";
 import { inUse, isUsed, usedByQuery } from "../helpers/usedBy";
 import { UsedByList } from "./UsedBy";
 import {
@@ -231,6 +233,20 @@ const MLModelsManager: React.FC = () => {
     queryKey: MODELS_QUERY_KEY,
     queryFn: getAllMLModels,
   });
+
+  // How each model is doing, on its row in the redesigned list.
+  const evaluationsResult = useQuery({ ...modelEvaluationsQuery, enabled: redesign });
+  const listStatuses = useMemo(
+    () => new Map(evaluationsResult.data?.map((e) => [e.model_id, modelListStatus(e)])),
+    [evaluationsResult.data]
+  );
+  // A model that was just created has no status until the next answer.
+  const listStatus = (modelId: string) =>
+    listStatuses.get(modelId) ?? (evaluationsResult.isFetching ? undefined : null);
+  const refreshList = () => {
+    void refetch();
+    if (redesign) void evaluationsResult.refetch();
+  };
 
   const filteredItems = useMemo(() => {
     const query = searchQuery.trim().toLowerCase();
@@ -459,7 +475,7 @@ const MLModelsManager: React.FC = () => {
         toast(notice, { icon: "ℹ️", duration: 8000 });
       }
 
-      void refetch();
+      refreshList();
       if (!mounted.current) return;
       closeForm();
       // The new version waits to be promoted, which is done on the model's page.
@@ -489,7 +505,7 @@ const MLModelsManager: React.FC = () => {
       setIsDeleting(true);
       await deleteMLModel(modelToDelete.id);
       toast.success("ML model deleted successfully.");
-      void refetch();
+      refreshList();
     } catch (error) {
       // A model in use is refused with the workflows that use it.
       toast.error(extractErrorMessage(error, "Failed to delete ML model."), { duration: 8000 });
@@ -754,6 +770,17 @@ const MLModelsManager: React.FC = () => {
         onActionClick={openCreateForm}
       />
 
+      {redesign && evaluationsResult.isError && filteredItems.length > 0 && (
+        <div role="alert" className="flex flex-wrap items-center gap-3 text-sm text-destructive">
+          {evaluationsResult.data
+            ? "Couldn't refresh how the models are doing. These details may be out of date."
+            : "Couldn't load how the models are doing."}
+          <Button variant="outline" size="sm" onClick={() => void evaluationsResult.refetch()}>
+            Try again
+          </Button>
+        </div>
+      )}
+
       <div className="overflow-hidden rounded-lg border bg-card dark:bg-zinc-900">
         {isPending ? (
           <PageListSkeleton variant="rich" bordered={false} />
@@ -821,6 +848,7 @@ const MLModelsManager: React.FC = () => {
                         </span>
                       )}
                     </div>
+                    {redesign && <ModelListDetails status={listStatus(item.id)} />}
                   </div>
                   <div
                     className="flex w-full justify-end gap-2 md:w-auto"

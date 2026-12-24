@@ -3,7 +3,8 @@ from typing import Iterable, List, Optional
 from uuid import UUID
 
 from injector import inject
-from sqlalchemy import and_, func, or_, update
+from sqlalchemy import and_, cast, func, or_, update
+from sqlalchemy.dialects.postgresql import JSONPATH
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.future import select
 
@@ -14,6 +15,11 @@ from app.db.models.ml_model import MLModel, MLModelPromotion, MLModelVersion
 from app.db.models.ml_model_pipeline import MLModelPipelineRun, PipelineRunStatus
 from app.db.models.workflow import WorkflowModel
 from app.repositories.db_repository import DbRepository
+
+# A Train Model node that trained a model, in what a pipeline run stored.
+_TRAINED_IN_RUN = (
+    '$.state.nodeExecutionStatus.* ? (@.type == "trainModelNode" && @.status == "success").output.model_file_path'
+)
 
 
 @inject
@@ -175,6 +181,39 @@ class MLModelVersionsRepository(DbRepository[MLModelVersion]):
             .order_by(MLModelPipelineRun.model_id, MLModelPipelineRun.created_at.desc())
         )
         return {model_id: (status.value, ended_at) for model_id, status, ended_at in result.all()}
+
+    async def last_trainings_without_version(self) -> dict[UUID, datetime]:
+        """By model id, the end of its newest completed run that trained a model but
+        that no version names: it ran before runs kept their versions."""
+        # Found first, as reading what a run stored is slow and most runs have a version.
+        runs = (
+            select(
+                MLModelPipelineRun.model_id,
+                func.coalesce(MLModelPipelineRun.completed_at, MLModelPipelineRun.created_at).label("ended_at"),
+                MLModelPipelineRun.execution_output.label("stored"),
+            )
+            .where(
+                MLModelPipelineRun.is_deleted == 0,
+                MLModelPipelineRun.status == PipelineRunStatus.COMPLETED,
+                ~select(MLModelVersion.id).where(MLModelVersion.pipeline_run_id == MLModelPipelineRun.id).exists(),
+            )
+            .cte("runs_without_version")
+            .prefix_with("MATERIALIZED", dialect="postgresql")
+        )
+        output = runs.c.stored["output"]
+        result = await self.db.execute(
+            select(runs.c.model_id, func.max(runs.c.ended_at))
+            .where(
+                or_(
+                    output["pkl_file_id"].astext.is_not(None),
+                    output["model_file_path"].astext.is_not(None),
+                    # Train Model wasn't the last node, so the run's output is another node's.
+                    func.jsonb_path_exists(runs.c.stored, cast(_TRAINED_IN_RUN, JSONPATH)),
+                )
+            )
+            .group_by(runs.c.model_id)
+        )
+        return dict(result.tuples().all())
 
     async def uploaded_file_names(self, file_ids: Iterable[UUID]) -> dict[UUID, str]:
         """File Manager names by file id, in one query. A deleted file keeps its
