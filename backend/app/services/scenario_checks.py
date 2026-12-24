@@ -13,7 +13,13 @@ from typing import Any, Awaitable, Callable, Dict, Iterable, List, Literal, Opti
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
-from app.services.evaluation_text import names_equal, normalize_text
+from app.services.evaluation_text import (
+    names_equal,
+    normalize_text,
+    output_text_contains,
+    same_output_text,
+    without_prediction_stamp,
+)
 from app.services.rule_scopes import RULE_FAILED, RULE_NOT_EVALUATED, RULE_PASSED
 from app.services.search_checks import article_fact, within_first_phrase
 
@@ -806,9 +812,9 @@ def turn_fact(check: Check, targets: Targets, turn: TurnRecord) -> Tuple[Optiona
             return None, "There was no reply to read."
         text = normalize_text(check.text)
         if check.match == "exact":
-            same = turn.reply == text
+            same = turn.reply == text or same_output_text(turn.output, text)
             return same, f'The reply {"was" if same else "was not"} exactly "{text}".'
-        mentioned = text.casefold() in turn.reply.casefold()
+        mentioned = text.casefold() in turn.reply.casefold() or output_text_contains(turn.output, text)
         return mentioned, f'The reply {"mentioned" if mentioned else "did not mention"} "{text}".'
 
     if check.kind == "reply_matches":
@@ -875,7 +881,7 @@ def turn_fact(check: Check, targets: Targets, turn: TurnRecord) -> Tuple[Optiona
     if key not in turn.state:
         return False, f"{key} was not set."
     actual = turn.state.get(key)
-    return same_value(actual, check.value), f'{key} was "{_value_text(actual)}".'
+    return _same_state(actual, check.value), f'{key} was "{_value_text(actual)}".'
 
 
 def _value_fact(check: Check, turn: TurnRecord) -> Tuple[Optional[bool], str]:
@@ -893,8 +899,8 @@ def _value_fact(check: Check, turn: TurnRecord) -> Tuple[Optional[bool], str]:
             return None, NO_EXPECTED_REPLY
         if not actual:
             return False, f'There was no value at "{path}".'
-        same = normalize_text(found) == expected or (
-            isinstance(found, (dict, list)) and json_equal(found, turn.expected_value)
+        same = normalize_text(found) == expected or same_output_text(found, turn.expected_value) or (
+            isinstance(found, (dict, list)) and _same_output(found, turn.expected_value)
         )
         return same, f'The value at "{path}" was "{actual}".'
     expected = _plain(check.value)
@@ -903,9 +909,13 @@ def _value_fact(check: Check, turn: TurnRecord) -> Tuple[Optional[bool], str]:
     # JSON typed into the check compares as JSON with an object or list in the turn.
     typed = _json_value(check.value)
     if typed is not None and isinstance(found, (dict, list)):
-        same = json_equal(found, typed)
+        same = _same_output(found, typed)
     else:
-        same = actual == expected or (actual.lower() in ("true", "false") and actual.lower() == expected.lower())
+        same = (
+            actual == expected
+            or same_output_text(found, check.value)
+            or (actual.lower() in ("true", "false") and actual.lower() == expected.lower())
+        )
     return same, f'The value at "{path}" was "{actual}".'
 
 
@@ -1212,6 +1222,18 @@ def same_value(actual: Any, expected: Any) -> bool:
         return False
 
 
+def _same_state(actual: Any, expected: Any) -> bool:
+    """same_value, whatever the time a prediction kept in the state was made. The
+    prediction may be kept as an object, or as its JSON text."""
+    if same_value(actual, expected) or same_value(*without_prediction_stamp(actual, expected)):
+        return True
+    kept, wanted = _json_value(actual), _json_value(expected)
+    if kept is None or wanted is None:
+        return False
+    bare, wanted = without_prediction_stamp(kept, wanted)
+    return bare != kept and json_equal(bare, wanted)
+
+
 def _canonical_json(value: Any) -> str:
     # Values typed into a check arrive as text, so text holding JSON compares as that JSON.
     if isinstance(value, str):
@@ -1226,7 +1248,9 @@ def matches_exactly(turn: TurnRecord) -> bool:
     """The reply is the expected reply; an expected JSON object or list matches equal JSON."""
     expected = _json_value(turn.expected_value)
     if expected is None:
-        return bool(turn.reply) and turn.reply == turn.expected
+        return bool(turn.reply) and (
+            turn.reply == turn.expected or same_output_text(turn.output, turn.expected_value)
+        )
     return _same_json(turn, expected)
 
 
@@ -1235,11 +1259,16 @@ def contains_expected(turn: TurnRecord) -> bool:
     expected = _json_value(turn.expected_value)
     if expected is not None and _same_json(turn, expected):
         return True
-    return turn.expected.casefold() in turn.reply.casefold()
+    return turn.expected.casefold() in turn.reply.casefold() or output_text_contains(turn.output, turn.expected)
 
 
 def _same_json(turn: TurnRecord, expected: Any) -> bool:
-    return any(json_equal(_json_value(candidate), expected) for candidate in (turn.output, turn.reply))
+    return any(_same_output(_json_value(candidate), expected) for candidate in (turn.output, turn.reply))
+
+
+def _same_output(actual: Any, expected: Any) -> bool:
+    """json_equal, whatever the time a prediction in the output was made."""
+    return json_equal(*without_prediction_stamp(actual, expected))
 
 
 def json_equal(first: Any, second: Any) -> bool:

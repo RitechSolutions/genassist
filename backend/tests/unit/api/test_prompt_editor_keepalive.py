@@ -96,7 +96,9 @@ def editor(monkeypatch):
         methods=["POST"],
         response_model=PromptOptimizeResponse,
     )
-    return TestClient(app, headers={"X-Keepalive": "1"}), state
+    client = TestClient(app)
+    client.params = {"keepalive": "1"}
+    return client, state
 
 
 def test_the_service_is_resolved_inside_the_new_scope_and_the_model_is_encoded(editor):
@@ -139,9 +141,9 @@ def test_a_bad_body_is_refused_before_the_stream(editor):
     assert state.calls == []
 
 
-def test_without_the_keepalive_header_a_budget_overrun_keeps_its_504(editor):
+def test_without_the_keepalive_param_a_budget_overrun_keeps_its_504(editor):
     client, state = editor
-    client.headers.pop("X-Keepalive")
+    client.params = {}
     state.fail = AppException(status_code=504, error_key=ErrorKey.PROMPT_EXECUTION_TIMEOUT)
 
     response = client.post(f"/optimize/{CONTEXT}", json=OPTIMIZE_BODY)

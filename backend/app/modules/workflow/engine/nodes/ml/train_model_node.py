@@ -10,6 +10,7 @@ import os
 import pickle
 from pathlib import Path
 import re
+import time
 from typing import Any, Dict, List, Optional
 from uuid import UUID
 
@@ -45,9 +46,11 @@ from sklearn.preprocessing import (
 from app.core.exceptions.error_messages import ErrorKey
 from app.core.exceptions.exception_classes import AppException
 from app.core.project_path import DATA_VOLUME
+from app.core.utils import task_deadline
 from app.core.utils.uuid_utils import coerce_uuid
 from app.modules.workflow.engine.base_node import BaseNode
 from app.modules.workflow.engine.nodes.ml import baselines
+from app.modules.workflow.engine.nodes.ml import cross_validation
 from app.modules.workflow.engine.nodes.ml import hyperparameter_optimization as hpo_module
 from app.modules.workflow.engine.nodes.ml import ml_utils
 from app.modules.workflow.engine.nodes.ml import recipe as recipe_module
@@ -913,13 +916,16 @@ class TrainModelNode(BaseNode):
             # both splits; removal drops training rows only. This must run
             # before imputation/encoding/scaling below since it can change
             # which rows/values those steps see.
+            outlier_rows_removed = 0
             if outlier_handling:
+                rows_before_outliers = len(X_train)
                 X_train, y_train, X_val, y_val, baseline_train, baseline_val, outlier_warnings = (
                     self._handle_outliers(
                         X_train, y_train, X_val, y_val, outlier_handling, baseline_train, baseline_val
                     )
                 )
                 dropped_row_warnings.extend(outlier_warnings)
+                outlier_rows_removed = rows_before_outliers - len(X_train)
 
             # Apply per-column missing-value overrides (drop_column/drop_rows/
             # impute_*). Fill values are computed from the training split
@@ -1191,6 +1197,7 @@ class TrainModelNode(BaseNode):
             # Both run in a worker thread so a long fit never blocks the event
             # loop, and use at most ML_TRAINING_MAX_CORES cores.
             search_metadata = None
+            fit_started = time.monotonic()
             if hyperparameter_optimization != "none":
                 # Checks that need the task and the training split (e.g. a
                 # scoring metric of the wrong kind), even when there is nothing
@@ -1254,6 +1261,10 @@ class TrainModelNode(BaseNode):
             # target (y_val_actual) with predictions reconstructed via
             # baseline_val, so reported metrics are comparable to a model
             # trained directly on the real-unit target.
+            fit_seconds = time.monotonic() - fit_started
+            if optimization_result is not None:
+                # One model of the search, which trains several at a time.
+                fit_seconds *= min(1.0, hpo_module.training_cores() / max(search_plan["fits"], 1))
             metrics = {}
             if X_val is not None and y_val is not None:
                 training_progress.report("evaluating", "Evaluating on the validation split", 85)
@@ -1264,6 +1275,64 @@ class TrainModelNode(BaseNode):
                     reconstruct_baseline=baseline_val if target_transform is not None else None,
                 )
                 logger.info(f"Validation metrics: {metrics}")
+
+            # How the scores were made, stored with them so a version says
+            # whether it was scored on held-out rows or by cross-validation.
+            scoring: Optional[Dict[str, Any]] = (
+                {"method": cross_validation.VALIDATION_SPLIT} if metrics else None
+            )
+            scoring_warning: Optional[str] = None
+            if not metrics:
+                # No validation rows (a split of 0, or every validation row
+                # left out by a step): score by cross-validation on the
+                # training rows instead, so the version still has scores.
+                training_progress.report("evaluating", "Scoring the model by cross-validation", 85)
+                cv_result = await asyncio.to_thread(
+                    self._run_with_core_limit,
+                    cross_validation.score_by_cross_validation,
+                    model,
+                    X_train,
+                    y_train,
+                    is_classification,
+                    is_time_based=(split_method == "time_based"),
+                    random_seed=random_seed,
+                    reconstruct_baseline=baseline_train if target_transform is not None else None,
+                    row_dates=row_dates.reindex(train_row_ids) if row_dates is not None else None,
+                    gap_days=split_gap_days,
+                    fit_seconds=fit_seconds,
+                    seconds_left=task_deadline.seconds_left(),
+                )
+                if "metrics" in cv_result:
+                    metrics = cv_result["metrics"]
+                    scoring = cv_result["scoring"]
+                    if optimization_result is not None:
+                        # The search chose the parameters by cross-validation on
+                        # these same rows, so the scores lean optimistic.
+                        scoring = {**scoring, "tuned": True}
+                    logger.info(f"Cross-validation metrics ({scoring['folds']} folds): {metrics}")
+                    on_rows = (
+                        f"{scoring['rows']:,} of its training rows" if scoring.get("rows") else "its training rows"
+                    )
+                    scoring_warning = (
+                        f"No validation rows, so the model was scored by {scoring['folds']}-fold "
+                        f"cross-validation on {on_rows}"
+                        + (", the same rows its parameters were tuned on" if scoring.get("tuned") else "")
+                        + ". Set a Validation Split to score it on rows it wasn't trained on."
+                    )
+                    if cv_result["undated_rows"]:
+                        scoring_warning += (
+                            f" {cv_result['undated_rows']:,} row(s) with no date were left out of the scoring."
+                        )
+                    if outlier_rows_removed:
+                        scoring_warning += (
+                            f" The {outlier_rows_removed:,} row(s) removed as outliers weren't scored either, "
+                            "so the scores can look better than on new data."
+                        )
+                else:
+                    scoring_warning = (
+                        "No validation rows, and the model couldn't be scored by cross-validation "
+                        f"({cv_result['reason']}), so this version has no scores."
+                    )
 
             # A naive forecast scored on the same validation rows (GEN-81,
             # 1.17), in the units of the metrics above: class codes, or the
@@ -1324,6 +1393,7 @@ class TrainModelNode(BaseNode):
                         "method": split_method,
                         "validation_split": validation_split,
                         "stratified": split_stratified,
+                        **({"scored_by": scoring} if scoring else {}),
                         # The series each row belongs to, for "same time last week" (GEN-165).
                         **({"group_column": group_column} if row_groups is not None else {}),
                     },
@@ -1469,7 +1539,7 @@ class TrainModelNode(BaseNode):
                     feature_columns=feature_columns,
                     target_column=target_column,
                     local_pkl_path=model_artifact["model_file_path"],
-                    training_metrics={**metrics, "baseline": baseline_result} if baseline_result else metrics,
+                    training_metrics=self._stored_metrics(metrics, baseline_result, scoring),
                     target_model_id=target_model_id,
                     target_transform=target_transform,
                     categorical_feature_contracts=categorical_feature_contracts,
@@ -1497,7 +1567,11 @@ class TrainModelNode(BaseNode):
                 if item.get("strategy") in _RETIRED_FE_STRATEGIES
             ]
             training_warnings = (
-                dropped_row_warnings + auto_fill_warnings + training_warnings + registration_warnings
+                dropped_row_warnings
+                + auto_fill_warnings
+                + ([scoring_warning] if scoring_warning else [])
+                + training_warnings
+                + registration_warnings
             )
             for warning in training_warnings:
                 logger.warning(warning)
@@ -1517,6 +1591,7 @@ class TrainModelNode(BaseNode):
                 "validation_samples": len(X_val) if X_val is not None else 0,
                 "scaling_method": resolved_scaling_method,
                 "metrics": metrics,
+                **({"scoring": scoring} if scoring else {}),
                 **({"baseline": ml_utils.sanitize_for_json(baseline_result)} if baseline_result else {}),
                 **({"date_ranges": date_ranges} if date_ranges else {}),
                 **({"recipe": training_recipe} if training_recipe else {}),
@@ -2950,6 +3025,19 @@ class TrainModelNode(BaseNode):
                 error_detail=f"Failed to save model: {str(e)}",
             ) from e
 
+    @staticmethod
+    def _stored_metrics(
+        metrics: Dict[str, Any], baseline_result: Optional[Dict[str, Any]], scoring: Optional[Dict[str, Any]]
+    ) -> Dict[str, Any]:
+        """The scores kept on the version: the metrics, the baseline scored next
+        to them, and how they were made."""
+        stored: Dict[str, Any] = dict(metrics)
+        if baseline_result:
+            stored["baseline"] = baseline_result
+        if metrics and scoring:
+            stored["scoring"] = scoring
+        return stored
+
     def _remember_version(self, version: Any) -> None:
         """Keep the version registration recorded, for the node's output."""
         number = getattr(version, "version_number", None)
@@ -3271,11 +3359,15 @@ class TrainModelNode(BaseNode):
                     "the trained file is kept for Promote and no model was changed.",
                     registration_warnings,
                 )
-            if (
-                existing is not None
-                and getattr(existing, "active_version_id", None)
-                and (self._pipeline_run_id() is not None or await _ml_redesign_on())
-            ):
+            has_active = getattr(existing, "active_version_id", None) is not None
+            keep_as_candidate = False
+            if has_active:
+                keep_as_candidate = self._pipeline_run_id() is not None or await _ml_redesign_on()
+            elif existing is not None and await _ml_redesign_on():
+                # Nothing has gone live and a version, such as an uploaded file,
+                # waits for someone to promote it.
+                keep_as_candidate = await ml_service.awaits_first_promotion(existing)
+            if keep_as_candidate:
                 # A retrain keeps its result as a candidate: the model's Active
                 # version, and so what Inference serves, changes only when
                 # someone promotes the version (or its run). Pipeline runs always
@@ -3285,7 +3377,8 @@ class TrainModelNode(BaseNode):
                 # also when the run was given the model (model_id) without being
                 # a pipeline run.
                 # A model with no Active version yet has nothing to keep serving,
-                # so it goes Active below too.
+                # so it goes Active below too, unless a version waits to be
+                # promoted: a run must not make that choice, nor retire an uploaded file.
                 if trained_by is not None and _owner(existing) != _owner_key(trained_by):
                     # A model found by name (one from before nodes owned their
                     # models, or a copy's) becomes this node's, as a retrain that
@@ -3303,8 +3396,12 @@ class TrainModelNode(BaseNode):
                 self._remember_version(version)
                 number = getattr(version, "version_number", None)
                 registration_warnings.append(
-                    f"{f'v{number}' if number else 'The new version'} is a candidate: Inference keeps "
-                    "using the model's Active version until it is promoted."
+                    f"{f'v{number}' if number else 'The new version'} is a candidate: "
+                    + (
+                        "Inference keeps using the model's Active version until it is promoted."
+                        if has_active
+                        else "the model has no Active version, so Inference can't use it until one is promoted."
+                    )
                 )
                 return str(existing.id), resolved_pkl_file_id, None, registration_warnings
             if existing:

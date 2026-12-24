@@ -78,11 +78,17 @@ class TestSwitchOff:
 
 
 class TestReplacingTheFileByEdit:
-    """PUT /ml-models/{id} with another file puts it live, like a promote."""
+    """PUT /ml-models/{id}: with the switch on a new file is only a candidate, while
+    removing the live file changes what is live, like a promote."""
 
     def _service(self, **current):
         model = SimpleNamespace(**{"pkl_file_id": None, "pkl_file": None, **current})
-        return SimpleNamespace(get_by_id=AsyncMock(return_value=model), update=AsyncMock(return_value=model))
+        return SimpleNamespace(
+            get_by_id=AsyncMock(return_value=model),
+            update=AsyncMock(return_value=model),
+            update_with_candidate=AsyncMock(return_value=model),
+            with_waiting_file=AsyncMock(return_value=None),
+        )
 
     async def _put(self, body: dict, user_permissions, flag_on, service):
         from app.api.v1.routes import ml_models as model_routes
@@ -99,13 +105,20 @@ class TestReplacingTheFileByEdit:
             )
 
     @pytest.mark.asyncio
-    async def test_switch_on_a_new_file_needs_the_promote_permission(self):
+    async def test_switch_on_a_new_file_is_a_candidate_and_needs_only_update(self):
+        service = self._service(pkl_file_id="live-file")
+        await self._put({"pkl_file_id": "run-file"}, [P.MlModel.UPDATE], True, service)
+        service.update_with_candidate.assert_awaited_once()
+        service.update.assert_not_awaited()
+
+    @pytest.mark.asyncio
+    async def test_switch_on_removing_the_live_file_needs_the_promote_permission(self):
         service = self._service(pkl_file_id="live-file")
         with pytest.raises(AppException) as exc:
-            await self._put({"pkl_file_id": "run-file"}, [P.MlModel.UPDATE], True, service)
+            await self._put({"pkl_file_id": None}, [P.MlModel.UPDATE], True, service)
         assert exc.value.status_code == 403
         service.update.assert_not_awaited()
-        await self._put({"pkl_file_id": "run-file"}, [P.MlModel.UPDATE, P.MlModel.PROMOTE], True, service)
+        await self._put({"pkl_file_id": None}, [P.MlModel.UPDATE, P.MlModel.PROMOTE], True, service)
         service.update.assert_awaited_once()
 
     @pytest.mark.asyncio
@@ -123,10 +136,10 @@ class TestReplacingTheFileByEdit:
         service.update.assert_awaited_once()
 
     @pytest.mark.asyncio
-    async def test_switch_on_a_new_local_path_on_a_model_with_no_upload_needs_promote(self):
+    async def test_switch_on_a_new_local_path_is_a_candidate_too(self):
         service = self._service(pkl_file="ml_models/live.pkl")
-        with pytest.raises(AppException):
-            await self._put({"pkl_file": "ml_models/other.pkl"}, [P.MlModel.UPDATE], True, service)
+        await self._put({"pkl_file": "ml_models/other.pkl"}, [P.MlModel.UPDATE], True, service)
+        service.update_with_candidate.assert_awaited_once()
 
     @pytest.mark.asyncio
     async def test_switch_off_a_new_file_needs_only_update_as_before(self):
@@ -134,6 +147,7 @@ class TestReplacingTheFileByEdit:
         await self._put({"pkl_file_id": "run-file"}, [P.MlModel.UPDATE], False, service)
         service.get_by_id.assert_not_awaited()
         service.update.assert_awaited_once()
+        service.update_with_candidate.assert_not_awaited()
 
 
 class TestPromoteAccess:

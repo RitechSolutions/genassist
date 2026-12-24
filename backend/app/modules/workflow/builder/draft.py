@@ -1005,6 +1005,11 @@ class WorkflowDraft:
             training_note = _settle_training_columns(merged, drop_identifiers="featureColumns" in cleaned)
             if "featureColumns" in cleaned or merged.get("featureColumns") != data.get("featureColumns"):
                 cleaned["featureColumns"] = merged["featureColumns"]
+        if "modelId" in cleaned and cleaned["modelId"] != data.get("modelId"):
+            # A version an Inference node is pinned to belongs to the model it replaces:
+            # the node follows the new model's Active version.
+            data.pop("modelVersionId", None)
+            data.pop("modelVersionNumber", None)
         data.update(cleaned)
         dropped = self._refresh_handlers(node) if catalog.entry(node["type"]).get("dynamicHandles") else []
 

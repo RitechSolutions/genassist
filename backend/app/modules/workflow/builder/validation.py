@@ -64,7 +64,7 @@ SOURCE_SHAPES: Dict[str, Set[str]] = {
     "trainModelNode": {
         "success", "error", "model_name", "model_type", "model_file_path", "model_version",
         "version_id", "version_number", "version_stage", "target_column", "feature_columns",
-        "training_samples", "validation_samples", "scaling_method", "metrics", "baseline",
+        "training_samples", "validation_samples", "scaling_method", "metrics", "scoring", "baseline",
         "date_ranges", "recipe", "ml_model_id", "pkl_file_id", "model_parameters",
         "missing_value_fills", "target_transform", "target_classes",
         "hyperparameter_optimization", "registration_error", "warnings",

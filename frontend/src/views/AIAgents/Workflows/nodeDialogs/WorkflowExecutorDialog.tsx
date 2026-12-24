@@ -145,7 +145,7 @@ export const WorkflowExecutorDialog: React.FC<
         />
       </div>
 
-      <div className="space-y-2">
+      <div className="space-y-2" data-field="workflowId">
         <Label htmlFor="workflow">Select Workflow</Label>
         <Select
           value={values.workflowId}

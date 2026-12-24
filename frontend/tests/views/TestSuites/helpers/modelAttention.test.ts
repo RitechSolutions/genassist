@@ -28,6 +28,23 @@ const source = (over: Partial<MLModelEvaluation> = {}): MLModelEvaluation => ({
 });
 const titles = (over: Partial<MLModelEvaluation>) => evaluateModel(source(over), now).attention.map((a) => a.title);
 
+describe("a live version scored by cross-validation", () => {
+  const crossValidated = { mse: 36, rmse: 6, scoring: { method: "cross_validation", folds: 5 } };
+
+  it("asks for validation data, as retraining the same way gives no baseline either", () => {
+    const [reason] = evaluateModel(source({ training_metrics: crossValidated }), now).attention;
+    expect(reason).toMatchObject({ title: "Can't be compared with a baseline", action: "Retrain with validation data." });
+  });
+
+  it("isn't used to rule out a candidate scored on a validation split", () => {
+    const worse = other(3, { mse: 49, rmse: 7 });
+    expect(titles({ training_metrics: crossValidated, other_versions: [worse] })).toContain("v3 is waiting for review");
+    expect(titles({ training_metrics: { mse: 36, rmse: 6 }, other_versions: [worse] })).not.toContain(
+      "v3 is waiting for review"
+    );
+  });
+});
+
 describe("formatModelAge", () => {
   it.each([
     ["2026-12-22T08:00:00Z", "Today"],

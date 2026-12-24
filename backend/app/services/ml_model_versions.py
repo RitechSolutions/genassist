@@ -23,9 +23,12 @@ from sqlalchemy.orm import Session
 
 from app.core.exceptions.error_messages import ErrorKey
 from app.core.exceptions.exception_classes import AppException
+from app.core.utils.json_values import same_json
 from app.core.utils.model_validator import ML_MODELS_DIR, resolve_model_path
 from app.db.models.ml_model import PROMOTION_ACTIONS, MLModel, MLModelPromotion, MLModelVersion
 from app.repositories.ml_model_versions import MLModelVersionsRepository
+from app.repositories.ml_models import set_column
+from app.schemas.ml_model import FEATURE_DEFAULTS_PARAM
 
 logger = logging.getLogger(__name__)
 
@@ -92,6 +95,30 @@ def versioned_values(model: Any) -> dict:
     # Empty metrics are no scores.
     values["training_metrics"] = values["training_metrics"] or None
     return values
+
+
+# Why a version has no scores, by where it came from.
+_NOT_SCORED_NOTES = {
+    "upload": "Uploaded, not scored",
+    "training": "Not scored: the training run couldn't score it (its warnings say why)",
+    "edit": "Not scored: changed in the form, not trained",
+}
+
+
+def score_note(training_metrics: Optional[dict], source: str) -> Optional[str]:
+    """How a version's scores were made, or why it has none. None for scores from
+    a validation split, which is the usual way."""
+    if not training_metrics:
+        return _NOT_SCORED_NOTES.get(source, "Not scored")
+    scoring = training_metrics.get("scoring")
+    if isinstance(scoring, dict) and scoring.get("method") == "cross_validation":
+        folds = scoring.get("folds")
+        rows = scoring.get("rows")
+        method = f"{folds}-fold cross-validation" if isinstance(folds, int) else "cross-validation"
+        on_rows = f" on {rows:,} of the training rows" if isinstance(rows, int) else ""
+        tuned = ", the rows its parameters were tuned on" if scoring.get("tuned") is True else ""
+        return f"Scored by {method}{on_rows}{tuned} (no validation split)"
+    return None
 
 
 def _copy_local_file(model_id: UUID, pkl_file: str) -> Optional[str]:
@@ -288,6 +315,43 @@ def _current_settings(active: Any, version: Any) -> Optional[dict]:
     return merged if merged != (version.inference_params or None) else None
 
 
+def _settings_by_key(params: Any) -> dict:
+    """Inference settings with each feature's default as a setting of its own."""
+    settings = dict(params) if isinstance(params, dict) else {}
+    defaults = settings.pop(FEATURE_DEFAULTS_PARAM, None)
+    by_key = {(name,): value for name, value in settings.items()}
+    if isinstance(defaults, dict):
+        by_key.update({(FEATURE_DEFAULTS_PARAM, name): value for name, value in defaults.items()})
+    return by_key
+
+
+def _uploaded_settings(active: Any, version: Any, active_at_upload: Any) -> Optional[dict]:
+    """The inference settings a promoted upload should serve with, when they differ
+    from its own. What the person set with the file is kept; a setting they left as
+    it was follows the Active version, where it may have been corrected since."""
+    if active is None or active_at_upload is None:
+        return None
+    from app.services.ml_models import _RATIO_BASELINE_PARAM, merge_model_inference_params
+
+    own, before, live = (
+        _settings_by_key(item.inference_params) for item in (version, active_at_upload, active)
+    )
+    missing = object()
+    params: dict = {}
+    for key in {**live, **own}:
+        value = own.get(key, missing)
+        if same_json(value, before.get(key, missing)):
+            value = live.get(key, missing)
+        if value is missing:
+            continue
+        if len(key) == 2:
+            params.setdefault(FEATURE_DEFAULTS_PARAM, {})[key[1]] = value
+        else:
+            params[key[0]] = value
+    merged = merge_model_inference_params(params, version.features or [], own.get((_RATIO_BASELINE_PARAM,)))
+    return None if same_json(merged, version.inference_params or None) else merged
+
+
 def _not_promotable(detail: str) -> AppException:
     return AppException(error_key=ErrorKey.ML_MODEL_VERSION_NOT_PROMOTABLE, status_code=409, error_detail=detail)
 
@@ -310,7 +374,7 @@ class MLModelVersionsService:
         model = await self.repository.lock_model(model_id)
         active = await self._active(model)
         reference = versioned_values(active) if active is not None else before
-        if versioned_values(model) == reference:
+        if same_json(versioned_values(model), reference):
             return None
         return await self.record_version(model, origin)
 
@@ -434,6 +498,7 @@ class MLModelVersionsService:
                 stage="candidate",
                 file_sha256=file_sha256,
                 score_status="scored" if values["training_metrics"] else "not_scored",
+                score_note=score_note(values["training_metrics"], origin.source),
                 source=origin.source,
                 trained_by_workflow_id=trained_by_workflow_id,
                 trained_by_workflow_version=workflow_version,
@@ -458,7 +523,7 @@ class MLModelVersionsService:
             if field == "pkl_file" and version.pkl_file_id:
                 # The model's local download belongs to the file it had before.
                 value = None
-            setattr(model, field, value)
+            set_column(model, field, value)
         await self._make_active(model, version)
         return version
 
@@ -509,7 +574,12 @@ class MLModelVersionsService:
                 status_code=409,
                 error_detail=f"{name} " + "; ".join(differences) + ".",
             )
-        settings = _current_settings(active, version) if action != "roll_back" else None
+        if action == "roll_back":
+            settings = None
+        elif version.source == "upload":
+            settings = _uploaded_settings(active, version, await self._active_at_creation(version, active))
+        else:
+            settings = _current_settings(active, version)
         await self.activate(model_id, version.id)
         # A newer model is live: older candidates are no longer on offer.
         await self.retire_candidates_before(model_id, version)
@@ -525,6 +595,26 @@ class MLModelVersionsService:
             model.inference_params = settings
             await self.record_version(model, VersionOrigin(source="edit"))
         return entry
+
+    async def _active_at_creation(
+        self, version: MLModelVersion, active: Optional[MLModelVersion]
+    ) -> Optional[MLModelVersion]:
+        """The version that was Active when ``version`` was made, None when there was none.
+        ``active`` is the one that is Active now."""
+        older = {
+            v.id: v
+            for v in await self.repository.list_for_model(version.model_id)
+            if v.version_number < version.version_number
+        }
+        next_entry = None
+        for entry in await self.repository.list_promotions(version.model_id):
+            if entry.to_version_id in older and entry.created_at <= version.created_at:
+                return older[entry.to_version_id]
+            next_entry = entry
+        # It went Active before the history was kept: the first change since then
+        # names it, and with no change it is still Active.
+        before_id = next_entry.from_version_id if next_entry is not None else getattr(active, "id", None)
+        return older.get(before_id)
 
     async def has_been_active(self, version: MLModelVersion) -> bool:
         """Whether the version was ever the model's Active version, so making it
@@ -626,6 +716,12 @@ class MLModelVersionsService:
 
     async def get_version(self, model_id: UUID, version_id: UUID) -> MLModelVersion:
         return await self.repository.get_for_model(model_id, version_id)
+
+    async def get_version_in_savepoint(self, model_id: UUID, version_id: UUID) -> MLModelVersion:
+        """get_version for a caller that goes on when the read fails: a database error
+        is undone alone, and the caller's transaction stays usable."""
+        async with self.repository.db.begin_nested():
+            return await self.repository.get_for_model(model_id, version_id)
 
     async def _active(self, model: MLModel) -> Optional[MLModelVersion]:
         if model.active_version_id is None:

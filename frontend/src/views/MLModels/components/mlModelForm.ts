@@ -1,7 +1,6 @@
 import type { MLModel } from '@/interfaces/ml-model.interface';
 import { extractErrorMessage } from '@/helpers/apiError';
-
-type FeatureDefault = string | number | boolean;
+import type { FeatureDefault } from '../helpers/featureDefaults';
 
 const jsonStringList = (text: string): string[] | null => {
   try {
@@ -192,8 +191,8 @@ export const mlModelSaveErrorMessage = (
 
   const status = (error as { response?: { status?: unknown } } | null)?.response?.status;
   if (status === 403 && action === 'update') {
-    // GEN-91: with the ML redesign on, a new model file takes the promote permission.
-    return "You don't have permission for this change. Replacing a model's file needs the Promote permission for ML models; ask an admin.";
+    // With the ML redesign on, removing the live file takes the promote permission.
+    return "You don't have permission for this change. Removing a model's file needs the Promote permission for ML models; ask an admin.";
   }
 
   return extractErrorMessage(error, `Failed to ${action} ML model.`);

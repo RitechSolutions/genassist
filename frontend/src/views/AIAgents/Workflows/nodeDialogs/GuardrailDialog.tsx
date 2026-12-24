@@ -6,14 +6,10 @@ import { RichInput } from "@/components/richInput";
 import { useToast } from "@/components/use-toast";
 import {
   DEFAULT_BLOCKED_MESSAGE,
-  HARM_CATEGORIES,
+  guardrailBlockChecks,
   guardrailLimitError,
   usesJudge,
 } from "@/helpers/guardrailChecks";
-import {
-  GuardrailCheckSettings,
-  HarmfulContent,
-} from "@/interfaces/guardrails.interface";
 import { GuardrailChecksEditor } from "@/views/AIAgents/components/GuardrailChecksEditor";
 import { BaseNodeDialogProps } from "./base";
 import { GuardrailNodeData } from "../types/nodes";
@@ -22,18 +18,6 @@ import { DraggableTextArea } from "../components/custom/DraggableTextArea";
 import { useNodeDialogState } from "./useNodeDialogState";
 
 type Props = BaseNodeDialogProps<GuardrailNodeData, GuardrailNodeData>;
-
-const checksOf = (data: GuardrailNodeData): GuardrailCheckSettings => ({
-  prompt_attack: data.prompt_attack ?? "off",
-  harmful_content: Object.fromEntries(
-    HARM_CATEGORIES.map(({ key }) => [key, data.harmful_content?.[key] ?? "off"])
-  ) as HarmfulContent,
-  denied_topics: (data.denied_topics ?? []).map((topic) => ({
-    ...topic,
-    examples: topic.examples ?? [],
-  })),
-  blocked_words: data.blocked_words ?? [],
-});
 
 export const GuardrailDialog: React.FC<Props> = (props) => {
   const { onClose, data } = props;
@@ -45,7 +29,7 @@ export const GuardrailDialog: React.FC<Props> = (props) => {
       providerId: data.providerId ?? "",
       blocked_message: data.blocked_message ?? "",
       previous_reply_context: data.previous_reply_context,
-      ...checksOf(data),
+      ...guardrailBlockChecks(data),
     }));
 
   const topicsComplete = values.denied_topics.every(
@@ -102,7 +86,7 @@ export const GuardrailDialog: React.FC<Props> = (props) => {
       onSave={saveIfValid}
       data={merged}
     >
-      <div className="space-y-2">
+      <div className="space-y-2" data-field="text">
         <Label htmlFor="guardrail-text">Text</Label>
         <DraggableTextArea
           id="guardrail-text"

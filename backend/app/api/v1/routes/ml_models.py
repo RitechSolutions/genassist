@@ -22,11 +22,14 @@ from sqlglot import exp
 
 from app.auth.dependencies import auth, permissions
 from app.auth.ml_promote import (
+    brings_new_model_file,
+    caller_permissions,
     may_promote,
     promote_permission,
     replaces_model_file,
     require_promote_permission,
 )
+from app.auth.utils import has_permission
 from app.core.config.settings import settings
 from app.core.exceptions.error_messages import ErrorKey
 from app.core.exceptions.exception_classes import AppException
@@ -58,6 +61,7 @@ from app.schemas.file import FileBase, FileUploadResponse
 from app.schemas.ml_model import (
     MLModelCreate,
     MLModelEvaluationRead,
+    MLModelFileDetails,
     MLModelRead,
     MLModelUpdate,
     MLModelPromotionRead,
@@ -65,10 +69,12 @@ from app.schemas.ml_model import (
     MLModelVersionRead,
     is_in_ml_models_dir,
 )
+from app.schemas.ml_model_usage import MLModelUsedBy
 from app.services.app_settings import AppSettingsService
-from app.services.feature_flag import FeatureFlagService
+from app.services.feature_flag import ML_REDESIGN_FLAG, FeatureFlagService
 from app.services.file_manager import FileManagerService
 from app.services.ml_model_manager import get_ml_model_manager
+from app.services.ml_model_usage import MLModelUsageService
 from app.services.ml_model_versions import MLModelVersionsService
 from app.services.ml_models import MLModelsService
 
@@ -136,10 +142,14 @@ async def _model_read(service: MLModelsService, ml_model: Any, notices: Optional
 async def create_ml_model(
     ml_model: MLModelCreate,
     service: MLModelsService = Injected(MLModelsService),
+    flags: FeatureFlagService = Injected(FeatureFlagService),
 ):
-    """Create a new ML model."""
+    """Create a new ML model. With the ML redesign on, its file is a candidate
+    version that serves nothing until it is promoted."""
     notices: list[str] = []
-    created = await service.create(ml_model, notices=notices)
+    created = await service.create(
+        ml_model, notices=notices, file_as_candidate=await flags.is_enabled(ML_REDESIGN_FLAG)
+    )
     return await _model_read(service, created, notices)
 
 
@@ -202,6 +212,27 @@ async def list_ml_model_versions(
         )
         for v in listed
     ]
+
+
+def _may_read_workflows(request: Request) -> bool:
+    return has_permission(caller_permissions(request), P.Workflow.READ)
+
+
+@router.get("/{ml_model_id}/used-by", response_model=MLModelUsedBy, dependencies=[
+    Depends(auth),
+    Depends(permissions(P.MlModel.READ))
+])
+async def get_ml_model_used_by(
+    ml_model_id: UUID,
+    request: Request,
+    service: MLModelsService = Injected(MLModelsService),
+    usage: MLModelUsageService = Injected(MLModelUsageService),
+):
+    """The workflows whose Inference nodes use the model, and its training pipelines.
+    Workflows outside the caller's groups are counted, not named,
+    and so is every workflow for a caller without read:workflow."""
+    model = await _model_for_versions(service, ml_model_id)
+    return await usage.used_by(model.id, may_read_workflows=_may_read_workflows(request))
 
 
 def _history_by_version(entries) -> dict:
@@ -358,14 +389,25 @@ async def update_ml_model(
     service: MLModelsService = Injected(MLModelsService),
     flags: FeatureFlagService = Injected(FeatureFlagService),
 ):
-    """Update an existing ML model."""
+    """Update an existing ML model. With the ML redesign on, a new file is kept as a
+    candidate version, and the Active version doesn't change."""
     sent = ml_model_update.model_dump(exclude_unset=True)
+    notices: list[str] = []
+    if await flags.is_enabled(ML_REDESIGN_FLAG):
+        current = await service.get_by_id(ml_model_id)
+        as_candidate = (
+            ml_model_update
+            if brings_new_model_file(sent, current)
+            else await service.with_waiting_file(current, ml_model_update)
+        )
+        if as_candidate is not None:
+            updated = await service.update_with_candidate(ml_model_id, as_candidate, notices=notices)
+            return await _model_read(service, updated, notices)
     if {"pkl_file_id", "pkl_file"} & sent.keys():
         # Replacing the file puts a different model live, like a promote (GEN-91).
         required = await promote_permission(flags)
         if required != P.MlModel.UPDATE and replaces_model_file(sent, await service.get_by_id(ml_model_id)):
             await permissions(required)(request)
-    notices: list[str] = []
     updated = await service.update(ml_model_id, ml_model_update, notices=notices)
     return await _model_read(service, updated, notices)
 
@@ -376,10 +418,11 @@ async def update_ml_model(
 ])
 async def delete_ml_model(
     ml_model_id: UUID,
+    request: Request,
     service: MLModelsService = Injected(MLModelsService)
 ):
-    """Delete an ML model and its associated .pkl file."""
-    await service.delete(ml_model_id)
+    """Delete an ML model and its associated .pkl file. 409 while a workflow in use predicts with it."""
+    await service.delete(ml_model_id, may_read_workflows=_may_read_workflows(request))
 
     # Invalidate the model from cache
     model_manager = get_ml_model_manager()
@@ -528,6 +571,28 @@ async def _init_upload_storage(
     await file_manager_service.initialize(
         base_url=str(request.base_url).rstrip('/'), base_path=str(DATA_VOLUME), app_settings=app_settings_config
     )
+
+
+@router.get("/upload/{file_id}/details", response_model=MLModelFileDetails, dependencies=[
+    Depends(auth),
+    Depends(permissions(P.MlModel.CREATE))
+])
+async def read_uploaded_file_details(
+    request: Request,
+    file_id: UUID,
+    model_id: Optional[UUID] = None,
+    service: MLModelsService = Injected(MLModelsService),
+    file_manager_service: FileManagerService = Injected(FileManagerService),
+    app_settings_svc: AppSettingsService = Injected(AppSettingsService),
+):
+    """The features, target and type an uploaded .pkl records, to fill in the form.
+
+    Reads only a recent ML model upload made by the caller; any other id answers
+    404. A file no model could be saved with is refused with the reason. Pass
+    ``model_id`` when the file is for an existing model.
+    """
+    await _init_upload_storage(request, file_manager_service, app_settings_svc)
+    return await service.read_upload_details(file_id, file_manager_service, model_id)
 
 
 @router.delete("/upload/{file_id}", status_code=204, dependencies=[

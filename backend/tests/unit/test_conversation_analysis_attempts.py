@@ -34,8 +34,10 @@ async def test_backfill_query_caps_and_spaces_attempts_bounds_age_and_takes_the_
     repo = ConversationRepository(db)
     before = datetime.now(timezone.utc)
 
-    await repo.get_finalized_without_analysis(max_attempts=3, max_age_days=30, retry_delay_minutes=60)
-    await repo.get_finalized_without_analysis(max_attempts=3, max_age_days=0, retry_delay_minutes=60)
+    await repo.get_finalized_without_analysis(max_attempts=3, max_age_days=30, retry_delay_minutes=60,
+                                              default_analyst_id=uuid4())
+    await repo.get_finalized_without_analysis(max_attempts=3, max_age_days=0, retry_delay_minutes=60,
+                                              default_analyst_id=uuid4())
 
     windowed, unbounded = (_sql(s) for s in db.statements)
     assert "conversations.analysis_attempts < 3" in windowed
@@ -43,6 +45,9 @@ async def test_backfill_query_caps_and_spaces_attempts_bounds_age_and_takes_the_
     assert "conversations.created_at >= " in windowed
     assert "NOT (EXISTS (SELECT" in windowed and "conversation_analysis.conversation_id = conversations.id" in windowed
     assert "LEFT OUTER JOIN" not in windowed
+    assert "analyst.is_active IS DISTINCT FROM 1" in windowed
+    # The recorded analyst is looked up for the outer row, not for every conversation
+    assert windowed.count("FROM conversations") == 1 and "AS recorded, conversations" not in windowed
     assert "ORDER BY conversations.created_at ASC, conversations.id ASC" in windowed
     assert windowed.endswith("LIMIT 100")
     assert "created_at >= " not in unbounded
