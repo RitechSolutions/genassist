@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from "react";
+import React, { useMemo, useRef, useState } from "react";
 import { useNavigate, useParams } from "react-router-dom";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { toast } from "react-hot-toast";
@@ -63,6 +63,7 @@ import {
   updatePipelineConfig,
 } from "@/services/mlModelPipelines";
 import { createWorkflow, getAllWorkflows } from "@/services/workflows";
+import type { MLModelVersion } from "@/services/mlModels";
 import { MLModel } from "@/interfaces/ml-model.interface";
 import {
   PipelineArtifact,
@@ -76,10 +77,14 @@ import { downloadFileManagerFile } from "@/services/fileManager";
 import { modelTypeLabel } from "../helpers/modelTypes";
 import { useFeatureFlagVisible } from "@/components/featureFlag";
 import { FeatureFlags } from "@/config/featureFlags";
+import { isModelGone, liveVersion, shownVersion } from "../helpers/modelPage";
+import { useRereadWhile } from "../helpers/useRereadWhile";
 import { modelVersionsQuery } from "../helpers/modelVersionsQuery";
 import { useStoredFileName } from "../helpers/useStoredFileName";
 import { ModelVersions } from "./ModelVersions";
+import { LiveVersionSummary, PromotionRuleNote } from "./ModelPageParts";
 import { ActiveChangeWarning, ModelUsedBy } from "./UsedBy";
+import { VersionDetail } from "./VersionDetail";
 import { usedByQuery } from "../helpers/usedBy";
 import {
   CRON_PRESETS,
@@ -93,6 +98,7 @@ import {
   isRunFullyPromoted,
   isRunPromoted,
   isRunWaitingForPromote,
+  runVersion,
   runVersionStage,
   isForbidden,
   isValidCron,
@@ -275,6 +281,15 @@ const MLModelDetail: React.FC = () => {
     // user), so never serve them from a stale cache on return.
     staleTime: 0,
   });
+  // The version whose detail is shown, once one is picked in Versions or Run history.
+  const [pickedVersionId, setPickedVersionId] = useState<string | null>(null);
+  const versionDetailRef = useRef<HTMLDivElement>(null);
+  const detailVersion = shownVersion(versionsQuery.data ?? [], pickedVersionId);
+  const showVersion = (version: MLModelVersion) => {
+    setPickedVersionId(version.id);
+    versionDetailRef.current?.scrollIntoView({ behavior: "smooth", block: "start" });
+    versionDetailRef.current?.focus({ preventScroll: true });
+  };
   const usedByResult = useQuery({ ...usedByQuery(id), enabled: !!id && showVersions });
   const isWaiting = (run: PipelineRun) => showVersions && isRunWaitingForPromote(run, versionsQuery.data);
   const runsQuery = useQuery({
@@ -308,6 +323,17 @@ const MLModelDetail: React.FC = () => {
   });
 
   const model: MLModel | null = modelQuery.data ?? null;
+  // A version can go live without a click here: a first run that finishes, or another user.
+  // The model and its versions are separate requests, so when they disagree both are read again.
+  const modelLiveId = model ? model.active_version_id ?? null : undefined;
+  const versionsLiveId =
+    showVersions && versionsQuery.data ? liveVersion(versionsQuery.data)?.id ?? null : undefined;
+  useRereadWhile(
+    modelLiveId !== undefined && versionsLiveId !== undefined && modelLiveId !== versionsLiveId
+      ? `${id} ${modelLiveId} ${versionsLiveId}`
+      : null,
+    [["ml-model", id ?? ""], ["ml-model-versions", id ?? ""], ["ml-models"]]
+  );
   const storedModelFile = useStoredFileName(model?.pkl_file_id, model?.name);
   const configs = configsQuery.data ?? [];
   const workflows: Workflow[] = workflowsQuery.data ?? [];
@@ -587,7 +613,8 @@ const MLModelDetail: React.FC = () => {
 
   if (modelQuery.isPending) return <DetailSkeleton />;
 
-  if (modelQuery.isError || !model) {
+  // With the redesign on, the model is also read again in the background: only a deleted model closes the page.
+  if (!model || (modelQuery.isError && (!showVersions || isModelGone(modelQuery.error)))) {
     return (
       <PageLayout>
         <ListEmptyState
@@ -655,7 +682,17 @@ const MLModelDetail: React.FC = () => {
       </div>
 
       {/* Overview */}
-      <SectionCard title="Model information">
+      <SectionCard title={showVersions ? "Model" : "Model information"}>
+        {showVersions && modelQuery.isError && (
+          <p className="mb-4 text-sm text-destructive">
+            Couldn't refresh this model. What is shown may be out of date.
+          </p>
+        )}
+        {showVersions && (
+          <div className="mb-5 border-b pb-5">
+            <LiveVersionSummary modelId={model.id} versions={versionsQuery.data} failed={versionsQuery.isError} />
+          </div>
+        )}
         <div className="grid grid-cols-2 gap-4 lg:grid-cols-4">
           <Field label="Model type">{modelTypeLabel(model.model_type)}</Field>
           <Field label="Target variable">
@@ -690,38 +727,18 @@ const MLModelDetail: React.FC = () => {
             )}
           </Field>
         </div>
+
+        {showVersions && (
+          <div className="mt-5 border-t pt-4">
+            <h3 className="mb-2 text-xs font-medium uppercase tracking-wide text-muted-foreground">Used by</h3>
+            <ModelUsedBy modelId={model.id} versions={versionsQuery.data} />
+          </div>
+        )}
       </SectionCard>
 
       {/* Training pipeline configurations */}
-      {/* Versions and their recipes (GEN-87), behind the ML redesign switch */}
-      {showVersions && (
-        <SectionCard title="Versions">
-          <ModelVersions
-            modelId={model.id}
-            // Refetched whenever a run's status changes (a run that finishes
-            // has registered a new version).
-            refreshKey={runs.map((run) => `${run.id}:${run.status}`).join(",")}
-            promoteAccess={canPromote}
-            // Promote or Roll back changes the model's file, inputs and scores.
-            onActiveChanged={() =>
-              Promise.all([
-                queryClient.invalidateQueries({ queryKey: ["ml-model", id] }),
-                queryClient.invalidateQueries({ queryKey: ["ml-models"] }),
-                queryClient.invalidateQueries({ queryKey: ["ml-model-pipeline-runs", id] }),
-              ])
-            }
-          />
-        </SectionCard>
-      )}
-
-      {showVersions && (
-        <SectionCard title="Used by">
-          <ModelUsedBy modelId={model.id} versions={versionsQuery.data} />
-        </SectionCard>
-      )}
-
       <SectionCard
-        title="Training pipelines"
+        title={showVersions ? "Training pipeline" : "Training pipelines"}
         meta={
           configs.length > 0 ? (
             <Badge variant="secondary">
@@ -742,6 +759,16 @@ const MLModelDetail: React.FC = () => {
           ) : null
         }
       >
+        {showVersions && (
+          <div className="mb-4">
+            <PromotionRuleNote
+              model={model}
+              versions={versionsQuery.data}
+              failed={versionsQuery.isError}
+              access={canPromote}
+            />
+          </div>
+        )}
         {configsQuery.isPending ? (
           <div className="space-y-2">
             <Skeleton className="h-20 w-full rounded-lg" />
@@ -843,7 +870,7 @@ const MLModelDetail: React.FC = () => {
 
       {/* Run history */}
       <SectionCard
-        title="Execution history"
+        title={showVersions ? "Run history" : "Execution history"}
         meta={
           <>
             {runs.length > 0 && (
@@ -890,6 +917,7 @@ const MLModelDetail: React.FC = () => {
               const duration = formatRunDuration(run.started_at, run.completed_at);
               const isSuccessful = run.status === "completed";
               const isPromoted = isRunPromoted(run, model);
+              const madeVersion = showVersions ? runVersion(run, versionsQuery.data) : null;
               const isDefaultPipeline = isRunDefaultPipeline(run, defaultConfigId);
               const isFullyPromoted = isRunFullyPromoted(
                 run,
@@ -936,6 +964,16 @@ const MLModelDetail: React.FC = () => {
                       onClick={(e) => e.stopPropagation()}
                       onKeyDown={(e) => e.stopPropagation()}
                     >
+                      {madeVersion && (
+                        <Button
+                          variant="link"
+                          size="sm"
+                          title="Show the version this run made"
+                          onClick={() => showVersion(madeVersion)}
+                        >
+                          Made v{madeVersion.version_number}
+                        </Button>
+                      )}
                       {isSuccessful &&
                         (isFullyPromoted ? (
                           <Button
@@ -978,6 +1016,46 @@ const MLModelDetail: React.FC = () => {
           </div>
         )}
       </SectionCard>
+
+      {showVersions && (
+        <SectionCard title="Versions">
+          <ModelVersions
+            modelId={model.id}
+            // Refetched whenever a run's status changes (a run that finishes
+            // has registered a new version).
+            refreshKey={runs.map((run) => `${run.id}:${run.status}`).join(",")}
+            shownVersionId={detailVersion?.id}
+            onShowVersion={showVersion}
+            promoteAccess={canPromote}
+            // Promote or Roll back changes the model's file, inputs and scores.
+            onActiveChanged={() =>
+              Promise.all([
+                queryClient.invalidateQueries({ queryKey: ["ml-model", id] }),
+                queryClient.invalidateQueries({ queryKey: ["ml-models"] }),
+                queryClient.invalidateQueries({ queryKey: ["ml-model-pipeline-runs", id] }),
+              ])
+            }
+          />
+        </SectionCard>
+      )}
+
+      {showVersions && (
+        <div ref={versionDetailRef} tabIndex={-1} className="scroll-mt-4 focus:outline-none">
+          <SectionCard title={detailVersion ? `Version detail: v${detailVersion.version_number}` : "Version detail"}>
+            {detailVersion ? (
+              <VersionDetail version={detailVersion} versions={versionsQuery.data ?? []} />
+            ) : versionsQuery.isPending ? (
+              <Skeleton className="h-16 w-full" />
+            ) : (
+              <p className="text-sm text-muted-foreground">
+                {versionsQuery.isError
+                  ? "Couldn't load this model's versions."
+                  : "A version's file, scores, inputs and recipe show here once the model has one."}
+              </p>
+            )}
+          </SectionCard>
+        </div>
+      )}
 
       {/* Create configuration */}
       <Dialog
