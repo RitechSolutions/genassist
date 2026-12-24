@@ -673,6 +673,7 @@ class MLModelVersionsService:
             by_model.setdefault(row.model_id, []).append(row)
         file_runs = await self.repository.runs_of_live_files()
         runs = await self.repository.last_finished_runs()
+        unversioned = await self.repository.last_trainings_without_version()
 
         evaluations = []
         for model_id, rows in by_model.items():
@@ -684,6 +685,8 @@ class MLModelVersionsService:
                 "last_run_status": status,
                 "last_run_ended_at": ended_at,
                 "last_trained_at": max(filter(None, map(_trained_at, filter(_can_go_live, versions))), default=None),
+                "last_unversioned_training_at": unversioned.get(model_id),
+                "has_versions": bool(versions),
                 "other_versions": [
                     {
                         "version_number": v.version_number,

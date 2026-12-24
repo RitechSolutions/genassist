@@ -153,6 +153,10 @@ export interface MLModelEvaluation {
   last_run_ended_at: string | null;
   // The newest training of any version, live or not.
   last_trained_at: string | null;
+  // The newest pipeline run that trained it before runs kept their versions.
+  last_unversioned_training_at: string | null;
+  // Any version, including the retired ones that other_versions leaves out.
+  has_versions: boolean;
   // Newest first: open candidates, and retired versions with scores.
   other_versions: MLModelOtherVersion[];
 }

@@ -22,6 +22,8 @@ const source = (over: Partial<MLModelEvaluation> = {}): MLModelEvaluation => ({
   last_run_status: null,
   last_run_ended_at: null,
   last_trained_at: null,
+  last_unversioned_training_at: null,
+  has_versions: true,
   other_versions: [],
   file_known_since: over.trained_at ?? "2026-12-10T12:00:00Z",
   ...over,
