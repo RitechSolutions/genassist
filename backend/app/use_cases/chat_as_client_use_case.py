@@ -36,7 +36,7 @@ from app.services.translations import TranslationsService
 from app.core.utils.custom_attributes import extract_custom_attributes, get_hidden_keys
 from app.core.utils.sensitive_data_utils import build_hidden_value_map, mask_hidden_values
 from app.modules.workflow.agents.attachment_trust import sign_attachment, strip_server_attachment_fields
-from app.modules.workflow.engine.pii_anonymizer import PIIAnonymizer
+from app.modules.workflow.engine.pii_anonymizer import INPUT_REDACTION_ENTITIES, PIIAnonymizer
 from app.services.file_manager import FileManagerService
 from app.services.realtime_notifications import (
     emit_notification,
@@ -47,7 +47,7 @@ from app.services.realtime_notifications import (
 
 logger = logging.getLogger(__name__)
 
-_pii_redactor = PIIAnonymizer(entities=["CREDIT_CARD", "IBAN_CODE", "US_SSN"])
+_pii_redactor = PIIAnonymizer(entities=INPUT_REDACTION_ENTITIES)
 
 # Base instruction used when an agent greets the visitor on conversation start. The agent's
 # optional `greeting_prompt` is appended to extend (not replace) it. The reply language is

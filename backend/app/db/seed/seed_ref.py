@@ -892,6 +892,8 @@ async def seed_knowledge_base_for_sql_database(
         name=kb_name,
         description="Connects to a PostgreSQL database to retrieve information",
         type="database",
+        # The platform's own data: kept out of the workflow builder's choices, like the other seeded ones.
+        source="internal",
         content="This knowledge base connects to a PostgreSQL database to retrieve information about conversations and operators.",
         rag_config={
             "enabled": False,

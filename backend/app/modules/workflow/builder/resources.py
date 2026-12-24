@@ -19,6 +19,19 @@ KINDS = {
 }
 
 
+# The seeded knowledge base that queries the platform's own database (conversations,
+# operators). Tenants seeded before it was marked internal still have it unmarked, so it is
+# also recognised by its seeded name: a customer-facing bot must never be wired to it.
+SEEDED_SQL_KNOWLEDGE_BASE = "Genassist SQL Database Knowledge Base"
+
+
+def is_platform_knowledge_base(kb: Any) -> bool:
+    """The platform's own knowledge bases, never the tenant's content: not offered to the builder."""
+    return (getattr(kb, "source", None) or "") == "internal" or (
+        (getattr(kb, "name", None) or "").strip() == SEEDED_SQL_KNOWLEDGE_BASE
+    )
+
+
 async def _knowledge_bases() -> List[Dict[str, Any]]:
     from app.dependencies.injector import injector
     from app.services.agent_knowledge import KnowledgeBaseService
@@ -27,8 +40,7 @@ async def _knowledge_bases() -> List[Dict[str, Any]]:
     return [
         {"id": str(kb.id), "name": kb.name, "type": kb.type, "description": kb.description or ""}
         for kb in items
-        # Internal knowledge bases are the platform's own, not the tenant's content.
-        if (kb.source or "") != "internal"
+        if not is_platform_knowledge_base(kb)
     ]
 
 
@@ -85,6 +97,17 @@ async def describe_resources(kind: str) -> str:
 
 
 SUMMARY_LIMIT = 12
+SUMMARY_DESCRIPTION_CHARS = 60
+
+
+def _summary_item(item: Dict[str, Any]) -> str:
+    """name [type] id=…, plus the start of its description: what it is about decides whether it fits."""
+    text = f"{item['name']} [{item.get('type', '')}] id={item['id']}"
+    description = " ".join(str(item.get("description") or "").split())
+    if description:
+        clipped = description if len(description) <= SUMMARY_DESCRIPTION_CHARS else description[: SUMMARY_DESCRIPTION_CHARS - 1] + "…"
+        text += f" (\"{clipped}\")"
+    return text
 
 
 async def summary() -> str:
@@ -102,9 +125,63 @@ async def summary() -> str:
         if not items:
             lines.append(f"- {kind.replace('_', ' ')}: none yet")
             continue
-        shown = ", ".join(f"{item['name']} [{item.get('type', '')}] id={item['id']}" for item in items[:SUMMARY_LIMIT])
+        shown = ", ".join(_summary_item(item) for item in items[:SUMMARY_LIMIT])
         more = f" … and {len(items) - SUMMARY_LIMIT} more (list_resources)" if len(items) > SUMMARY_LIMIT else ""
         lines.append(f"- {kind.replace('_', ' ')}: {shown}{more}")
     if not lines:
         return ""
-    return "Workspace resources (set the id on the node; ask only if several could fit):\n" + "\n".join(lines)
+    return "Workspace resources (set an id on the node only when it fits the request; none fits: leave it for Setup; several fit: ask):\n" + "\n".join(lines)
+
+
+# ── Model names (GEN-142) ─────────────────────────────────────────────────
+# A Train Model step registers its model under the step's name, and the run refuses to
+# train when another step already registered a model with that name. The builder checks
+# its Train steps' names the same way before a test, so it renames instead of failing.
+
+FREE_NAME_TRIES = 8
+
+
+def model_trained_by(model: Any, node_id: str) -> bool:
+    """Whether ``model`` was registered by the Train step ``node_id`` (TrainModelNode._model_for_name)."""
+    owner = getattr(model, "trained_by_node_id", None)
+    if owner is not None:
+        return str(owner) == node_id
+    # Models from before the owner columns carry the node in their description.
+    return f"[train-model-node:{node_id}]" in (getattr(model, "description", None) or "")
+
+
+async def taken_model_names(train_steps: Dict[str, str]) -> Dict[str, Dict[str, str]]:
+    """
+    For each Train step (node id -> its name) whose name another step's model already has:
+    {node id: {"name": the taken name, "free": a similar name nobody uses}}. A step that
+    registered the model itself keeps its name: its runs add versions to it. A lookup that
+    fails reports nothing; the run still refuses a taken name with its own message.
+    """
+    if not train_steps:
+        return {}
+    from app.dependencies.injector import injector
+    from app.services.ml_models import MLModelsService
+
+    service = injector.get(MLModelsService)
+    in_use = {str(name).strip() for name in train_steps.values()}
+    taken: Dict[str, Dict[str, str]] = {}
+    try:
+        for node_id, raw_name in train_steps.items():
+            name = str(raw_name or "").strip()
+            if not name:
+                continue
+            model = await service.get_by_name(name)
+            if model is None or model_trained_by(model, node_id):
+                continue
+            free = ""
+            for number in range(2, 2 + FREE_NAME_TRIES):
+                candidate = f"{name} {number}"
+                if candidate not in in_use and await service.get_by_name(candidate) is None:
+                    free = candidate
+                    in_use.add(candidate)
+                    break
+            taken[node_id] = {"name": name, "free": free}
+    except Exception as exc:
+        logger.warning("Workflow builder could not check model names: %s", exc)
+        return {}
+    return taken

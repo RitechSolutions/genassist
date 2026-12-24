@@ -26,6 +26,9 @@ TEST_TIMEOUT_SECONDS = 120
 OUTPUT_LIMIT = 500
 RESPONSE_LIMIT = 2000
 CODE_ERROR_MARKER = "CODE ERROR"
+# A run that stopped at a form in the main flow tested nothing after it, so it is not a
+# test of the workflow: the builder runs it again with the form's answers.
+STOPPED_AT_FORM_MARKER = "STOPPED AT A FORM"
 
 # The test report for a draft that is not run: one the pre-login onboarding chat started.
 NOT_RUN_BEFORE_SIGN_IN = (
@@ -91,6 +94,31 @@ async def _default_provider_id() -> Optional[str]:
         return None
 
 
+_input_redactor = None
+
+
+def redact_incoming_message(message: str) -> str:
+    """
+    The message as a real run receives it: every entry point (canvas Test panel, customer
+    chat, API) replaces card numbers, IBANs and SSNs with [REDACTED] before the workflow
+    runs, so a test that skipped it could pass a check real users never reach.
+    """
+    global _input_redactor
+    from app.modules.workflow.engine.pii_anonymizer import INPUT_REDACTION_ENTITIES, PIIAnonymizer
+
+    if _input_redactor is None:
+        _input_redactor = PIIAnonymizer(entities=INPUT_REDACTION_ENTITIES)
+    return _input_redactor.redact(message)
+
+
+MASKED_INPUT_NOTE = (
+    "The platform masked this message before the workflow ran, as it does for every real chat and "
+    "Test panel run: card numbers, IBANs and SSNs arrive as [REDACTED] and never reach any step. "
+    "The workflow received: {masked}. So no step can catch or block those numbers (it would never "
+    "fire); tell the person they are already masked."
+)
+
+
 def _initial_input(nodes: List[Dict[str, Any]], message: str) -> Dict[str, Any]:
     """The message plus the Chat Input's declared defaults, as the canvas test sends them."""
     input_data: Dict[str, Any] = {}
@@ -142,6 +170,126 @@ def _explain_code_error(draft: WorkflowDraft, node_id: str, error: str) -> str:
     return f"{exception} — at line {line_no} of its code: `{source[:160]}`"
 
 
+def _paused_form_id(response: Dict[str, Any]) -> Optional[str]:
+    output = response.get("output")
+    if isinstance(output, dict):
+        schema = output.get("form_schema") if isinstance(output.get("form_schema"), dict) else {}
+        return schema.get("node_id") or output.get("node_id") or response.get("node_id")
+    return response.get("node_id")
+
+
+def _paused_at_form(draft: WorkflowDraft, response: Dict[str, Any]) -> str:
+    """Where the run stopped for a form, and how to test past it."""
+    try:
+        form = draft.find(_paused_form_id(response))
+    except Exception:  # an unknown id must not break the report
+        form = None
+    if form is None:
+        return f"Result: the run paused waiting for the user to fill in a form (human in the loop). {STOPPED_AT_FORM_MARKER}."
+    fields = [f for f in (form.get("data") or {}).get("form_fields") or [] if isinstance(f, dict) and f.get("name")]
+    example = {f["name"]: _example_answer(f) for f in fields}
+    described = "; ".join(
+        f"{f['name']}" + (
+            f" one of {[o.get('value') for o in f.get('options') or [] if isinstance(o, dict)]}"
+            if f.get("type") == "select" else f" ({f.get('type') or 'text'})"
+        )
+        for f in fields
+    )
+    place = f'the form {draft.alias(form["id"])} "{(form.get("data") or {}).get("name", "")}"'
+    if form["id"] in _tool_steps(draft):
+        return (
+            f"Result: the run paused at {place}, inside a tool. A test cannot fill in a form inside a tool, "
+            f"so this run is as far as a test can go."
+        )
+    return (
+        f"Result: {STOPPED_AT_FORM_MARKER}: the run paused at {place} and nothing after it ran, so this is "
+        f"not yet a test of the workflow. Run test_workflow again with form_values "
+        f"{json.dumps(example, ensure_ascii=False)} (fields: {described}); for a choice that changes the "
+        f"path, one run per answer that matters."
+    )
+
+
+def _after_forms(draft: WorkflowDraft, response: Dict[str, Any]) -> str:
+    """
+    What happened after the first form the test answered: how many steps ran after it
+    and which failed, so the report says outright whether the rest of the workflow works.
+    """
+    statuses = ((response.get("state") or {}).get("nodeExecutionStatus")) or {}
+    node_ids = {n["id"] for n in draft.nodes}
+    order = []
+    for key, entry in statuses.items():
+        if isinstance(entry, dict):
+            order.append((key if key in node_ids else key.rsplit("_", 1)[0], entry))
+    forms = [i for i, (node_id, entry) in enumerate(order)
+             if entry.get("type") == "humanInTheLoopNode" and entry.get("status") == "success"]
+    if not forms:
+        return ""
+    form_id = order[forms[0]][0]
+    form = f'the form {draft.alias(form_id)} "{order[forms[0]][1].get("name", "")}"'
+    later = order[forms[0] + 1:]
+    if not later:
+        return f"After {form}: nothing ran after it."
+    failed = [f'{draft.alias(node_id)} "{entry.get("name", "")}"' for node_id, entry in later
+              if entry.get("status") == "failed" or _error_in_output(entry.get("output"))]
+    ran = f"{len(later)} step{'s' if len(later) != 1 else ''} ran"
+    return f"After {form}: {ran}, " + (f"{len(failed)} failed: {', '.join(failed)}." if failed else "none failed.")
+
+
+def _example_answer(field: Dict[str, Any]) -> Any:
+    options = [o.get("value") for o in field.get("options") or [] if isinstance(o, dict) and o.get("value")]
+    if options:
+        return options[0]
+    return {"number": 1, "boolean": True, "date": "2026-01-31"}.get(field.get("type"), "<answer>")
+
+
+def _tool_steps(draft: WorkflowDraft) -> set:
+    """Ids of the nodes a tool runs: everything reached from a tool's starter_processor."""
+    from app.modules.workflow.builder.validation import is_main_edge, is_subflow_edge
+
+    children: Dict[str, List[str]] = {}
+    for edge in draft.edges:
+        if is_main_edge(edge):
+            children.setdefault(edge["source"], []).append(edge["target"])
+    stack = [e["target"] for e in draft.edges if is_subflow_edge(e)]
+    seen: set = set()
+    while stack:
+        node_id = stack.pop()
+        if node_id not in seen:
+            seen.add(node_id)
+            stack.extend(children.get(node_id, []))
+    return seen
+
+
+def parse_form_values(draft: WorkflowDraft, form_values: Any) -> Dict[str, Any]:
+    """
+    The answers a test gives the workflow's forms, as field name -> value. A select
+    answer must be one of its options: an answer no person could pick tests nothing.
+    Raises ValueError with what to send instead.
+    """
+    if form_values in (None, "", {}):
+        return {}
+    if isinstance(form_values, str):
+        try:
+            form_values = json.loads(form_values)
+        except json.JSONDecodeError as exc:
+            raise ValueError(f"form_values must be a JSON object of field name -> answer: {exc}") from exc
+    if not isinstance(form_values, dict):
+        raise ValueError('form_values must be a JSON object of field name -> answer, e.g. {"location": "Switzerland"}.')
+    for node in draft.nodes:
+        if node.get("type") != "humanInTheLoopNode" or (node.get("data") or {}).get("deactivated"):
+            continue
+        for field in (node.get("data") or {}).get("form_fields") or []:
+            if not isinstance(field, dict) or field.get("type") != "select" or field.get("name") not in form_values:
+                continue
+            options = [str(o.get("value")) for o in field.get("options") or [] if isinstance(o, dict)]
+            if options and str(form_values[field["name"]]) not in options:
+                raise ValueError(
+                    f"form_values.{field['name']} is {json.dumps(form_values[field['name']], ensure_ascii=False)}, "
+                    f"which is not an option of the form {draft.alias(node['id'])}. Use one of {options}."
+                )
+    return {k: v for k, v in form_values.items() if k != "message"}
+
+
 def format_test_result(
     draft: WorkflowDraft,
     message: str,
@@ -157,9 +305,12 @@ def format_test_result(
 
     status = response.get("status")
     if status == "awaiting_input":
-        lines.append("Result: the run paused waiting for the user to fill in a form (human in the loop).")
+        lines.append(_paused_at_form(draft, response))
     final_error = _error_in_output(response.get("output"))
-    if final_error:
+    if status == "awaiting_input":
+        # The output is the form's schema, already described above.
+        lines.append("Response: the form, waiting for the person's answers.")
+    elif final_error:
         lines.append("Response: none. The run ended with an error instead of a reply (see the failing step below).")
     else:
         lines.append(f"Response: {_clip(_reply_text(response.get('output')), RESPONSE_LIMIT) or '(empty)'}")
@@ -219,10 +370,7 @@ def format_test_result(
 
     setup_issues = [i for i in draft.issues() if i.severity == "setup"]
     if setup_issues:
-        lines.append(
-            "Setup still missing on the canvas: "
-            + "; ".join(sorted({f"{draft.alias(i.node_id)}.{i.field}" for i in setup_issues}))
-        )
+        lines.append(f"Setup still missing on the canvas: {draft.describe_setup(setup_issues)}")
     else:
         lines.append(
             "Setup: every provider, knowledge base and credential field is filled in. A failure is not a "
@@ -280,11 +428,20 @@ async def run_draft_test(
     message: str,
     usage_sink: Optional[list] = None,
     simulate_actions: Optional[bool] = None,
+    form_values: Any = None,
 ) -> str:
-    """Execute the draft once with ``message`` and describe what happened."""
+    """
+    Execute the draft once with ``message`` and describe what happened. ``form_values``
+    answers the workflow's forms, as the canvas test dialog does, so the run continues
+    past them instead of stopping.
+    """
     message = (message or "").strip()
     if not message:
         return "ERROR: message is required: the user message to test the workflow with."
+    try:
+        answers = parse_form_values(draft, form_values)
+    except ValueError as exc:
+        return f"ERROR: {exc}"
     errors = blocking(draft.issues())
     if errors:
         listing = "\n".join(f"- {draft.describe_issue(i)}" for i in errors)
@@ -322,6 +479,14 @@ async def run_draft_test(
 
     from app.modules.workflow.engine.workflow_engine import WorkflowEngine
 
+    # Masked exactly as a real run's message is (off the event loop: the analyzer is CPU-bound
+    # and loads its model on first use). A failure to mask never runs the raw message.
+    try:
+        received = await asyncio.to_thread(redact_incoming_message, message)
+    except Exception as exc:
+        logger.warning("Workflow builder test could not mask the message: %s", exc, exc_info=True)
+        return f"ERROR: the test message could not be checked for card numbers before running: {exc}"
+
     # The run's LLM calls are collected here, tagged as test-run usage, then handed to
     # the caller's sink, so the builder's own cost and the cost of what it built stay apart.
     collected: list = []
@@ -329,7 +494,8 @@ async def run_draft_test(
         engine = WorkflowEngine({"id": "workflow-builder-test", "nodes": nodes, "edges": edges})
         state = await asyncio.wait_for(
             engine.execute_from_node(
-                input_data=_initial_input(nodes, message),
+                # A form takes answers found in the run's input as if they were submitted.
+                input_data={**_initial_input(nodes, received), **answers},
                 # A throwaway thread, so test turns never mix with a real conversation's memory.
                 thread_id=f"workflow-builder-test-{uuid4()}",
                 persist=False,
@@ -350,7 +516,15 @@ async def run_draft_test(
                     entry["purpose"] = BUILDER_TEST_RUN_PURPOSE
             usage_sink.extend(collected)
 
-    report = format_test_result(draft, message, response)
+    report = format_test_result(draft, received, response)
+    if received != message:
+        report = report.replace("\n", f"\n{MASKED_INPUT_NOTE.format(masked=json.dumps(received, ensure_ascii=False))}\n", 1)
+    if answers:
+        given = ", ".join(f"{k}={json.dumps(v, ensure_ascii=False)}" for k, v in answers.items())
+        report = report.replace("\n", f"\nForm answers given: {given}\n", 1)
+        after = _after_forms(draft, response)
+        if after:
+            report = report.replace("\nExecution (in order):", f"\n{after}\nExecution (in order):", 1)
     if simulated:
         report += (
             f"\nSimulated (nothing was really sent or created): {', '.join(simulated)}. These steps were "
@@ -365,11 +539,17 @@ def test_was_attempted(result: str) -> bool:
     return not result.startswith("ERROR:")
 
 
+def test_stopped_at_form(result: str) -> bool:
+    """The run stopped at a form in the main flow: nothing after it was tested."""
+    return STOPPED_AT_FORM_MARKER in result
+
+
 def test_passed(result: str) -> bool:
-    """No step or tool failed and the run produced a reply."""
+    """No step or tool failed, the run got past its forms and produced a reply."""
     return (
         test_was_attempted(result)
         and not test_found_code_error(result)
+        and not test_stopped_at_form(result)
         and ": FAILED after " not in result
         and " FAILED. The tool's own error" not in result
         and "Response: none" not in result

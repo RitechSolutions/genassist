@@ -156,12 +156,26 @@ def describe_call(name: str, args: Dict[str, Any], node_name: Optional[str] = No
     if name == "remove_node":
         return kind, f"Removing {step}"
     if name == "test_workflow":
-        return kind, f"Testing with {quoted(args.get('message'))}"
+        answers = _form_answers(args.get("form_values"))
+        text = f"Testing with {quoted(args.get('message'))}"
+        return kind, f"{text}, answering the form with {answers}" if answers else text
     if name == "finalize_workflow":
         return kind, "Checking the workflow is complete"
     if name == "ask_user":
         return kind, "Preparing a question for you"
     return kind, name.replace("_", " ").capitalize()
+
+
+def _form_answers(form_values: Any) -> str:
+    """The form answers of a test as plain words ("location Switzerland"), or "" when none."""
+    if isinstance(form_values, str):
+        try:
+            form_values = json.loads(form_values)
+        except ValueError:
+            return ""
+    if not isinstance(form_values, dict) or not form_values:
+        return ""
+    return ", ".join(f"{name} {quoted(value)}" for name, value in list(form_values.items())[:3])
 
 
 _APPLIED = re.compile(r"Applied (\d+) of (\d+) operations")
@@ -183,12 +197,14 @@ def describe_outcome(name: str, result: str) -> str:
     if name == "test_workflow":
         if text.startswith("STOP"):
             return "Stopped: too many failed runs"
-        from app.modules.workflow.builder.testing import test_passed, test_was_attempted
+        from app.modules.workflow.builder.testing import test_passed, test_stopped_at_form, test_was_attempted
 
         if not test_was_attempted(text):
             return "Could not run"
         if test_passed(text):
             return "Passed, finalized" if "Workflow finalized" in text else "Passed"
+        if test_stopped_at_form(text):
+            return "Stopped at a form, not answered"
         return "Failed"
     if name == "finalize_workflow":
         return "Finalized" if "Workflow finalized" in text else "Not finalized yet"

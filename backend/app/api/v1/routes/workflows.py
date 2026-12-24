@@ -23,7 +23,7 @@ from app.dependencies.dependency_injection import RedisString
 from app.dependencies.injector import injector
 from app.modules.workflow import training_jobs
 from app.modules.workflow.test_runs import run_workflow_test
-from app.modules.workflow.engine.pii_anonymizer import PIIAnonymizer
+from app.modules.workflow.engine.pii_anonymizer import INPUT_REDACTION_ENTITIES, PIIAnonymizer
 from app.modules.workflow.engine.workflow_engine import WorkflowEngine
 from app.modules.workflow.engine.workflow_state import SAVED_WORKFLOW_ID_KEY
 from app.modules.workflow.llm.provider import LLMProvider
@@ -37,7 +37,7 @@ from app.services.workflow import WorkflowService
 router = APIRouter()
 logger = logging.getLogger(__name__)
 
-_pii_redactor = PIIAnonymizer(entities=["CREDIT_CARD", "IBAN_CODE", "US_SSN"])
+_pii_redactor = PIIAnonymizer(entities=INPUT_REDACTION_ENTITIES)
 
 # Supported node types
 SUPPORTED_NODE_TYPES = [

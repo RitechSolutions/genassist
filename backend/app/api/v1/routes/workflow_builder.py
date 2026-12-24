@@ -36,6 +36,7 @@ from app.modules.workflow.builder.draft import (
     load_draft,
     save_draft,
 )
+from app.modules.workflow.builder.resources import taken_model_names
 from app.modules.workflow.builder.tools import TOOL_DEFINITIONS
 from app.modules.workflow.builder.validation import blocking, validate_workflow
 from app.schemas.agent import AgentCreate
@@ -159,6 +160,10 @@ async def put_draft(
     # Only a signed-in user's draft may list tenant resources or be test-run; an API key
     # caller (the public chat key) gets the same treatment as the pre-login chat.
     draft.authenticated = draft.owner_id is not None
+    if draft.authenticated:
+        # A Train step named after another workflow's model cannot train; known from the start,
+        # and counted as already there so it does not block finishing other work.
+        draft.record_taken_model_names(await taken_model_names(draft.train_steps()), already_there=True)
     await save_draft(str(conversation_id), draft)
     return {"revision": draft.revision, "node_count": len(draft.aliases)}
 

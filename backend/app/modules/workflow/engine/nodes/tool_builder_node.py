@@ -151,16 +151,27 @@ class ToolBuilderNode(BaseNode):
                 return node_failure("The forward template must be a JSON object")
             return forwarded_values or dict(NOTHING_FORWARDED_RESULT)
         start_node_id = next_node[0]
-        temp_data: Dict[str, Any] = {"node_outputs": {}}
-
-        no_source_template = (config.get("forwardTemplate") or "{}").replace("source.", "")
-        temp_data["node_outputs"][self.node_id] = json.loads(no_source_template)
 
         # Build a workflow engine from the current workflow configuration
         current_workflow = self.get_state().workflow
         if not current_workflow:
             raise ValueError("No workflow found in state")
-        
+
+        # The tool's steps run in a run of their own. It starts with the outputs of the steps
+        # outside the tool that already ran (a form's answer, an earlier lookup), so
+        # {{node_outputs.<id>}} reads the same value inside a tool as after it. The tool's own
+        # steps start empty, so a value from an earlier call of the tool is never read as new.
+        own_steps = _connected_node_ids(current_workflow.get("edges", []), [start_node_id], forward=True)
+        earlier_outputs = {
+            node_id: output
+            for node_id, output in self.get_state().node_outputs.items()
+            if node_id not in own_steps and node_id != self.node_id
+        }
+        no_source_template = (config.get("forwardTemplate") or "{}").replace("source.", "")
+        temp_data: Dict[str, Any] = {
+            "node_outputs": {**earlier_outputs, self.node_id: json.loads(no_source_template)}
+        }
+
         workflow_config = {
             "id": self.get_state().workflow_id,
             "nodes": current_workflow.get("nodes", []),

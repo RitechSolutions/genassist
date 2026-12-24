@@ -16,7 +16,7 @@ from app.core.exceptions.exception_classes import AppException
 from app.core.utils.db_connection_utils import release_idle_connection
 from app.modules.workflow.agents.attachment_trust import strip_server_attachment_fields
 from app.modules.workflow.engine.nodes.agent_node import AGENT_ERROR_MESSAGE
-from app.modules.workflow.engine.pii_anonymizer import PIIAnonymizer
+from app.modules.workflow.engine.pii_anonymizer import INPUT_REDACTION_ENTITIES, PIIAnonymizer
 from app.modules.workflow.registry import RegistryItem
 from app.schemas.agent import QueryRequest, QueryResponse
 from app.services.agent_config import AgentConfigService
@@ -24,7 +24,7 @@ from app.services.guardrails import record_events_without_conversation
 
 logger = logging.getLogger(__name__)
 router = APIRouter()
-_pii_redactor = PIIAnonymizer(entities=["CREDIT_CARD", "IBAN_CODE", "US_SSN"])
+_pii_redactor = PIIAnonymizer(entities=INPUT_REDACTION_ENTITIES)
 _RESERVED_METADATA_ROOTS = {"message", "session", "initial_values", "__dict__"}
 
 

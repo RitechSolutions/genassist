@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useRef, useState } from "react";
-import { ArrowRight, Coins, GripVertical, Maximize2, MessageSquarePlus, Minimize2, MoreHorizontal, Sparkles, Undo2, X, FlaskConical } from "lucide-react";
+import { ArrowRight, Coins, GripVertical, Info, Maximize2, MessageSquarePlus, Minimize2, MoreHorizontal, Sparkles, Undo2, X, FlaskConical } from "lucide-react";
 import BuilderUsageDialog from "./BuilderUsageDialog";
 
 import { AssistantComposer, type ComposerMentionable } from "@/components/AssistantComposer";
@@ -480,6 +480,12 @@ export const AssistantPanel: React.FC<AssistantPanelProps> = ({
                               <MentionedNodesRow text={msg.text} nodes={chipNodes} onFocusNode={focusCanvasNode} />
                             </Typewriter>
                           </div>
+                          {msg.notice && (
+                            <p className="mt-2 flex items-start gap-1.5 text-xs text-muted-foreground">
+                              <Info className="mt-0.5 h-3.5 w-3.5 flex-shrink-0" aria-hidden />
+                              <span>{msg.notice}</span>
+                            </p>
+                          )}
                           <AssistantMessageExtras
                             msg={msg}
                             isLatest={msg.id === messages[messages.length - 1]?.id}

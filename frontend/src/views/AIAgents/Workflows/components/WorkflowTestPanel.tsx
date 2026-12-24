@@ -119,6 +119,10 @@ interface WorkflowTestPanelProps {
   onUpdateWorkflowTestInputs?: (inputs: Record<string, string>) => void;
   /** Ask the assistant to fix what a run showed. */
   onFixRun?: (run: TestRunRecord) => void;
+  /** A message to put in the input and run (a suggested test message). A new id is a new run. */
+  runRequest?: { id: string; message: string } | null;
+  /** Called once the panel has taken `runRequest`, so the parent can clear it. */
+  onRunRequestHandled?: () => void;
 }
 
 const WorkflowTestPanel: React.FC<WorkflowTestPanelProps> = ({
@@ -129,6 +133,8 @@ const WorkflowTestPanel: React.FC<WorkflowTestPanelProps> = ({
   onClearHistory,
   onUpdateWorkflowTestInputs,
   onFixRun,
+  runRequest,
+  onRunRequestHandled,
 }) => {
   const [testInput, setTestInputs] = useState<Record<string, string>>({});
   const [testing, setTesting] = useState(false);
@@ -248,6 +254,27 @@ const WorkflowTestPanel: React.FC<WorkflowTestPanelProps> = ({
       }
     }
   }, [workflow, executionState?.session, active]);
+
+  // A run asked for from outside (a suggested test message). Declared after the
+  // input initialization above so the message wins over the saved/session one.
+  // The run starts on a later render, once the input shows the message, because
+  // handleTestWorkflow reads the inputs of the render it belongs to.
+  const [queuedRunMessage, setQueuedRunMessage] = useState<string | null>(null);
+  useEffect(() => {
+    if (!active || !workflow || !runRequest) return;
+    setTestInputs((prev) => ({ ...prev, message: runRequest.message }));
+    setQueuedRunMessage(runRequest.message);
+    onRunRequestHandled?.();
+  }, [active, workflow, runRequest, onRunRequestHandled]);
+
+  useEffect(() => {
+    if (queuedRunMessage === null || testing) return;
+    if (testInput.message !== queuedRunMessage) return;
+    setQueuedRunMessage(null);
+    void handleTestWorkflow();
+    // handleTestWorkflow is recreated every render; this render's copy is the one to call.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [queuedRunMessage, testInput, testing]);
 
   // Start on the Response view each time the Executions tab is opened, so the
   // input pane (which is hidden on Debug/Execution) is always available on open.

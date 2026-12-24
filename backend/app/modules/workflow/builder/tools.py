@@ -10,7 +10,8 @@ correct itself in the same turn.
 import asyncio
 import json
 import logging
-from typing import Any, Awaitable, Callable, Dict, List, Optional
+import weakref
+from typing import Any, Awaitable, Callable, Dict, List, MutableMapping, Optional
 
 import re
 
@@ -23,6 +24,7 @@ from app.modules.workflow.builder.testing import (
     run_draft_test,
     test_found_code_error,
     test_passed,
+    test_stopped_at_form,
     test_was_attempted,
 )
 
@@ -34,13 +36,19 @@ logger = logging.getLogger(__name__)
 
 # One lock per conversation: an agent may issue several tool calls at once, and
 # each call is a read-modify-write of the same draft.
-_locks: Dict[str, asyncio.Lock] = {}
+_locks: MutableMapping[str, asyncio.Lock] = weakref.WeakValueDictionary()
+# The calls of one step also share the turn's database session, which refuses concurrent
+# queries ("concurrent operations are not permitted"), so the calls that query it (test runs,
+# resource listings) take turns. A separate lock, so edits never wait behind a test run.
+_db_locks: MutableMapping[str, asyncio.Lock] = weakref.WeakValueDictionary()
 
 
-def _lock_for(thread_id: str) -> asyncio.Lock:
-    lock = _locks.get(thread_id)
+def _lock_for(thread_id: str, registry: MutableMapping[str, asyncio.Lock] = _locks) -> asyncio.Lock:
+    # Weakly held: a lock lives while a call holds or waits for it, so finished
+    # conversations leave nothing behind.
+    lock = registry.get(thread_id)
     if lock is None:
-        lock = _locks[thread_id] = asyncio.Lock()
+        lock = registry[thread_id] = asyncio.Lock()
     return lock
 
 
@@ -125,6 +133,12 @@ TOOL_DEFINITIONS: List[Dict[str, Any]] = [
         ),
         "parameters": {
             "message": _param("string", "The user message, written as a real person would."),
+            "form_values": _param(
+                "string",
+                "Answers for the forms (human in the loop) the run reaches, as a JSON object of field name -> "
+                "answer, e.g. {\"location\": \"Switzerland\"}. Without it the run stops at the first form.",
+                required=False,
+            ),
             "finalize_if_ok": _param("string", "\"true\" to finalize in the same call when nothing failed and no errors are open.", required=False),
             "summary": _param("string", "One sentence for the finalize.", required=False),
         },
@@ -426,70 +440,14 @@ async def _run_tool(
                 "Resources can only be looked up once the person is signed in and working on the canvas. "
                 "Leave the field unset and tell them what they will need to select."
             )
-        return await describe_resources(str(args.get("kind", "")))
+        async with _lock_for(thread_id, _db_locks):
+            return await describe_resources(str(args.get("kind", "")))
 
     if name == "test_workflow":
-        # The agent may send a change and this test in the same step, and the agent
-        # loop runs the calls of one step concurrently. Reading under the lock waits
-        # for a write that started first, so the run tests what was just written.
-        # The run itself stays outside the lock: it can take a while and must not
-        # block other tool calls.
-        async with _lock_for(thread_id):
-            draft = await load_draft(thread_id) or WorkflowDraft()
-        if draft.failed_tests >= MAX_FAILED_TESTS:
-            return (
-                f"STOP: {draft.failed_tests} test runs in a row have failed, so no more runs are allowed "
-                f"this turn. Do not change anything else. Reply to the person now: say plainly that the "
-                f"workflow is not working yet, what the error is, and what you would try next."
-            )
-        result = await run_draft_test(draft, str(args.get("message", "")), usage_sink=usage_sink)
-        if test_was_attempted(result):
-            failure = error_signature(result)
-            async with _lock_for(thread_id):
-                latest = await load_draft(thread_id)
-                if latest is not None:
-                    if failure:
-                        latest.failed_tests += 1
-                        latest.same_failure_count = (
-                            latest.same_failure_count + 1 if failure == latest.last_failure else 1
-                        )
-                        latest.last_failure = failure
-                    else:
-                        latest.failed_tests = latest.same_failure_count = 0
-                        latest.last_failure = ""
-                    # Only a run of the workflow as it still is, without a bug in a code step,
-                    # counts as its test.
-                    if latest.revision == draft.revision and not test_found_code_error(result):
-                        latest.needs_test = False
-                    await save_draft(thread_id, latest)
-                    if latest.revision != draft.revision:
-                        result += (
-                            "\nNOTE: the workflow changed while this test was running, so this report is "
-                            "for the version before that change. Run test_workflow again to check the "
-                            "current version."
-                        )
-                    if failure and latest.same_failure_count >= MAX_SAME_FAILURE:
-                        result += (
-                            f"\nSTOP AND RETHINK: this is the same failure {latest.same_failure_count} times "
-                            f"in a row, so your fixes are not addressing its cause. Do not send another "
-                            f"variation of the same code. Either change the approach (a different kind of "
-                            f"step, usually a language model step when the input is free text), or stop and "
-                            f"tell the person what is failing."
-                        )
-        if test_passed(result) and str(args.get("finalize_if_ok", "")).strip().lower() in ("true", "1", "yes"):
-            async with _lock_for(thread_id):
-                latest = await load_draft(thread_id)
-                if latest is not None and latest.revision == draft.revision:
-                    try:
-                        finalized = latest.finalize(str(args.get("summary") or ""))
-                        await save_draft(thread_id, latest)
-                        result += (
-                            f"\n{finalized['message']} If the reply above is not what the person asked for, "
-                            f"fix the cause and test again; the next passing test re-finalizes."
-                        )
-                    except DraftError as exc:
-                        result += f"\nNot finalized: {exc}"
-        return result
+        # Parallel test calls (one per form answer, say) run one after another, each on
+        # the workflow as it is when its turn comes.
+        async with _lock_for(thread_id, _db_locks):
+            return await _test_workflow(thread_id, args, usage_sink)
 
     if name == "get_workflow":
         return await workflow_outline(thread_id)
@@ -527,13 +485,94 @@ PRE_SIGN_IN_NOTE = (
 )
 
 
+async def _test_workflow(thread_id: str, args: Dict[str, Any], usage_sink: Optional[list]) -> str:
+    # The agent may send a change and this test in the same step, and the agent
+    # loop runs the calls of one step concurrently. Reading under the lock waits
+    # for a write that started first, so the run tests what was just written.
+    # The run itself stays outside the draft lock: it can take a while and must not
+    # block other tool calls.
+    async with _lock_for(thread_id):
+        draft = await load_draft(thread_id) or WorkflowDraft()
+    if draft.authenticated and draft.train_steps():
+        # A Train step named after another workflow's model is refused at run time; checked
+        # here (the caller holds the DB lock) so the test names the conflict and a free name.
+        taken = await resources.taken_model_names(draft.train_steps())
+        async with _lock_for(thread_id):
+            latest = await load_draft(thread_id)
+            if latest is not None:
+                latest.record_taken_model_names(taken)
+                await save_draft(thread_id, latest)
+                draft = latest
+    if draft.failed_tests >= MAX_FAILED_TESTS:
+        return (
+            f"STOP: {draft.failed_tests} test runs in a row have failed, so no more runs are allowed "
+            f"this turn. Do not change anything else. Reply to the person now: say plainly that the "
+            f"workflow is not working yet, what the error is, and what you would try next."
+        )
+    result = await run_draft_test(
+        draft, str(args.get("message", "")), usage_sink=usage_sink, form_values=args.get("form_values")
+    )
+    if test_was_attempted(result):
+        failure = error_signature(result)
+        async with _lock_for(thread_id):
+            latest = await load_draft(thread_id)
+            if latest is not None:
+                if failure:
+                    latest.failed_tests += 1
+                    latest.same_failure_count = (
+                        latest.same_failure_count + 1 if failure == latest.last_failure else 1
+                    )
+                    latest.last_failure = failure
+                else:
+                    latest.failed_tests = latest.same_failure_count = 0
+                    latest.last_failure = ""
+                # Only a run of the workflow as it still is, without a bug in a code step and
+                # past its forms, counts as its test.
+                if (
+                    latest.revision == draft.revision
+                    and not test_found_code_error(result)
+                    and not test_stopped_at_form(result)
+                ):
+                    latest.needs_test = False
+                await save_draft(thread_id, latest)
+                if latest.revision != draft.revision:
+                    result += (
+                        "\nNOTE: the workflow changed while this test was running, so this report is "
+                        "for the version before that change. Run test_workflow again to check the "
+                        "current version."
+                    )
+                if failure and latest.same_failure_count >= MAX_SAME_FAILURE:
+                    result += (
+                        f"\nSTOP AND RETHINK: this is the same failure {latest.same_failure_count} times "
+                        f"in a row, so your fixes are not addressing its cause. Do not send another "
+                        f"variation of the same code. Either change the approach (a different kind of "
+                        f"step, usually a language model step when the input is free text), or stop and "
+                        f"tell the person what is failing."
+                    )
+    if test_passed(result) and str(args.get("finalize_if_ok", "")).strip().lower() in ("true", "1", "yes"):
+        async with _lock_for(thread_id):
+            latest = await load_draft(thread_id)
+            if latest is not None and latest.revision == draft.revision:
+                try:
+                    finalized = latest.finalize(str(args.get("summary") or ""))
+                    await save_draft(thread_id, latest)
+                    result += (
+                        f"\n{finalized['message']} If the reply above is not what the person asked for, "
+                        f"fix the cause and test again; the next passing test re-finalizes."
+                    )
+                except DraftError as exc:
+                    result += f"\nNot finalized: {exc}"
+    return result
+
+
 async def workflow_outline(thread_id: str) -> str:
     """The outline of the conversation's draft, with the workspace resources a signed-in build can use."""
     draft = await load_draft(thread_id) or WorkflowDraft()
     outline = draft.render_outline()
     if draft.authenticated:
         # Listed here so a build needs no separate lookup call.
-        listing = await resources.summary()
+        async with _lock_for(thread_id, _db_locks):
+            listing = await resources.summary()
         if listing:
             outline = f"{outline}\n{listing}"
     else:

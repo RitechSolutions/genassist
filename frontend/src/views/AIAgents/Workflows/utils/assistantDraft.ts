@@ -50,6 +50,8 @@ export interface AssistantMessage {
   answer?: string;
   /** The person's thumbs up or down on this reply. */
   reaction?: "up" | "down";
+  /** A short note shown under the reply, e.g. that an expired conversation was replaced. */
+  notice?: string;
 }
 
 // ── The assistant's work as it happens (streamed turn) ──
@@ -139,6 +141,29 @@ export function applyLiveStreamEvent(turn: LiveTurn, event: StreamEvent): LiveTu
 export function settleLiveTurn(turn: LiveTurn, now = Date.now()): Pick<AssistantMessage, "steps" | "workedMs"> {
   const steps = turn.steps.map((step) => (step.done ? step : { ...step, done: true }));
   return { steps: steps.length ? steps : undefined, workedMs: Math.max(0, now - turn.startedAt) };
+}
+
+/**
+ * Put the agent's reply for the current turn into the chat. A turn has one reply:
+ * the first one is appended, and a later copy of it (same `replyId`) replaces it
+ * in place. Nothing else is ever overwritten, so a note the canvas added during
+ * the turn, or the previous turn's reply, stays as it was.
+ */
+export function placeTurnReply(
+  messages: AssistantMessage[],
+  replyId: string | null,
+  reply: Omit<AssistantMessage, "id" | "speaker">,
+  newId: () => string
+): { messages: AssistantMessage[]; replyId: string } {
+  const index = replyId ? messages.findIndex((msg) => msg.id === replyId) : -1;
+  if (index >= 0) {
+    const updated = [...messages];
+    // Keep when it first arrived, so a repeated copy does not replay the reveal animation.
+    updated[index] = { ...messages[index], ...reply, arrivedAt: messages[index].arrivedAt ?? reply.arrivedAt };
+    return { messages: updated, replyId: messages[index].id };
+  }
+  const id = newId();
+  return { messages: [...messages, { id, speaker: "agent", ...reply }], replyId: id };
 }
 
 /** A short line for a finished turn: "Worked for 12s · 6 steps · 3 changes". */
@@ -338,4 +363,21 @@ export function splitNodeMentions(text: string, nodes: MentionableNode[], prefer
   }
   if (last < text.length) segments.push({ text: text.slice(last) });
   return segments.length ? segments : [{ text }];
+}
+
+
+/**
+ * The reply after "Ask GenAgent" added a step: what was added, then what the person
+ * still has to set up for it to run (a Slack connection, a knowledge base), if anything.
+ */
+export function addedStepReply(
+  proposal: { title: string; setup?: string[] },
+  sourceName: string
+): string {
+  const added = `${proposal.title.replace(/^Add /, "Added ")} after "${sourceName}".`;
+  const setup = (proposal.setup ?? []).map((item) => item.trim()).filter(Boolean);
+  const setupLine = setup.length
+    ? ` Setup: ${setup.map((item) => (/[.!?]$/.test(item) ? item : `${item}.`)).join(" ")}`
+    : "";
+  return `${added}${setupLine} Open it to adjust the details, or tell me what to change.`;
 }

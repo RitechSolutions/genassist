@@ -1,18 +1,21 @@
 import { describe, it, expect } from "vitest";
 import { Edge, Node } from "reactflow";
 import {
+  addedStepReply,
   changeKind,
   changesAffectLayout,
   clearAiChanges,
   markAiChanges,
   mentionedNodeIds,
   parseSlashCommand,
+  placeTurnReply,
   splitNodeMentions,
   mergeDraftNodes,
   reportableIssues,
   serializeCanvasForDraft,
 } from "@/views/AIAgents/Workflows/utils/assistantDraft";
 import type { BuilderDraft, BuilderIssue } from "@/services/workflowBuilder";
+import type { AssistantMessage } from "@/views/AIAgents/Workflows/utils/assistantDraft";
 
 const node = (id: string, data: Record<string, unknown> = {}, extra: Partial<Node> = {}): Node => ({
   id,
@@ -207,5 +210,70 @@ describe("splitNodeMentions when both namesakes were tagged", () => {
     const segments = splitNodeMentions("Check @Expense Policy", nodes, ["kb-1", "tool-1"]);
     const chip = segments.find((s) => "node" in s) as { node: { id: string } };
     expect(chip.node.id).toBe("kb-1");
+  });
+});
+
+
+describe("placeTurnReply", () => {
+  const ids = () => {
+    let n = 0;
+    return () => `new-${++n}`;
+  };
+  const person: AssistantMessage = { id: "p1", speaker: "customer", text: "Ask for the location first" };
+
+  it("appends the turn's first reply", () => {
+    const placed = placeTurnReply([person], null, { text: "Once per conversation?" }, ids());
+    expect(placed.replyId).toBe("new-1");
+    expect(placed.messages).toEqual([person, { id: "new-1", speaker: "agent", text: "Once per conversation?" }]);
+  });
+
+  it("replaces a later copy of the same reply in place, keeping when it first arrived", () => {
+    const first = placeTurnReply([person], null, { text: "Draft", arrivedAt: 1 }, ids());
+    const again = placeTurnReply(first.messages, first.replyId, { text: "Final", arrivedAt: 2 }, ids());
+    expect(again.replyId).toBe(first.replyId);
+    expect(again.messages).toHaveLength(2);
+    expect(again.messages[1]).toMatchObject({ text: "Final", arrivedAt: 1 });
+  });
+
+  it("never overwrites a note the canvas added, or the previous turn's reply", () => {
+    // The reported turn: the reply replaced whatever agent message came last.
+    const previousReply: AssistantMessage = { id: "a0", speaker: "agent", text: "Built it." };
+    const canvasNote: AssistantMessage = { id: "n1", speaker: "agent", text: "Could not share the workflow." };
+    const placed = placeTurnReply([previousReply, person, canvasNote], null, { text: "Question" }, ids());
+    expect(placed.messages.map((m) => m.text)).toEqual(["Built it.", "Ask for the location first", "Could not share the workflow.", "Question"]);
+  });
+
+  it("carries a note under the reply instead of a message of its own", () => {
+    const placed = placeTurnReply([person], null, { text: "Question", notice: "This is a new conversation." }, ids());
+    expect(placed.messages.filter((m) => m.speaker === "agent")).toHaveLength(1);
+    expect(placed.messages[1].notice).toBe("This is a new conversation.");
+  });
+
+  it("starts a new message when the remembered reply is gone (chat cleared)", () => {
+    const placed = placeTurnReply([person], "missing", { text: "Hi" }, ids());
+    expect(placed.messages).toHaveLength(2);
+    expect(placed.replyId).toBe("new-1");
+  });
+});
+
+describe("addedStepReply (GEN-143)", () => {
+  it("says what was added and the setup it still needs", () => {
+    const reply = addedStepReply(
+      {
+        title: 'Add "Send Scores to Slack"',
+        setup: ["Connect Slack (Integrations) and select the connection in 'Send Scores to Slack'."],
+      },
+      "Customer churn model"
+    );
+    expect(reply).toBe(
+      'Added "Send Scores to Slack" after "Customer churn model". Setup: Connect Slack (Integrations) and ' +
+        "select the connection in 'Send Scores to Slack'. Open it to adjust the details, or tell me what to change."
+    );
+  });
+
+  it("has no setup line when nothing is missing", () => {
+    expect(addedStepReply({ title: 'Add "Summary"' }, "Agent")).toBe(
+      'Added "Summary" after "Agent". Open it to adjust the details, or tell me what to change.'
+    );
   });
 });

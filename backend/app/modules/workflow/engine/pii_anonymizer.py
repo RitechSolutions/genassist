@@ -20,6 +20,11 @@ _FAKE_VALUE_TEMPLATES: dict[str, Any] = {
     "MEDICAL_LICENSE": lambda n: f"MED-{n:04d}",
 }
 
+# What every incoming user message is cleared of before a workflow runs (canvas Test panel,
+# customer chat, API, the workflow builder's own tests): payment and identity numbers that
+# must never reach a model, replaced by "[REDACTED]".
+INPUT_REDACTION_ENTITIES = ["CREDIT_CARD", "IBAN_CODE", "US_SSN"]
+
 DEFAULT_ENTITIES = [
     "EMAIL_ADDRESS",
     "PHONE_NUMBER",

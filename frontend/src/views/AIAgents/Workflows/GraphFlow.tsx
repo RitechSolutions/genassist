@@ -616,27 +616,44 @@ const GraphFlowContent: React.FC = () => {
   );
 
   // "Fix with AI" on a test run: that run is what the assistant reads for this message.
+  // sendMessage reads the run only after starting the conversation (an await), so the
+  // pin must stay until it has finished; clearing it at once sent the newest run instead.
   const fixTestRun = useCallback(
-    (run: TestRunRecord) => {
+    async (run: TestRunRecord) => {
       pinnedRunIdRef.current = run.id;
       setActiveTab("workflow");
       openAssistantPanel();
-      assistant.sendMessage(
-        `The test run "${run.label}" did not go well. Look at what happened, find the cause, fix it, and test again.`
-      );
-      pinnedRunIdRef.current = null;
+      try {
+        await assistant.sendMessage(
+          `The test run "${run.label}" did not go well. Look at what happened, find the cause, fix it, and test again.`
+        );
+      } finally {
+        // A later "Fix with AI" click may have pinned another run meanwhile; leave that one.
+        if (pinnedRunIdRef.current === run.id) pinnedRunIdRef.current = null;
+      }
     },
     [assistant, openAssistantPanel]
   );
 
-  // A suggested test message is placed in the Executions tab, ready to run.
-  const runSuggestedTest = useCallback(
-    (message: string) => {
-      setWorkflow((current) => (current ? { ...current, testInput: { ...(current.testInput ?? {}), message } } : current));
-      setActiveTab("executions");
-    },
-    []
-  );
+  // A suggested test message runs in the Executions tab. The panel tests
+  // `currentTestConfig`, so snapshot the canvas into it (as testWorkflowFromCanvas
+  // does) and hand the panel a one-shot run request; the id makes each click a new run.
+  const [suggestedRun, setSuggestedRun] = useState<{ id: string; message: string } | null>(null);
+  const runSuggestedTest = useCallback((message: string) => {
+    const current = workflowRef.current;
+    setCurrentTestConfig({
+      ...(current || {}),
+      nodes: nodesRef.current,
+      edges: edgesRef.current,
+      testInput: { ...(current?.testInput ?? {}), message },
+    } as Workflow);
+    setSuggestedRun({ id: uuidv4(), message });
+    setShowNodePanel(false);
+    setShowWorkflowPanel(false);
+    setActiveTab("executions");
+  }, []);
+  // Cleared once the panel takes it, so coming back to the tab doesn't run it again.
+  const clearSuggestedRun = useCallback(() => setSuggestedRun(null), []);
 
   // "/explain", "/review", ... from the composer.
   const handleAssistantCommand = useCallback(
@@ -2129,6 +2146,8 @@ const GraphFlowContent: React.FC = () => {
                     onClearHistory={handleClearTestHistory}
                     onUpdateWorkflowTestInputs={handleUpdateWorkflowTestInputs}
                     onFixRun={fixTestRun}
+                    runRequest={suggestedRun}
+                    onRunRequestHandled={clearSuggestedRun}
                   />
                 </div>
               </div>
