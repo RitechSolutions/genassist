@@ -190,6 +190,30 @@ def a_train_model_trained(execution_output: Dict[str, Any]) -> bool:
     )
 
 
+def quality_gate_output(execution_output: Any) -> Optional[Dict[str, Any]]:
+    """The output of the Train Model node that saved a quality gate decision
+    (GEN-86): the run's final output, or, when nodes follow Train Model, that
+    node's own output. None when the run has no decision."""
+    if not isinstance(execution_output, dict):
+        return None
+    output = execution_output.get("output")
+    if isinstance(output, dict) and isinstance(output.get("quality_gate"), dict):
+        return output
+    state = execution_output.get("state")
+    statuses = state.get("nodeExecutionStatus") if isinstance(state, dict) else None
+    if not isinstance(statuses, dict):
+        return None
+    for entry in statuses.values():
+        node_output = entry.get("output") if isinstance(entry, dict) else None
+        if (
+            entry.get("type") == TRAIN_MODEL_NODE_TYPE
+            and isinstance(node_output, dict)
+            and isinstance(node_output.get("quality_gate"), dict)
+        ):
+            return node_output
+    return None
+
+
 def run_failure(result: Any) -> Optional[str]:
     """Why a finished test run failed, or None when it didn't.
 

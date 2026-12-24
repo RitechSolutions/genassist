@@ -26,6 +26,7 @@ from dataclasses import dataclass
 from typing import Any, Optional
 
 from app.core.utils.encryption_utils import decrypt_key
+from app.modules.workflow import training_jobs
 from app.schemas.dynamic_form_schemas.app_settings_schemas import get_encrypted_fields_for_type
 from app.services.feature_flag import ML_REDESIGN_FLAG
 
@@ -140,7 +141,7 @@ def run_outcome(status: Any, execution_output: Any, kept_candidate: bool = False
     if status == "completed":
         if kept_candidate:
             return KEPT
-        gate = _output(execution_output).get("quality_gate")
+        gate = (training_jobs.quality_gate_output(execution_output) or {}).get("quality_gate")
         if isinstance(gate, dict) and gate.get("decision") == "kept_live":
             return KEPT
     return None
@@ -206,7 +207,7 @@ def safe_reason(text: Any) -> Optional[str]:
 
 def run_reason(outcome: str, error_message: Optional[str], execution_output: Any) -> Optional[str]:
     if outcome == KEPT:
-        gate = _output(execution_output).get("quality_gate") or {}
+        gate = (training_jobs.quality_gate_output(execution_output) or {}).get("quality_gate") or {}
         return safe_reason(gate.get("reason"))
     return safe_reason(error_message)
 
