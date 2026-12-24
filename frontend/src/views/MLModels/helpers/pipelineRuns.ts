@@ -235,7 +235,7 @@ export function describeCron(cron: string): string | null {
   return null;
 }
 
-function runOutputString(run: PipelineRun, key: string): string | null {
+function runOutputString(run: Pick<PipelineRun, "execution_output">, key: string): string | null {
   const output = (run.execution_output as { output?: unknown } | undefined)?.output;
   if (!output || typeof output !== "object") return null;
   const value = (output as Record<string, unknown>)[key];
@@ -255,7 +255,7 @@ export function runModelFilePath(run: PipelineRun): string | null {
  * model at this id (see the backend's `promote_run`). Runs from before file ids
  * were recorded have none.
  */
-export function runModelFileId(run: PipelineRun): string | null {
+export function runModelFileId(run: Pick<PipelineRun, "execution_output">): string | null {
   return runOutputString(run, "pkl_file_id");
 }
 
@@ -294,14 +294,31 @@ export function isRunWaitingForPromote(
   );
 }
 
-/** The stage of the version this run made, or null when it has none (it made no model file,
- * it ran before versions were kept, or the versions aren't loaded). */
-export function runVersionStage(
-  run: Pick<PipelineRun, "id">,
-  versions: Pick<MLModelVersion, "pipeline_run_id" | "stage">[] | null | undefined
-): MLModelVersion["stage"] | null {
+type RunMade = Pick<MLModelVersion, "pipeline_run_id" | "stage"> & Partial<Pick<MLModelVersion, "pkl_file_id">>;
+
+/** The version this run made, or null when it has none (it made no model file,
+ * it ran before versions were kept, or the versions aren't loaded). Of several
+ * (two Train Model nodes), the one with the run's file: Promote makes that one live. */
+export function runVersion<V extends RunMade>(
+  run: Pick<PipelineRun, "id" | "execution_output">,
+  versions: V[] | null | undefined
+): V | null {
   const made = (versions ?? []).filter((v) => v.pipeline_run_id === run.id);
-  return (made.find((v) => v.stage === "active") ?? made[0])?.stage ?? null;
+  const fileId = runModelFileId(run);
+  return (
+    (fileId ? made.find((v) => v.pkl_file_id === fileId) : undefined) ??
+    made.find((v) => v.stage === "active") ??
+    made[0] ??
+    null
+  );
+}
+
+/** The stage of the version this run made, or null when it has none. */
+export function runVersionStage(
+  run: Pick<PipelineRun, "id" | "execution_output">,
+  versions: RunMade[] | null | undefined
+): MLModelVersion["stage"] | null {
+  return runVersion(run, versions)?.stage ?? null;
 }
 
 /** Whether this run used the pipeline configuration that is the model's default. */

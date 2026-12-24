@@ -4,7 +4,15 @@
  */
 import type { MLModelVersion } from "@/services/mlModels";
 import { modelTypeLabel } from "./modelTypes";
-import { ComparedRow, ComparedSection, compareVersions, RecipeRow, RecipeSection, versionSections } from "./recipe";
+import {
+  ComparedRow,
+  ComparedSection,
+  compareVersions,
+  RecipeRow,
+  RecipeSection,
+  recipeSections,
+  versionSections,
+} from "./recipe";
 
 export type VersionDetails = Pick<
   MLModelVersion,
@@ -20,6 +28,14 @@ export type VersionDetails = Pick<
   | "recipe"
 > &
   Partial<Pick<MLModelVersion, "score_note">>;
+
+/** Where a version came from. */
+export const SOURCE_LABEL: Record<MLModelVersion["source"], string> = {
+  training: "Trained",
+  upload: "Uploaded file",
+  edit: "Edited",
+  migration: "Existing model",
+};
 
 const SECTION_TITLE = "File and inputs";
 const NONE = "—";
@@ -68,9 +84,31 @@ export function fileAndInputs(v: VersionDetails): RecipeSection {
   };
 }
 
-/** Everything a version's dialog shows: its file and inputs, then its scores and recipe. */
-export function versionDetailSections(v: VersionDetails): RecipeSection[] {
-  return [fileAndInputs(v), ...versionSections(v.training_metrics, v.recipe, v.score_note)];
+export interface VersionDetailTab {
+  id: string;
+  label: string;
+  sections: RecipeSection[];
+  /** Shown when the version has none of it. */
+  empty: string;
+}
+
+/** A version's detail by tab: its file and inputs, its scores next to the baseline's, its recipe. */
+export function versionDetailTabs(v: VersionDetails): VersionDetailTab[] {
+  return [
+    { id: "inputs", label: SECTION_TITLE, sections: [fileAndInputs(v)], empty: "" },
+    {
+      id: "scores",
+      label: "Scores",
+      sections: versionSections(v.training_metrics, null, v.score_note),
+      empty: "This version has no scores.",
+    },
+    {
+      id: "recipe",
+      label: "Recipe",
+      sections: recipeSections(v.recipe),
+      empty: "No recipe. Only versions made by Train Model since recipes were recorded have one.",
+    },
+  ];
 }
 
 /** Retrains keep the same file name, so the checksum decides; without both, the stored file does. */

@@ -7,7 +7,7 @@ import {
   compareVersionDetails,
   fileAndInputs,
   VersionDetails,
-  versionDetailSections,
+  versionDetailTabs,
 } from "@/views/MLModels/helpers/versionDetails";
 
 const version = (fields: Partial<VersionDetails> = {}): VersionDetails => ({
@@ -31,7 +31,6 @@ const differing = (a: VersionDetails, b: VersionDetails) =>
 
 describe("fileAndInputs", () => {
   it("shows the file, short checksum, features in order and target of a version with no recipe", () => {
-    expect(versionDetailSections(version()).map((s) => s.title)).toEqual(["File and inputs"]);
     expect(asObject(version())).toEqual({
       "File name": "demand_xgboost.pkl",
       "Checksum (SHA-256)": "a1b2c3d4e5f6",
@@ -69,13 +68,33 @@ describe("fileAndInputs", () => {
     expect(shown["Checksum (SHA-256)"]).toBe("Not recorded");
   });
 
-  it("puts scores after the file and inputs", () => {
-    const titles = versionDetailSections(version({ training_metrics: { r2_score: 0.8 } })).map((s) => s.title);
-    expect(titles).toEqual(["File and inputs", "Scores"]);
-  });
-
   it("ignores malformed inference settings", () => {
     expect(fileAndInputs(version({ inference_params: { featureDefaults: ["x"] } })).rows).toHaveLength(5);
+  });
+});
+
+describe("versionDetailTabs", () => {
+  const titles = (fields: Partial<VersionDetails>) =>
+    Object.fromEntries(versionDetailTabs(version(fields)).map((tab) => [tab.id, tab.sections.map((s) => s.title)]));
+
+  it("splits a version into its file and inputs, its scores next to the baseline's, and its recipe", () => {
+    expect(
+      titles({
+        training_metrics: { r2_score: 0.8, rmse: 3, baseline: { method: "mean", rmse: 6 } },
+        recipe: { split: { method: "random" }, model: { type: "xgboost" } },
+      })
+    ).toEqual({
+      inputs: ["File and inputs"],
+      scores: ["Scores", "Baseline (same validation rows)"],
+      recipe: ["Split", "Model"],
+    });
+  });
+
+  it("says why a version has no scores, and has something to say for an empty tab", () => {
+    expect(titles({ score_note: "No validation rows." }).scores).toEqual(["Scores"]);
+    const tabs = versionDetailTabs(version());
+    expect(tabs.filter((tab) => tab.sections.length === 0).map((tab) => tab.id)).toEqual(["scores", "recipe"]);
+    expect(tabs.every((tab) => tab.sections.length > 0 || tab.empty)).toBe(true);
   });
 });
 

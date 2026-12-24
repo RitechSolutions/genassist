@@ -1,7 +1,6 @@
 import React, { useEffect, useRef, useState } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { toast } from "react-hot-toast";
-import { Badge } from "@/components/badge";
 import { Button } from "@/components/button";
 import { Checkbox } from "@/components/checkbox";
 import {
@@ -21,7 +20,7 @@ import { formatDateTime } from "@/helpers/utils";
 import { changeActiveMLModelVersion, MLModelVersion } from "@/services/mlModels";
 import { modelVersionsQuery } from "../helpers/modelVersionsQuery";
 import { baselineComparison, mainScore } from "../helpers/recipe";
-import { compareVersionDetails, versionDetailSections } from "../helpers/versionDetails";
+import { compareVersionDetails, SOURCE_LABEL } from "../helpers/versionDetails";
 import { isForbidden, PROMOTE_REFUSED_MESSAGE, PromoteAccess } from "../helpers/pipelineRuns";
 import {
   isInputsDiffer,
@@ -31,15 +30,9 @@ import {
   versionActionLabel,
 } from "../helpers/versionActions";
 import { versionCreatorLabel } from "../helpers/createdBy";
-import { usedByQuery, versionUsedBy } from "../helpers/usedBy";
-import { ActiveChangeWarning, UsedByList } from "./UsedBy";
-
-const SOURCE_LABEL: Record<MLModelVersion["source"], string> = {
-  training: "Trained",
-  upload: "Uploaded file",
-  edit: "Edited",
-  migration: "Existing model",
-};
+import { usedByQuery } from "../helpers/usedBy";
+import { ActiveChangeWarning } from "./UsedBy";
+import { StageBadge } from "./VersionDetail";
 
 /** A Promote or Roll back waiting in its dialog; ``differences`` once the server asked to confirm. */
 interface PendingChange {
@@ -50,19 +43,21 @@ interface PendingChange {
 
 /**
  * A model's versions, each with its file and inputs, its scores and
- * the recipe it was trained with; any two can be compared side by side. A candidate can be promoted
+ * a button that shows its detail on the page; any two can be compared side by side. A candidate can be promoted
  * and a retired version rolled back to, with an optional reason (GEN-85).
  * Shown on the model page behind workflow.mlRedesign.
  */
 export const ModelVersions: React.FC<{
   modelId: string;
   refreshKey?: string;
+  // The version whose detail the page shows, and how to show another's.
+  shownVersionId?: string;
+  onShowVersion: (version: MLModelVersion) => void;
   // Whether this user may change the Active version (GEN-91); the server checks too.
   promoteAccess?: PromoteAccess;
   // After the Active version changed, so the page can reload the model.
   onActiveChanged?: () => void | Promise<unknown>;
-}> = ({ modelId, refreshKey, promoteAccess, onActiveChanged }) => {
-  const [open, setOpen] = useState<MLModelVersion | null>(null);
+}> = ({ modelId, refreshKey, shownVersionId, onShowVersion, promoteAccess, onActiveChanged }) => {
   const [pending, setPending] = useState<PendingChange | null>(null);
   const [reason, setReason] = useState("");
   const [changing, setChanging] = useState(false);
@@ -70,7 +65,7 @@ export const ModelVersions: React.FC<{
   const [comparing, setComparing] = useState(false);
   const versionsQuery = useQuery(modelVersionsQuery(modelId));
   const { refetch } = versionsQuery;
-  const usedByResult = useQuery({ ...usedByQuery(modelId), enabled: open !== null || pending !== null });
+  const usedByResult = useQuery({ ...usedByQuery(modelId), enabled: pending !== null });
   const lastRefreshKey = useRef(refreshKey);
   useEffect(() => {
     if (lastRefreshKey.current === refreshKey) return;
@@ -158,7 +153,13 @@ export const ModelVersions: React.FC<{
           const vsBaseline = baselineComparison(version.training_metrics);
           const action = versionAction(version);
           return (
-            <div key={version.id} className="flex flex-wrap items-center justify-between gap-3 px-4 py-3">
+            <div
+              key={version.id}
+              className={cn(
+                "flex flex-wrap items-center justify-between gap-3 px-4 py-3",
+                version.id === shownVersionId && "bg-muted/60"
+              )}
+            >
               <div className="flex min-w-0 flex-wrap items-center gap-2 text-sm">
                 <Checkbox
                   checked={picked.includes(version.id)}
@@ -166,13 +167,7 @@ export const ModelVersions: React.FC<{
                   aria-label={`Compare v${version.version_number}`}
                 />
                 <span className="font-medium">v{version.version_number}</span>
-                {version.stage === "active" && <Badge>Active</Badge>}
-                {version.stage === "candidate" && (
-                  <Badge variant="outline" title="Not used by workflows until it is promoted">
-                    Candidate
-                  </Badge>
-                )}
-                {version.stage === "retired" && <Badge variant="secondary">Retired</Badge>}
+                <StageBadge stage={version.stage} />
                 {score ? (
                   <span className="font-medium" title={version.score_note ?? undefined}>
                     {score}
@@ -221,7 +216,8 @@ export const ModelVersions: React.FC<{
                   variant="outline"
                   size="sm"
                   aria-label={`Details of v${version.version_number}`}
-                  onClick={() => setOpen(version)}
+                  aria-pressed={version.id === shownVersionId}
+                  onClick={() => onShowVersion(version)}
                 >
                   Details
                 </Button>
@@ -230,52 +226,6 @@ export const ModelVersions: React.FC<{
           );
         })}
       </div>
-
-      <Dialog open={open !== null} onOpenChange={(isOpen) => !isOpen && setOpen(null)}>
-        <DialogContent className="max-h-[85vh] max-w-2xl overflow-y-auto">
-          <DialogHeader>
-            <DialogTitle>Details of v{open?.version_number}</DialogTitle>
-          </DialogHeader>
-          <div className="space-y-4" data-testid="model-version-details">
-            {(open ? versionDetailSections(open) : []).map((section) => (
-              <div key={section.title}>
-                <h3 className="mb-1 text-sm font-semibold">{section.title}</h3>
-                <dl className="grid grid-cols-[minmax(0,10rem)_minmax(0,1fr)] gap-x-4 gap-y-1 text-sm">
-                  {section.rows.map((row) => (
-                    <React.Fragment key={row.label}>
-                      <dt className="text-muted-foreground">{row.label}</dt>
-                      <dd className="break-words font-mono text-xs leading-5" title={row.title}>
-                        {row.value}
-                      </dd>
-                    </React.Fragment>
-                  ))}
-                </dl>
-              </div>
-            ))}
-            {open && (
-              <div>
-                <h3 className="mb-1 text-sm font-semibold">Used by</h3>
-                {usedByResult.data ? (
-                  <UsedByList
-                    usedBy={versionUsedBy(usedByResult.data, open)}
-                    versions={versions}
-                    empty="No workflow uses this version."
-                  />
-                ) : usedByResult.isError ? (
-                  <p className="text-sm text-destructive">Couldn't load where this version is used.</p>
-                ) : (
-                  <Skeleton className="h-10 w-full" />
-                )}
-              </div>
-            )}
-            {open && !open.recipe && (
-              <p className="text-xs text-muted-foreground">
-                No recipe. Only versions made by Train Model since recipes were recorded have one.
-              </p>
-            )}
-          </div>
-        </DialogContent>
-      </Dialog>
 
       <Dialog
         open={pending !== null}

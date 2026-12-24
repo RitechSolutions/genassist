@@ -19,6 +19,8 @@ export interface MLModel {
     | 'knn'
     | 'neural_network';
   pkl_file?: string | null;
+  // The live version, or null when none is.
+  active_version_id?: string | null;
   pkl_file_id?: string | null;
   features: string[];
   target_variable: string;
