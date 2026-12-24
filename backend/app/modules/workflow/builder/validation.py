@@ -13,6 +13,7 @@ Severities:
                a knowledge base); never blocks the build.
 """
 
+import ast
 import re
 from collections import defaultdict
 from dataclasses import asdict, dataclass
@@ -58,12 +59,71 @@ USER_PROMPT_LITERAL_LIMIT = 40
 SOURCE_SHAPES: Dict[str, Set[str]] = {
     "agentNode": {"message", "steps", "tools_used"},
     "pythonCodeNode": {"result", "output", "errors", "script_error", "error"},
+    # TrainModelNode.process's result (and its {success, error} early return). It has no
+    # message: its scores are under metrics (GEN-141).
+    "trainModelNode": {
+        "success", "error", "model_name", "model_type", "model_file_path", "model_version",
+        "version_id", "version_number", "version_stage", "target_column", "feature_columns",
+        "training_samples", "validation_samples", "scaling_method", "metrics", "baseline",
+        "date_ranges", "recipe", "ml_model_id", "pkl_file_id", "model_parameters",
+        "missing_value_fills", "target_transform", "target_classes",
+        "hyperparameter_optimization", "registration_error", "warnings",
+    },
 }
 # The key a step after that node almost always wants.
-SOURCE_HINTS = {"agentNode": "message", "pythonCodeNode": "result"}
+SOURCE_HINTS = {"agentNode": "message", "pythonCodeNode": "result", "trainModelNode": "metrics"}
+# The keys named in a mismatch message when a node outputs too many to list.
+SOURCE_KEYS_SHOWN = {
+    "trainModelNode": ["metrics", "validation_samples", "training_samples", "model_name", "model_version"],
+}
 
 # params.get("source.result") / params.get("node_outputs.n3.result") in Python code.
 _CODE_PARAM_REF = re.compile(r'params?\.get\(\s*["\']([A-Za-z_]\w*)(?:\.([^"\']+))?["\']')
+
+
+# What a Data Preprocessing step hands its code (ml_utils.execute_and_process_preprocessing_code):
+# the loaded table as df, the same rows as data, and the raw storage path as fileUrl. Its code is
+# not resolved like a Python Executor's, so params.get("source.data_path") and the like are None.
+PREPROCESSING_PARAMS = {"df", "data", "fileUrl"}
+
+
+def preprocessing_reads(code: str) -> Set[str]:
+    """The params keys Data Preprocessing code reads: params["x"], params.get("x")."""
+    try:
+        tree = ast.parse(code)
+    except SyntaxError:
+        return set()
+    keys: Set[str] = set()
+    for node in ast.walk(tree):
+        if (
+            isinstance(node, ast.Subscript)
+            and isinstance(node.value, ast.Name) and node.value.id == "params"
+            and isinstance(node.slice, ast.Constant) and isinstance(node.slice.value, str)
+        ):
+            keys.add(node.slice.value)
+        elif (
+            isinstance(node, ast.Call)
+            and isinstance(node.func, ast.Attribute) and node.func.attr == "get"
+            and isinstance(node.func.value, ast.Name) and node.func.value.id == "params"
+            and node.args and isinstance(node.args[0], ast.Constant) and isinstance(node.args[0].value, str)
+        ):
+            keys.add(node.args[0].value)
+    return keys
+
+
+def preprocessing_input_problem(code: Any) -> Optional[str]:
+    """Why Data Preprocessing code cannot read its table, or None. Checks params keys only."""
+    if not isinstance(code, str) or not code.strip():
+        return None
+    unknown = sorted(preprocessing_reads(code) - PREPROCESSING_PARAMS)
+    if unknown:
+        listed = ", ".join(f"params[\"{key}\"]" for key in unknown)
+        return (
+            f"reads {listed}, which the step never passes to its code, so it is always empty. The step "
+            f"loads the file itself and passes the table as params[\"df\"] (a pandas DataFrame): start "
+            f"with df = params[\"df\"] and return the cleaned DataFrame."
+        )
+    return None
 
 
 @dataclass
@@ -480,7 +540,46 @@ def validate_workflow(nodes: List[Dict[str, Any]], edges: List[Dict[str, Any]]) 
                         f"option needs a value and a label; ask the person for the choices if they are not known.",
                         node, f"form_fields.{field_name}.options")
 
-        setup_candidates = set(data)
+        if node_type == "preprocessingNode":
+            problem = preprocessing_input_problem(data.get("pythonCode"))
+            if problem:
+                add("preprocessing_reads_missing_input", ERROR,
+                    f"'{_node_name(node)}'.pythonCode {problem}", node, "pythonCode")
+
+        if node_type == "trainModelNode":
+            # Each Train step registers its own model under its name; a second step with the
+            # same name is refused, because that model belongs to the first.
+            own_name = str(data.get("name") or "").strip()
+            twins = [
+                other for other in nodes
+                if other is not node and other.get("type") == "trainModelNode"
+                and str((other.get("data") or {}).get("name") or "").strip() == own_name
+            ]
+            if own_name and twins:
+                add("train_name_duplicate", ERROR,
+                    f"Two Train Model steps are named '{own_name}'. The name is the model's name and only one "
+                    f"step can train it, so the other run is refused. Give each step its own name.",
+                    node, "name")
+
+            # The columns of a file uploaded after the build are not known to the builder, so an
+            # empty feature list is the person's to pick; the step cannot train without one.
+            target = str(data.get("targetColumn") or "").strip()
+            features = data.get("featureColumns")
+            if _is_empty(features):
+                which = f"every column except '{target}'" if target else "the target and feature columns"
+                add("needs_setup", SETUP,
+                    f"'{_node_name(node)}' has no feature columns, so it cannot train. The person picks them "
+                    f"in the canvas ({which}) once the training file is selected, unless you know the "
+                    f"columns and set featureColumns.", node, "featureColumns")
+            elif target and isinstance(features, list) and target in [str(f).strip() for f in features]:
+                add("target_in_features", ERROR,
+                    f"'{_node_name(node)}' uses its target column '{target}' as a feature too, so the model "
+                    f"would be given the answer and the step refuses to train. Remove it from featureColumns.",
+                    node, "featureColumns")
+
+        # A required connection is reported even when the canvas never stored the field
+        # (a new Slack step has no app_settings_id at all), so Setup names it (GEN-143).
+        setup_candidates = set(data) | catalog.required_setup_keys(node_type)
         if node_type in PROVIDER_NODE_TYPES:
             setup_candidates.add("providerId")
         for key in sorted(setup_candidates):
@@ -489,8 +588,17 @@ def validate_workflow(nodes: List[Dict[str, Any]], edges: List[Dict[str, Any]]) 
                     continue
                 if key == "providerId" and node_type == "sqlNode":
                     continue
+                if key == "dataSourceId" and node_type == "trainDataSourceNode" and data.get("sourceType") != "datasource":
+                    continue  # an uploaded file needs no data source connection
                 add("needs_setup", SETUP,
-                    f"'{_node_name(node)}' needs '{key}' to be selected in the canvas.", node, key)
+                    f"{catalog.setup_hint(node_type, key, _node_name(node))}.", node, key)
+        if (
+            node_type == "trainDataSourceNode" and data.get("sourceType") == "csv"
+            # A file name alone is not a file: the step needs the uploaded file's id or path.
+            and not any(data.get(k) for k in ("csvFileId", "csvFilePath"))
+        ):
+            add("needs_setup", SETUP,
+                f"Upload the training file in '{_node_name(node)}'.", node, "csvFileName")
 
         placeholders = {
             field for field in catalog.PLACEHOLDER_FIELDS.get(node_type, [])
@@ -569,9 +677,11 @@ def validate_workflow(nodes: List[Dict[str, Any]], edges: List[Dict[str, Any]]) 
                 base = written.rsplit(".", 1)[0]
                 # Ids are shown to the builder as aliases only inside {{node_outputs.…}}.
                 python_hint = f'params.get("{base}.{hint}")' if root == "source" else "the same path in params.get"
+                shown = SOURCE_KEYS_SHOWN.get(producer.get("type", ""))
+                keys = ", ".join(shown) + ", …" if shown else ", ".join(sorted(shape))
                 add("source_shape_mismatch", ERROR,
                     f"'{_node_name(node)}'.{path} reads {{{{{written}}}}}, but '{_node_name(producer)}' "
-                    f"({producer['type']}) outputs {{{', '.join(sorted(shape))}}}, so that value is always "
+                    f"({producer['type']}) outputs {{{keys}}}, so that value is always "
                     f"empty. Read {{{{{base}.{hint}}}}} instead (in Python {python_hint}).", node, path)
 
     return _dedupe(issues)

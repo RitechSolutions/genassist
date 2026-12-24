@@ -364,3 +364,20 @@ export function splitNodeMentions(text: string, nodes: MentionableNode[], prefer
   if (last < text.length) segments.push({ text: text.slice(last) });
   return segments.length ? segments : [{ text }];
 }
+
+
+/**
+ * The reply after "Ask GenAgent" added a step: what was added, then what the person
+ * still has to set up for it to run (a Slack connection, a knowledge base), if anything.
+ */
+export function addedStepReply(
+  proposal: { title: string; setup?: string[] },
+  sourceName: string
+): string {
+  const added = `${proposal.title.replace(/^Add /, "Added ")} after "${sourceName}".`;
+  const setup = (proposal.setup ?? []).map((item) => item.trim()).filter(Boolean);
+  const setupLine = setup.length
+    ? ` Setup: ${setup.map((item) => (/[.!?]$/.test(item) ? item : `${item}.`)).join(" ")}`
+    : "";
+  return `${added}${setupLine} Open it to adjust the details, or tell me what to change.`;
+}

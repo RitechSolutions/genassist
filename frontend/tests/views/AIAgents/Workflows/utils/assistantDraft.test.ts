@@ -1,6 +1,7 @@
 import { describe, it, expect } from "vitest";
 import { Edge, Node } from "reactflow";
 import {
+  addedStepReply,
   changeKind,
   changesAffectLayout,
   clearAiChanges,
@@ -252,5 +253,27 @@ describe("placeTurnReply", () => {
     const placed = placeTurnReply([person], "missing", { text: "Hi" }, ids());
     expect(placed.messages).toHaveLength(2);
     expect(placed.replyId).toBe("new-1");
+  });
+});
+
+describe("addedStepReply (GEN-143)", () => {
+  it("says what was added and the setup it still needs", () => {
+    const reply = addedStepReply(
+      {
+        title: 'Add "Send Scores to Slack"',
+        setup: ["Connect Slack (Integrations) and select the connection in 'Send Scores to Slack'."],
+      },
+      "Customer churn model"
+    );
+    expect(reply).toBe(
+      'Added "Send Scores to Slack" after "Customer churn model". Setup: Connect Slack (Integrations) and ' +
+        "select the connection in 'Send Scores to Slack'. Open it to adjust the details, or tell me what to change."
+    );
+  });
+
+  it("has no setup line when nothing is missing", () => {
+    expect(addedStepReply({ title: 'Add "Summary"' }, "Agent")).toBe(
+      'Added "Summary" after "Agent". Open it to adjust the details, or tell me what to change.'
+    );
   });
 });

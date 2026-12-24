@@ -422,3 +422,32 @@ def test_a_new_guardrail_gets_the_default_provider_for_its_judge():
     draft.defaults = {"providerId": "provider-1"}
     draft.add_node("guardrailNode", "Safety")
     assert draft.find("n1")["data"]["providerId"] == "provider-1"
+
+
+# ── GEN-142: a turn starts knowing which Train step names are taken ───────
+
+
+def test_put_draft_marks_a_taken_train_name_as_already_there(store, monkeypatch):
+    draft = WorkflowDraft()
+    draft.add_node("chatInputNode", "Start")
+    draft.add_node("trainModelNode", "Train churn classifier",
+                   {"targetColumn": "churned", "featureColumns": ["tenure"]}, connect_from="n1")
+    draft.add_node("chatOutputNode", "Reply", connect_from="n2")
+    train_id = draft.nodes[1]["id"]
+    checked = []
+
+    async def fake_taken(steps):
+        checked.append(steps)
+        return {train_id: {"name": "Train churn classifier", "free": "Train churn classifier 2"}}
+
+    monkeypatch.setattr(routes, "taken_model_names", fake_taken)
+    conversation_id = uuid4()
+
+    asyncio.run(routes.put_draft(
+        conversation_id, routes.CanvasSnapshot(**draft.to_canvas()), _request(uuid4()), _NoDefaultProvider()
+    ))
+
+    saved = asyncio.run(store.load(conversation_id))
+    assert checked == [{train_id: "Train churn classifier"}]
+    taken = [i for i in saved.issues() if i.code == "model_name_taken"]
+    assert taken and taken[0].key in saved.baseline_keys

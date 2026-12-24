@@ -201,6 +201,8 @@ export interface AssistProposal {
   title: string;
   why: string;
   operations: Record<string, unknown>[];
+  /** For add_step: what the person still has to connect or pick for the new step, in plain words. */
+  setup?: string[];
 }
 
 export interface ReviewFinding {

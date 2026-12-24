@@ -27,6 +27,8 @@ from app.modules.workflow.builder.validation import (
     blocking,
     invalid_config_keys,
     is_subflow_edge,
+    preprocessing_input_problem,
+    preprocessing_reads,
     validate_workflow,
     VARIABLE_ROOTS,
 )
@@ -201,6 +203,65 @@ def _normalize_select_options(field_name: str, options: Any) -> List[Dict[str, s
 
 # {{name}} or {{parameters.name}} in a tool's config: the agent means "what I pass in",
 # which the engine knows only as {{source.name}}.
+# Column names that say "identifier": id, uuid, customer_id, orderId, ticket-uuid. Such a
+# column has one value per row and teaches a model nothing (GEN-144).
+_IDENTIFIER_CAMEL = re.compile(r"[a-z0-9](?:Id|ID|Uuid|UUID|Guid|GUID|Uid|UID)$")
+_IDENTIFIER_WORD = re.compile(r"(?:^|[_\-\s.])(?:id|uuid|guid|uid)$", re.IGNORECASE)
+
+
+def is_identifier_column(name: str) -> bool:
+    """Whether a column's name marks it as a row identifier (customer_id, id, orderId, uuid)."""
+    name = name.strip()
+    return bool(_IDENTIFIER_WORD.search(name) or _IDENTIFIER_CAMEL.search(name))
+
+
+def _settle_training_columns(data: Dict[str, Any], drop_identifiers: bool = False) -> Optional[str]:
+    """
+    Keep a Train Model step's feature list a clean list of column names that never holds
+    the target: a model given the answer as a feature learns nothing (the engine refuses to
+    train it). The list may arrive as "a, b" text. ``drop_identifiers`` (the builder is setting
+    the list) also leaves out identifier columns. Returns a note on what was left out.
+    """
+    features = data.get("featureColumns")
+    if features is None:
+        return None
+    if isinstance(features, str):
+        text = features.strip()
+        try:
+            features = json.loads(text) if text.startswith("[") else text.split(",")
+        except json.JSONDecodeError as exc:
+            raise DraftError(f"featureColumns must be a JSON list of column names: {exc}") from exc
+    if not isinstance(features, list):
+        raise DraftError("featureColumns must be a list of column names, e.g. [\"tenure\", \"monthly_charges\"].")
+    target = _plain_text(data.get("targetColumn")).strip()
+    cleaned: List[str] = []
+    identifiers: List[str] = []
+    dropped_target = False
+    for column in features:
+        name = _plain_text(column).strip()
+        if not name or name in cleaned or name in identifiers:
+            continue
+        if target and name == target:
+            dropped_target = True
+            continue
+        if drop_identifiers and is_identifier_column(name):
+            identifiers.append(name)
+            continue
+        cleaned.append(name)
+    data["featureColumns"] = cleaned
+    notes = []
+    if dropped_target:
+        notes.append(f"Removed '{target}' from featureColumns: it is the target column, so it cannot be a feature.")
+    if identifiers:
+        listed = ", ".join(f"'{name}'" for name in identifiers)
+        notes.append(
+            f"Left {listed} out of featureColumns: an identifier has a different value on every row, so it "
+            f"teaches the model nothing. Tell the person in one short sentence; they can add it on the canvas "
+            f"if it is really a category that repeats."
+        )
+    return " ".join(notes) or None
+
+
 _VARIABLE_ROOT_NAMES = set(VARIABLE_ROOTS)
 _PARAMETER_PREFIXES = {"parameters", "params", "parameter", "input", "inputs", "args", "arguments", "tool_input"}
 _BARE_PLACEHOLDER = re.compile(
@@ -253,6 +314,10 @@ class WorkflowDraft:
         # The signed-in user who opened this draft from a canvas. Only they can read or
         # replace it; None for a draft the pre-login onboarding chat started.
         self.owner_id: Optional[str] = None
+        # Train steps whose name another step's model already has, as last looked up
+        # (resources.taken_model_names): {node id: {"name", "free"}}. A run refuses to
+        # train under such a name, so it is an error until the step is renamed.
+        self.taken_model_names: Dict[str, Dict[str, str]] = {}
         self._assign_aliases()
 
     # ── Construction / persistence ────────────────────────────────────────
@@ -393,6 +458,7 @@ class WorkflowDraft:
             "simulate_actions": self.simulate_actions,
             "question": self.question,
             "owner_id": self.owner_id,
+            "taken_model_names": self.taken_model_names,
         }
 
     @classmethod
@@ -423,6 +489,8 @@ class WorkflowDraft:
         draft.question = question if isinstance(question, dict) else None
         owner_id = payload.get("owner_id")
         draft.owner_id = str(owner_id) if owner_id else None
+        taken = payload.get("taken_model_names")
+        draft.taken_model_names = taken if isinstance(taken, dict) else {}
         draft._assign_aliases()
         return draft
 
@@ -471,7 +539,41 @@ class WorkflowDraft:
     # ── Issues ────────────────────────────────────────────────────────────
 
     def issues(self) -> List[Issue]:
-        return validate_workflow(self.nodes, self.edges)
+        return validate_workflow(self.nodes, self.edges) + self._model_name_issues()
+
+    def train_steps(self) -> Dict[str, str]:
+        """Node id -> name of every Train Model step: the names their models register under."""
+        return {
+            n["id"]: str((n.get("data") or {}).get("name") or "").strip()
+            for n in self.nodes if n.get("type") == "trainModelNode"
+        }
+
+    def record_taken_model_names(self, taken: Dict[str, Dict[str, str]], already_there: bool = False) -> None:
+        """
+        Keep the result of a model-name lookup. ``already_there`` marks the conflicts as
+        present when the turn started, so they do not block finishing unrelated work.
+        """
+        self.taken_model_names = dict(taken or {})
+        if already_there and self.origin == ORIGIN_CANVAS:
+            self.baseline_keys = sorted(set(self.baseline_keys) | {i.key for i in self._model_name_issues()})
+
+    def _model_name_issues(self) -> List[Issue]:
+        issues: List[Issue] = []
+        names = self.train_steps()
+        for node_id, found in (self.taken_model_names or {}).items():
+            # Only while the step still has the name that was looked up.
+            if not isinstance(found, dict) or names.get(node_id) != found.get("name"):
+                continue
+            free = found.get("free")
+            example = f" such as '{free}'" if free else ""
+            issues.append(Issue(
+                "model_name_taken", ERROR,
+                f"'{found['name']}' is the name of a model another workflow already trained, so this Train "
+                f"Model step would refuse to train (its name is the model's name). Rename the step to a "
+                f"name no model has{example}, ideally one that says what this model predicts.",
+                node_id, "name",
+            ))
+        return issues
 
     def new_issues(self, issues: Optional[List[Issue]] = None) -> List[Issue]:
         baseline = set(self.baseline_keys)
@@ -531,13 +633,30 @@ class WorkflowDraft:
                 f"The {field} is not valid Python: {exc.msg} (line {exc.lineno}: {line[:120]}). "
                 f"Send the code as plain text with real line breaks."
             ) from exc
-        if node_type == "pythonCodeNode":
+        if node_type in ("pythonCodeNode", "preprocessingNode"):
             defined = {n.name for n in tree.body if isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef))}
             if "executable_function" not in defined:
                 raise DraftError(
                     "The code must define `def executable_function(params):` at the top level and "
                     "return the result from it."
                 )
+        if node_type == "preprocessingNode":
+            # The step loads the file and passes the table; code that looks for a path or a
+            # variable instead fails at run time (GEN-140), so it is refused before it is kept.
+            problem = preprocessing_input_problem(code)
+            reads = preprocessing_reads(code)
+            if not problem and "fileUrl" in reads:
+                problem = (
+                    "reads params[\"fileUrl\"], a storage path the code cannot open. The step has already "
+                    "loaded that file: use df = params[\"df\"] and return the cleaned DataFrame."
+                )
+            if not problem and not reads & {"df", "data"}:
+                problem = (
+                    "never reads the table. The step passes it as params[\"df\"] (a pandas DataFrame): "
+                    "start with df = params[\"df\"] and return the cleaned DataFrame."
+                )
+            if problem:
+                raise DraftError(f"The {field} {problem} Do not read or write files.")
         return code
 
     def _node_edges(self, node_id: str) -> List[Dict[str, Any]]:
@@ -587,6 +706,8 @@ class WorkflowDraft:
         for field in catalog.PLACEHOLDER_FIELDS.get(node_type, []):
             if node_type in ("pythonCodeNode", "dataMapperNode") and field in config:
                 config[field] = self._clean_code(node_type, field, config[field])
+        if node_type == "preprocessingNode" and "pythonCode" in config:
+            config["pythonCode"] = self._clean_code(node_type, "pythonCode", config["pythonCode"])
         if node_type == "humanInTheLoopNode" and "form_fields" in config:
             config["form_fields"] = self._normalize_form_fields(config["form_fields"])
         for field in catalog.config_fields(node_type):
@@ -728,6 +849,10 @@ class WorkflowDraft:
         if node_type == "switchNode" and "cases" in cleaned:
             cleaned["cases"] = self._normalize_cases(cleaned["cases"], [])
         data.update(cleaned)
+        training_note = (
+            _settle_training_columns(data, drop_identifiers="featureColumns" in cleaned)
+            if node_type == "trainModelNode" else None
+        )
         data["name"] = (name or cleaned.get("name") or catalog.label(node_type)).strip()
         data["label"] = catalog.label(node_type)
         data["handlers"] = catalog.handlers_for(node_type, data)
@@ -737,7 +862,7 @@ class WorkflowDraft:
         self._assign_aliases()
         self.new_node_ids.append(node["id"])
 
-        notes: List[str] = []
+        notes: List[str] = [training_note] if training_note else []
         try:
             if source and target:
                 # Inserting between two connected nodes replaces their direct connection.
@@ -871,6 +996,15 @@ class WorkflowDraft:
         data = node.setdefault("data", {})
         if node["type"] == "switchNode" and "cases" in cleaned:
             cleaned["cases"] = self._normalize_cases(cleaned["cases"], data.get("cases") or [])
+        training_note = None
+        if node["type"] == "trainModelNode" and {"featureColumns", "targetColumn"} & set(cleaned):
+            # Checked on the merged values, so a new target also leaves the existing feature list.
+            merged = {**data, **cleaned}
+            # Identifiers are left out only of a list the builder is setting now, never of
+            # one the person picked on the canvas.
+            training_note = _settle_training_columns(merged, drop_identifiers="featureColumns" in cleaned)
+            if "featureColumns" in cleaned or merged.get("featureColumns") != data.get("featureColumns"):
+                cleaned["featureColumns"] = merged["featureColumns"]
         data.update(cleaned)
         dropped = self._refresh_handlers(node) if catalog.entry(node["type"]).get("dynamicHandles") else []
 
@@ -881,13 +1015,15 @@ class WorkflowDraft:
         fields = ", ".join(sorted(shown))
         self._touch(
             "update_node", f"Updated {self._name(node)} ({fields})", [node["id"]],
-            behavioural=shown != {"name"},
+            behavioural=shown != {"name"} or node["type"] == "trainModelNode",
         )
         message = f"Updated {alias}: {fields}."
         if catalog.entry(node["type"]).get("dynamicHandles"):
             message += f" Handles ({catalog.describe_handles(node['type'], data)})."
         if dropped:
             message += f" Removed connections on handles that no longer exist: {'; '.join(dropped)}."
+        if training_note:
+            message += f" {training_note}"
         return {"message": message, "node_id": node["id"], "alias": alias}
 
     def remove_node(self, ref: str) -> Dict[str, Any]:
@@ -1376,11 +1512,19 @@ class WorkflowDraft:
                 lines.append(f"- {self.describe_issue(issue)}{tag}")
         setup = [i for i in issues if i.severity == "setup"]
         if setup:
-            lines.append(
-                f"Setup the user completes in the canvas ({len(setup)}): "
-                + "; ".join(sorted({f"{self.alias(i.node_id)}.{i.field}" for i in setup}))
-            )
+            lines.append(f"Setup the user completes in the canvas ({len(setup)}): {self.describe_setup(setup)}")
         return "\n".join(lines)
+
+    def describe_setup(self, setup: List[Issue]) -> str:
+        """
+        Setup items as "n3.app_settings_id (Connect Slack … in 'Send scores')": each with
+        its issue's message, which says in plain words what the person has to do.
+        """
+        items = set()
+        for issue in setup:
+            message = self._with_aliases(issue.message).rstrip(".")
+            items.add(f"{self.alias(issue.node_id)}.{issue.field} ({message})")
+        return "; ".join(sorted(items))
 
     def render_node(self, ref: str) -> str:
         node = self.find(ref)

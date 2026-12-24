@@ -94,6 +94,31 @@ async def _default_provider_id() -> Optional[str]:
         return None
 
 
+_input_redactor = None
+
+
+def redact_incoming_message(message: str) -> str:
+    """
+    The message as a real run receives it: every entry point (canvas Test panel, customer
+    chat, API) replaces card numbers, IBANs and SSNs with [REDACTED] before the workflow
+    runs, so a test that skipped it could pass a check real users never reach.
+    """
+    global _input_redactor
+    from app.modules.workflow.engine.pii_anonymizer import INPUT_REDACTION_ENTITIES, PIIAnonymizer
+
+    if _input_redactor is None:
+        _input_redactor = PIIAnonymizer(entities=INPUT_REDACTION_ENTITIES)
+    return _input_redactor.redact(message)
+
+
+MASKED_INPUT_NOTE = (
+    "The platform masked this message before the workflow ran, as it does for every real chat and "
+    "Test panel run: card numbers, IBANs and SSNs arrive as [REDACTED] and never reach any step. "
+    "The workflow received: {masked}. So no step can catch or block those numbers (it would never "
+    "fire); tell the person they are already masked."
+)
+
+
 def _initial_input(nodes: List[Dict[str, Any]], message: str) -> Dict[str, Any]:
     """The message plus the Chat Input's declared defaults, as the canvas test sends them."""
     input_data: Dict[str, Any] = {}
@@ -345,10 +370,7 @@ def format_test_result(
 
     setup_issues = [i for i in draft.issues() if i.severity == "setup"]
     if setup_issues:
-        lines.append(
-            "Setup still missing on the canvas: "
-            + "; ".join(sorted({f"{draft.alias(i.node_id)}.{i.field}" for i in setup_issues}))
-        )
+        lines.append(f"Setup still missing on the canvas: {draft.describe_setup(setup_issues)}")
     else:
         lines.append(
             "Setup: every provider, knowledge base and credential field is filled in. A failure is not a "
@@ -457,6 +479,14 @@ async def run_draft_test(
 
     from app.modules.workflow.engine.workflow_engine import WorkflowEngine
 
+    # Masked exactly as a real run's message is (off the event loop: the analyzer is CPU-bound
+    # and loads its model on first use). A failure to mask never runs the raw message.
+    try:
+        received = await asyncio.to_thread(redact_incoming_message, message)
+    except Exception as exc:
+        logger.warning("Workflow builder test could not mask the message: %s", exc, exc_info=True)
+        return f"ERROR: the test message could not be checked for card numbers before running: {exc}"
+
     # The run's LLM calls are collected here, tagged as test-run usage, then handed to
     # the caller's sink, so the builder's own cost and the cost of what it built stay apart.
     collected: list = []
@@ -465,7 +495,7 @@ async def run_draft_test(
         state = await asyncio.wait_for(
             engine.execute_from_node(
                 # A form takes answers found in the run's input as if they were submitted.
-                input_data={**_initial_input(nodes, message), **answers},
+                input_data={**_initial_input(nodes, received), **answers},
                 # A throwaway thread, so test turns never mix with a real conversation's memory.
                 thread_id=f"workflow-builder-test-{uuid4()}",
                 persist=False,
@@ -486,7 +516,9 @@ async def run_draft_test(
                     entry["purpose"] = BUILDER_TEST_RUN_PURPOSE
             usage_sink.extend(collected)
 
-    report = format_test_result(draft, message, response)
+    report = format_test_result(draft, received, response)
+    if received != message:
+        report = report.replace("\n", f"\n{MASKED_INPUT_NOTE.format(masked=json.dumps(received, ensure_ascii=False))}\n", 1)
     if answers:
         given = ", ".join(f"{k}={json.dumps(v, ensure_ascii=False)}" for k, v in answers.items())
         report = report.replace("\n", f"\nForm answers given: {given}\n", 1)

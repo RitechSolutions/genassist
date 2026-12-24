@@ -139,7 +139,7 @@ NODE_NOTES: Dict[str, str] = {
         "In every step of a tool the agent's parameters are {{source.<name>}}; {{session.<key>}} and the outputs of steps that ran before the agent ({{node_outputs.<id>...}}, e.g. a form's answer) work too, but not of steps after the agent. "
         "One tool that branches is better than several near-identical tools the agent has to choose between."
     ),
-    "knowledgeBaseNode": "Retrieves passages from the tenant's knowledge bases. Almost always used as an agent tool (add_tool). Set selectedBases to the ids of the knowledge bases to search: find them with list_resources(kind=\"knowledge_bases\"), matching the name the person gave. If they named none and several exist, ask which one.",
+    "knowledgeBaseNode": "Retrieves passages from the tenant's knowledge bases. Almost always used as an agent tool (add_tool). Set selectedBases to the ids of the knowledge bases to search: find them with list_resources(kind=\"knowledge_bases\"), only one whose name or description fits what the person asked for (an FAQ bot needs a knowledge base of those FAQs; one about something else never fits). If none fits, leave it unset (it is listed under Setup); if several fit, ask which one.",
     "setStateNode": "Writes session variables that persist across turns. `states` is a list of {key, value}; read them later as {{session.key}}. Declare the key in the Chat Input inputSchema with stateful: true.",
     "pythonCodeNode": "Runs Python for exact logic an LLM should not be trusted with: validation, calculations, parsing, counting, formatting. The code must define `def executable_function(params):` and return a value. Inputs are read with params.get(\"<path>\"): the same dotted paths as variables, written as literal strings in the code (they are resolved before the code runs, so never build a path from other strings). Which path exists depends on the step before this one: after an agentNode or the chatInputNode the text is params.get(\"source.message\") (an agent's output is {\"message\": <reply>, \"steps\": [...], \"tools_used\": [...]}; it has no source.result or source.data); after an llmModelNode or templateNode the text is params.get(\"source\"); after another pythonCodeNode params.get(\"source.result\"); after an apiToolNode params.get(\"source.data\"). params.get(\"session.message\") and params.get(\"node_outputs.n3.message\") work anywhere. An agent's or model's reply is text even when it was asked for JSON: parse it with json.loads inside try/except and fall back to a safe default such as {\"category\": \"general\"}. The return value is available downstream as {{source.result}} (and its keys as {{source.result.<key>}} when it returns a dict). Always replace the whole placeholder code.",
     "dataMapperNode": "Reshapes the previous node's output with a Python script. Prefer pythonCodeNode for new logic.",
@@ -152,10 +152,52 @@ NODE_NOTES: Dict[str, str] = {
     ),
     "apiToolNode": "Calls an HTTP endpoint (method, endpoint, headers, parameters as query string, requestBody). Variables work in every field, e.g. endpoint \"https://api.example.com/users/{{source.result.user_id}}/orders\". Its output is {status, data, headers}: read the body as {{source.data}} (in Python: params.get(\"source.data\")). Use it only when no dedicated integration node exists.",
     "mcpNode": "Exposes the tools of an MCP server to an agent. Connect it to the agent directly (handles are inferred); the user configures the server in the canvas.",
-    "guardrailNode": "Checks one text for prompt attacks, harmful content, denied topics and blocked words; use it when the person asks for safety, jailbreak, abuse or banned-topic checks (not a classifier plus a filter). `text` is what is checked: {{session.message}} for the user's message, {{source.message}} for an agent's reply. prompt_attack and each harmful_content category (hate, insults, sexual, violence, self_harm, misconduct) is \"off\", \"low\", \"medium\" or \"high\"; denied_topics is a list of {name, definition, examples}; blocked_words is a list of words. Two exits: output (Passed) continues with {\"message\": <the text>}; output_blocked (Blocked) receives {\"message\": blocked_message}. With nothing connected to output_blocked a blocked run ends and blocked_message is the reply, so connect it only to handle a block differently. The judged checks use providerId (filled in automatically); blocked_words needs none.",
+    "guardrailNode": "Checks one text for prompt attacks, harmful content, denied topics and blocked words; use it when the person asks for safety, jailbreak, abuse or banned-topic checks (not a classifier plus a filter). `text` is what is checked: {{session.message}} for the user's message, {{source.message}} for an agent's reply. prompt_attack and each harmful_content category (hate, insults, sexual, violence, self_harm, misconduct) is \"off\", \"low\", \"medium\" or \"high\"; denied_topics is a list of {name, definition, examples}; blocked_words is a list of words. Card numbers, IBANs and SSNs never need a check: the platform masks them as [REDACTED] in every message before any step runs. Two exits: output (Passed) continues with {\"message\": <the text>}; output_blocked (Blocked) receives {\"message\": blocked_message}. With nothing connected to output_blocked a blocked run ends and blocked_message is the reply, so connect it only to handle a block differently. The judged checks use providerId (filled in automatically); blocked_words needs none.",
     "guardrailNliNode": "Fact-checks an answer (answer_field) against evidence (evidence_field) and blocks a contradiction. Two exits: output (Passed) continues with {\"message\": <the answer>}; output_blocked (Blocked) receives the blocked message. With nothing connected to output_blocked a blocked run ends with a fixed refusal as the reply. Keep it: it is a guardrail, not a step to replace with another node.",
     "guardrailProvenanceNode": "Checks that an answer (answer_field) is grounded in the given context (context_field) and blocks an ungrounded one. Two exits: output (Passed) continues with {\"message\": <the answer>}; output_blocked (Blocked) receives the blocked message. With nothing connected to output_blocked a blocked run ends with a fixed refusal as the reply. Keep it: it is a guardrail, not a step to replace with another node.",
     "finalizeConversationNode":"Ends the conversation (marks it finalized). Place it before the Chat Output of a closing branch.",
+    "trainDataSourceNode": (
+        "Loads the training data: sourceType \"csv\" for a file the person uploads (Excel, Parquet and JSON "
+        "too), \"datasource\" for a database query (dataSourceId and query). The person uploads the file on "
+        "the canvas: leave csvFileName, csvFilePath and csvFileId unset (a name alone is not a file) and list "
+        "the upload under Setup. Its output is {{source.data_path}} (the loaded table, for the next step's "
+        "fileUrl) and metadata.columns once a file is loaded."
+    ),
+    "preprocessingNode": (
+        "Cleans or reshapes training data between a trainDataSourceNode and a trainModelNode (use it, not "
+        "pythonCodeNode, for training data). Keep fileUrl {{source.data_path}}: the step loads that file itself "
+        "and hands the table to the code. pythonCode defines `def executable_function(params):`, starts with "
+        "df = params[\"df\"] (a pandas DataFrame of every row) and returns the cleaned DataFrame. params holds "
+        "only df: no source.* or node_outputs paths, no data_path, and never read or write files. Example that "
+        "removes duplicate and incomplete rows:\n"
+        "def executable_function(params):\n"
+        "    import numpy as np\n"
+        "    df = params[\"df\"]\n"
+        "    df = df.replace(r\"^\\s*$\", np.nan, regex=True)\n"
+        "    return df.drop_duplicates().dropna()\n"
+        "Its output is the saved cleaned file, so the next step keeps fileUrl {{source.data_path}}."
+    ),
+    "trainModelNode": (
+        "Trains and registers a machine learning model on the table the step before it passes on (fileUrl stays "
+        "{{source.data_path}}). targetColumn is the column to predict, exactly as the person named it. "
+        "featureColumns is the list of columns the model learns from, written exactly as they appear in the file; "
+        "the target is never one of them (it is removed if listed). When the person names the features, or the "
+        "file's columns are known to you, list them, every column except the target and identifiers (customer_id, "
+        "id, order_uuid: one value per row, no signal; they are left out) when they asked for \"the other "
+        "columns\". When the columns are not known yet (the file is uploaded later), leave featureColumns "
+        "empty and never guess names: it is reported under Setup, so tell the person to pick the feature columns "
+        "in this step (every column except the target, if that is what they asked for). The step's name is the "
+        "name the model is registered under, and model names are unique in the workspace: a name another "
+        "workflow's model has makes the run refuse to train. Name it after what it predicts and for whom (e.g. "
+        "\"Customer churn model\"), not after the step (\"Train churn classifier\"); the test tells you when "
+        "the name is taken and suggests a free one. "
+        "Its output has no message: the validation scores are {{source.metrics}} (classification: accuracy, "
+        "precision, recall, f1_score; regression: mse, rmse, mae, r2_score), measured on "
+        "{{source.validation_samples}} held-out rows; also {{source.model_name}}, {{source.model_version}} and "
+        "{{source.training_samples}}. To show the scores, the next step reads those, e.g. an llmModelNode whose "
+        "userPrompt is \"Validation scores of {{source.model_name}} on {{source.validation_samples}} held-out "
+        "rows: {{source.metrics}}\" and whose systemPrompt says to present them in plain words."
+    ),
     "workflowExecutorNode": "Runs another existing workflow as a step.",
     "webSearchNode": "Searches the web and returns results with content. Good as an agent tool.",
     "webScraperNode": "Fetches one web page as clean text/markdown. Good as an agent tool.",
@@ -296,6 +338,55 @@ def redact_secrets(value: Any) -> Any:
     if isinstance(value, list):
         return [redact_secrets(item) for item in value]
     return value
+
+
+# The service a node's connection (app_settings_id) is for, as the person knows it.
+CONNECTION_SERVICES = {
+    "slackMessageNode": "Slack",
+    "zendeskTicketNode": "Zendesk",
+    "whatsappToolNode": "WhatsApp",
+    "salesforceCaseNode": "Salesforce",
+    "jiraNode": "Jira",
+}
+
+
+def required_setup_keys(node_type: str) -> set:
+    """
+    Setup fields the node's form requires. Some (a Slack step's connection) are not in the
+    canvas defaults, so an unset one would otherwise go unreported.
+    """
+    return {
+        key for key, meta in _dialog_fields(node_type).items()
+        if key in SETUP_KEYS and getattr(meta, "required", False)
+    }
+
+
+def setup_hint(node_type: str, field: str, step_name: str) -> str:
+    """What the person does in the canvas to fill a setup field, in plain words."""
+    where = f"in '{step_name}'"
+    if field == "app_settings_id":
+        service = CONNECTION_SERVICES.get(node_type)
+        return (
+            f"Connect {service} (Integrations) and select the connection {where}" if service
+            else f"Select the connection {where}"
+        )
+    if field == "dataSourceId":
+        return f"Connect the data source (Data Sources) and select it {where}"
+    if field == "selectedBases":
+        return f"Choose the knowledge base {where}"
+    if field == "modelId":
+        return f"Choose the trained model {where}"
+    if field in ("providerId", "llm_provider_id"):
+        return f"Choose the AI provider {where}"
+    if field == "audioProviderId":
+        return f"Choose the audio provider {where}"
+    if field == "agentId":
+        return f"Choose the agent {where}"
+    meta = _dialog_fields(node_type).get(field)
+    label = getattr(meta, "label", None) or field
+    if is_credential_key(field):
+        return f"Enter the {label} {where}"
+    return f"Select '{label}' {where}"
 
 
 def config_fields(node_type: str) -> List[Dict[str, Any]]:

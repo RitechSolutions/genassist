@@ -14,6 +14,7 @@ import {
   type BuilderDraft,
 } from "@/services/workflowBuilder";
 import {
+  addedStepReply,
   applyLiveStreamEvent,
   changesAffectLayout,
   clearAiChanges,
@@ -639,7 +640,7 @@ export function useCanvasAssistant({
         addAgentMessage({
           text: failed
             ? `The step could not be added as designed:\n${result.report}`
-            : `${proposal.title.replace(/^Add /, "Added ")} after "${sourceName}". Open it to adjust the details, or tell me what to change.`,
+            : addedStepReply(proposal, sourceName),
           changes: result.changes,
           issues: reportableIssues(result),
           ...settleLiveTurn(liveTurnRef.current ?? newLiveTurn()),

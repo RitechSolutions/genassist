@@ -18,8 +18,8 @@ import logging
 import re
 from typing import Any, Dict, List, Optional
 
-from app.modules.workflow.builder import catalog
-from app.modules.workflow.builder.draft import WorkflowDraft
+from app.modules.workflow.builder import catalog, resources
+from app.modules.workflow.builder.draft import DraftError, WorkflowDraft
 from app.modules.workflow.builder.patterns import STANDING_RULES
 from app.modules.workflow.builder.validation import VISUAL_NODE_TYPES
 
@@ -293,9 +293,74 @@ ADD_STEP_SYSTEM = (
     "and uses tools; pythonCodeNode handles exact data (code defines executable_function(params)); "
     "templateNode is fixed text (config {\"template\": ...}, variables as {{source}}); chatOutputNode "
     "sends the reply to the user; switchNode routes on a value. Give the step a short name as it "
-    "will appear on the canvas and sensible settings; a prompt is a full brief. Node types, by "
-    "category:\n" + catalog.compact_index()
+    "will appear on the canvas and sensible settings; a prompt is a full brief. "
+    "A variable is a full path in double braces: {{source.<key>}} for a key of the output of the step it "
+    "comes after (its keys are listed below; there is no {{output...}}), {{session.message}} for the "
+    "user's message, {{node_outputs.<id>.<key>}} for an earlier step. Connections and credentials: set the "
+    "id of a workspace resource listed below when one fits, otherwise leave them unset (the person is told "
+    "to set them up). Card numbers, IBANs and SSNs are masked as [REDACTED] in every incoming message "
+    "before any step runs, so a step to catch them would never fire. Node types, by category:\n" + catalog.compact_index()
 )
+
+# One repair round when the designed step has errors; a second wrong answer is shown as it is.
+ADD_STEP_REPAIRS = 1
+
+
+def _output_note(node: Dict[str, Any]) -> str:
+    """What the step a new step follows outputs, as the new step reads it ({{source.<key>}})."""
+    from app.modules.workflow.builder.validation import SOURCE_HINTS, SOURCE_SHAPES
+
+    node_type = node.get("type", "")
+    lines = []
+    shape = SOURCE_SHAPES.get(node_type)
+    if shape:
+        hint = SOURCE_HINTS.get(node_type)
+        lines.append(
+            f"Its output keys: {', '.join(sorted(shape))}"
+            + (f"; the one a next step usually reads is {{{{source.{hint}}}}}." if hint else ".")
+        )
+    note = catalog.NODE_NOTES.get(node_type)
+    if note:
+        lines.append(f"About that step: {note}")
+    return "\n".join(lines)
+
+
+def _try_step(draft: WorkflowDraft, operation: Dict[str, Any]) -> tuple:
+    """
+    Add the designed step to a copy of the workflow: (errors, setup) for the new step, or
+    the reason it could not be added. Nothing on the canvas changes.
+    """
+    trial = WorkflowDraft.from_dict(json.loads(json.dumps(draft.to_dict())))
+    before = {i.key for i in trial.issues()}
+    try:
+        added = trial.add_node(
+            operation["node_type"], operation.get("name"), operation.get("config"),
+            connect_from=operation.get("connect_from"), connect_to=operation.get("connect_to"),
+            system_prompt=operation.get("system_prompt"),
+        )
+    except DraftError as exc:
+        return [str(exc)], []
+    new_issues = [i for i in trial.issues() if i.node_id == added["node_id"] and i.key not in before]
+    # Only problems in the step's own settings: a missing reply after it (edge.*) is the
+    # canvas's shape, which one new step cannot change.
+    errors = [
+        trial.describe_issue(i) for i in new_issues
+        if i.severity == "error" and i.field and not i.field.startswith("edge")
+    ]
+    setup = [i.message for i in new_issues if i.severity == "setup"]
+    return errors, setup
+
+
+def _parse_step(text: str) -> Optional[Dict[str, Any]]:
+    try:
+        parsed = _parse_json(text)
+    except Exception:
+        return None
+    if isinstance(parsed, list):
+        parsed = next((item for item in parsed if isinstance(item, dict)), None)
+    if not isinstance(parsed, dict) or not catalog.is_known(str(parsed.get("node_type") or "")):
+        return None
+    return parsed
 
 
 async def add_step(
@@ -330,38 +395,69 @@ async def add_step(
         if downstream
         else "That output leads nowhere yet.\n\n"
     )
+    listing = ""
+    if draft.authenticated:
+        try:
+            listing = await resources.summary()
+        except Exception as exc:  # the step is still designed, with connections left for Setup
+            logger.warning("Add step could not list workspace resources: %s", exc)
+    output_note = _output_note(node)
     user = (
         f"Workflow outline:\n{draft.render_outline()}\n\n"
-        f"The step it comes after, in full:\n{draft.render_node(alias)}\n\n"
-        f"The new step follows \"{data.get('name', '')}\" from its output \"{label}\". {leads_to}"
+        + (f"{listing}\n\n" if listing else "")
+        + f"The step it comes after, in full:\n{draft.render_node(alias)}\n"
+        + (f"{output_note}\n" if output_note else "")
+        + f"\nThe new step follows \"{data.get('name', '')}\" from its output \"{label}\". {leads_to}"
         f"What the person wants the new step to do: {instruction.strip()}\n\n"
         "Reply with the add_node object only."
     )
+    connect_from = f"{alias}.{handle}" if outputs and len(outputs) > 1 else alias
+
+    def operation_for(parsed: Dict[str, Any]) -> Dict[str, Any]:
+        name = " ".join(str(parsed.get("name") or catalog.label(parsed["node_type"])).split())[:60]
+        operation: Dict[str, Any] = {
+            "op": "add_node", "id": "$new", "node_type": parsed["node_type"], "name": name,
+            "connect_from": connect_from,
+        }
+        if isinstance(parsed.get("system_prompt"), str) and parsed["system_prompt"].strip():
+            operation["system_prompt"] = parsed["system_prompt"]
+        if isinstance(parsed.get("config"), dict):
+            operation["config"] = parsed["config"]
+        connect_to = str(parsed.get("connect_to") or "").strip()
+        if connect_to in downstream_aliases:
+            operation["connect_to"] = connect_to
+        return operation
+
     text = await _ask(ADD_STEP_SYSTEM, user)
-    try:
-        parsed = _parse_json(text)
-    except Exception:
+    parsed = _parse_step(text)
+    if parsed is None:
         raise ValueError("I could not work out a step for that. Try describing it differently.")
-    if isinstance(parsed, list):
-        parsed = next((item for item in parsed if isinstance(item, dict)), None)
-    if not isinstance(parsed, dict) or not catalog.is_known(str(parsed.get("node_type") or "")):
-        raise ValueError("I could not work out a step for that. Try describing it differently.")
-    name = " ".join(str(parsed.get("name") or catalog.label(parsed["node_type"])).split())[:60]
-    operation: Dict[str, Any] = {
-        "op": "add_node",
-        "id": "$new",
-        "node_type": parsed["node_type"],
-        "name": name,
-        "connect_from": f"{alias}.{handle}" if outputs and len(outputs) > 1 else alias,
-    }
-    if isinstance(parsed.get("system_prompt"), str) and parsed["system_prompt"].strip():
-        operation["system_prompt"] = parsed["system_prompt"]
-    if isinstance(parsed.get("config"), dict):
-        operation["config"] = parsed["config"]
-    connect_to = str(parsed.get("connect_to") or "").strip()
-    if connect_to in downstream_aliases:
-        operation["connect_to"] = connect_to
-    return _proposal(f"Add \"{name}\"", f"After \"{data.get('name', '')}\": {instruction.strip()[:120]}", [operation])
+    operation = operation_for(parsed)
+    # Checked on a copy before it reaches the canvas: an invalid variable or a missing field is
+    # sent back once with the check's own words, instead of landing for the person to fix.
+    errors, setup = _try_step(draft, operation)
+    for _ in range(ADD_STEP_REPAIRS):
+        if not errors:
+            break
+        listed = "\n".join(f"- {e}" for e in errors)
+        repaired = _parse_step(await _ask(
+            ADD_STEP_SYSTEM,
+            f"{user}\n\nYour previous answer:\n{json.dumps(parsed)}\n\nThe workflow check found these "
+            f"problems in it:\n{listed}\nReply with the corrected add_node object only.",
+        ))
+        if repaired is None:
+            break
+        candidate = operation_for(repaired)
+        candidate_errors, candidate_setup = _try_step(draft, candidate)
+        if len(candidate_errors) <= len(errors):
+            parsed, operation, errors, setup = repaired, candidate, candidate_errors, candidate_setup
+    proposal = _proposal(
+        f"Add \"{operation['name']}\"", f"After \"{data.get('name', '')}\": {instruction.strip()[:120]}", [operation]
+    )
+    if setup:
+        # Said in the reply: what the person still has to connect or pick before it can run.
+        proposal["setup"] = setup
+    return proposal
 
 
 # ── Review: deterministic checks, each with a fix the canvas can request ──

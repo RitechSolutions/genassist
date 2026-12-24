@@ -493,6 +493,16 @@ async def _test_workflow(thread_id: str, args: Dict[str, Any], usage_sink: Optio
     # block other tool calls.
     async with _lock_for(thread_id):
         draft = await load_draft(thread_id) or WorkflowDraft()
+    if draft.authenticated and draft.train_steps():
+        # A Train step named after another workflow's model is refused at run time; checked
+        # here (the caller holds the DB lock) so the test names the conflict and a free name.
+        taken = await resources.taken_model_names(draft.train_steps())
+        async with _lock_for(thread_id):
+            latest = await load_draft(thread_id)
+            if latest is not None:
+                latest.record_taken_model_names(taken)
+                await save_draft(thread_id, latest)
+                draft = latest
     if draft.failed_tests >= MAX_FAILED_TESTS:
         return (
             f"STOP: {draft.failed_tests} test runs in a row have failed, so no more runs are allowed "
