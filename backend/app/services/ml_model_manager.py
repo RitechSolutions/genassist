@@ -20,6 +20,7 @@ from uuid import UUID
 
 from injector import inject
 
+from app.core.config.settings import settings
 from app.core.project_path import DATA_VOLUME
 from app.core.utils.model_validator import resolve_model_path
 from app.core.utils.safe_pickle import safe_pickle_load
@@ -135,10 +136,10 @@ class MLModelManager:
     2. Tracks model update timestamps to detect changes
     3. Reloads only when a model has been updated
     4. Handles multiple loading methods (joblib, pickle)
+    5. Keeps at most ML_MODEL_CACHE_MAX_MODELS of them, dropping the least recently used
     """
 
     _instance: Optional["MLModelManager"] = None
-    _lock = asyncio.Lock()
 
     def __new__(cls) -> "MLModelManager":
         if cls._instance is None:
@@ -155,8 +156,9 @@ class MLModelManager:
     def __init__(self):
         """Initialize the manager"""
         if not hasattr(self, "_cached_models"):
+            # Least recently used first.
             self._cached_models: Dict[str, CachedMLModel] = {}
-            self._loading_locks: Dict[str, asyncio.Lock] = {}
+            self._loading_locks: Dict[str, Tuple[asyncio.AbstractEventLoop, asyncio.Lock]] = {}
             self._validated_files: Dict[str, Tuple[int, int]] = {}
             logger.info("MLModelManager initialized")
 
@@ -193,22 +195,18 @@ class MLModelManager:
             cached = self._cached_models[model_id_str]
             if not cached.is_stale(updated_at) and cached.holds_file(pkl_file, pkl_file_id):
                 logger.debug(f"Using cached model {model_id_str}")
+                self._keep_as_latest(model_id_str, cached)
                 return cached.model
             else:
                 logger.info(f"Model {model_id_str} is stale, reloading...")
 
-        # Ensure we have a lock for this model
-        if model_id_str not in self._loading_locks:
-            async with self._lock:
-                if model_id_str not in self._loading_locks:
-                    self._loading_locks[model_id_str] = asyncio.Lock()
-
         # Use lock to prevent concurrent loading of the same model
-        async with self._loading_locks[model_id_str]:
+        async with self._loading_lock(model_id_str):
             # Double-check pattern - model might have been loaded while waiting
             if model_id_str in self._cached_models:
                 cached = self._cached_models[model_id_str]
                 if not cached.is_stale(updated_at) and cached.holds_file(pkl_file, pkl_file_id):
+                    self._keep_as_latest(model_id_str, cached)
                     return cached.model
 
             # if pkl_file_id is provided, download the file from the file manager service
@@ -230,16 +228,43 @@ class MLModelManager:
                 model_payload["source_file"] = source_file
 
             # Cache the model
-            self._cached_models[model_id_str] = CachedMLModel(
-                model=model_payload,
-                model_id=model_id,
-                updated_at=updated_at,
-                pkl_file=pkl_file,
-                pkl_file_id=pkl_file_id,
+            self._keep_as_latest(
+                model_id_str,
+                CachedMLModel(
+                    model=model_payload,
+                    model_id=model_id,
+                    updated_at=updated_at,
+                    pkl_file=pkl_file,
+                    pkl_file_id=pkl_file_id,
+                ),
             )
 
             logger.info(f"Cached ML model {model_id_str}")
             return model_payload
+
+    def _loading_lock(self, key: str) -> asyncio.Lock:
+        """The lock for loading one model. An asyncio lock only works in one event loop,
+        and each Celery task runs in a new one, so a lock of an earlier loop is replaced."""
+        loop = asyncio.get_running_loop()
+        lock_loop, lock = self._loading_locks.get(key, (None, None))
+        if lock is None or lock_loop is not loop:
+            lock = asyncio.Lock()
+            self._loading_locks[key] = (loop, lock)
+        return lock
+
+    def _keep_as_latest(self, key: str, cached: CachedMLModel) -> None:
+        """Keep a model as the most recently used one, and drop the least recently used
+        ones past the limit. A prediction that is using a dropped model holds its own
+        reference to it, so it still finishes; the memory is freed after that."""
+        self._cached_models.pop(key, None)
+        self._cached_models[key] = cached
+        while len(self._cached_models) > settings.ML_MODEL_CACHE_MAX_MODELS:
+            oldest = next(iter(self._cached_models))
+            del self._cached_models[oldest]
+            logger.info(
+                f"Dropped the least recently used model {oldest} from the cache "
+                f"(limit: {settings.ML_MODEL_CACHE_MAX_MODELS} models)"
+            )
 
     @staticmethod
     def _normalize_loaded_model(loaded: Any) -> Dict[str, Any]:
@@ -371,6 +396,7 @@ class MLModelManager:
 
         return {
             "cached_models_count": len(self._cached_models),
+            "max_cached_models": settings.ML_MODEL_CACHE_MAX_MODELS,
             "cached_model_ids": list(self._cached_models.keys()),
             "cache_details": [
                 {

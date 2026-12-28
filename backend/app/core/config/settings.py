@@ -202,6 +202,10 @@ class ProjectSettings(BaseSettings):
     ML_HPO_MAX_FITS: int = Field(default=1_000, gt=0)
     # How long a background training job's status and result stay readable.
     ML_TRAINING_JOB_TTL_SECONDS: int = Field(default=24 * 60 * 60, gt=0)
+    # Loaded models each server process keeps in memory for predictions, across
+    # tenants; a version a node is pinned to counts as its own model. Past it, the
+    # least recently used one is dropped and loads again when next used.
+    ML_MODEL_CACHE_MAX_MODELS: int = Field(default=20, gt=0)
     # A .json array upload is parsed in one piece (JSON Lines and the other
     # formats stream), so it gets its own, lower ceiling.
     ML_EXTRACT_JSON_MAX_BYTES: int = Field(default=512 * 1024 * 1024, gt=0)
