@@ -117,7 +117,8 @@ def score_note(training_metrics: Optional[dict], source: str) -> Optional[str]:
         method = f"{folds}-fold cross-validation" if isinstance(folds, int) else "cross-validation"
         on_rows = f" on {rows:,} of the training rows" if isinstance(rows, int) else ""
         tuned = ", the rows its parameters were tuned on" if scoring.get("tuned") is True else ""
-        return f"Scored by {method}{on_rows}{tuned} (no validation split)"
+        prepared = ", with preparation learned inside each fold" if scoring.get("prepared_per_fold") is True else ""
+        return f"Scored by {method}{on_rows}{tuned}{prepared} (no validation split)"
     return None
 
 

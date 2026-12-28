@@ -17,6 +17,9 @@ describe("scoringLabel", () => {
     expect(scoringLabel({ method: "cross_validation", folds: 5, tuned: true })).toBe(
       "5-fold cross-validation, the rows its parameters were tuned on (no validation split)"
     );
+    expect(scoringLabel({ method: "cross_validation", folds: 5, prepared_per_fold: true })).toBe(
+      "5-fold cross-validation, with preparation learned inside each fold (no validation split)"
+    );
   });
 
   it("says nothing for scores with no recorded method", () => {

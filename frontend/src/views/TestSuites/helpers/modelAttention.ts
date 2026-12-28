@@ -7,7 +7,7 @@ import { differenceInMonths } from "date-fns";
 import { calendarDayNumber, displayTimeZone } from "@/helpers/timeZone";
 import type { MLModelEvaluation } from "@/services/mlModels";
 import { BaselineComparison, compareToBaseline } from "./baselineGrade";
-import { extractStoredMetrics, isCrossValidated, ModelEvaluationMetrics } from "./mlModelEvaluation";
+import { extractStoredMetrics, isCrossValidated, isScoredAlike, ModelEvaluationMetrics } from "./mlModelEvaluation";
 
 /** A live version trained this many days ago or more needs a retrain. */
 export const STALE_AFTER_DAYS = 90;
@@ -79,8 +79,8 @@ function scoresWorse(one: Scored, other: Scored, sameTarget: boolean): boolean {
   if (one.comparison && other.comparison && one.baseline?.method === other.baseline?.method) {
     return one.comparison.improvement < other.comparison.improvement;
   }
-  // A cross-validation's scores don't compare with a validation split's.
-  if (!sameTarget || isCrossValidated(one) !== isCrossValidated(other)) return false;
+  // A cross-validation's scores don't compare with a validation split's, nor with an older cross-validation's.
+  if (!sameTarget || !isScoredAlike(one, other)) return false;
   const [a, b] = [one.metrics, other.metrics];
   if (a.rmse !== undefined && b.rmse !== undefined) return a.rmse > b.rmse;
   return a.accuracy !== undefined && b.accuracy !== undefined && a.accuracy < b.accuracy;
@@ -99,12 +99,14 @@ function best(options: Option[], liveTask: Scored["taskType"]): Option | undefin
   const task = scored.some((v) => v.taskType === liveTask) ? liveTask : scored[0].taskType;
   const ranked = scored.filter((v) => v.taskType === task);
   const byImprovement = ranked.every((v) => v.comparison && v.baseline?.method === ranked[0].baseline?.method);
+  // Scores made in different ways don't compare: then only those made like the newest one's.
+  const comparable = byImprovement ? ranked : ranked.filter((v) => isScoredAlike(v, ranked[0]));
   const rank = (v: Option): number => {
     if (byImprovement) return v.comparison?.improvement ?? -Infinity;
     if (!v.same_target) return 0; // Scores of different columns don't compare.
     return v.metrics.rmse !== undefined ? -v.metrics.rmse : v.metrics.accuracy ?? -Infinity;
   };
-  return ranked.reduce((top, v) => (rank(v) > rank(top) ? v : top));
+  return comparable.reduce((top, v) => (rank(v) > rank(top) ? v : top));
 }
 
 /** The last finished run failed, and no newer file has gone live since. */
