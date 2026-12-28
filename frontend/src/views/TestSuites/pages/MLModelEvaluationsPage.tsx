@@ -1,19 +1,16 @@
 import React, { useEffect, useMemo, useState } from "react";
 import { useQuery } from "@tanstack/react-query";
-import { toast } from "react-hot-toast";
-import { BarChart3, Loader2, Scale, Trash2 } from "lucide-react";
+import { BarChart3, Loader2, Scale, X } from "lucide-react";
 
 import { PageLayout } from "@/components/PageLayout";
 import { PageHeader } from "@/components/PageHeader";
 import { Badge } from "@/components/badge";
 import { Button } from "@/components/button";
 import { Checkbox } from "@/components/checkbox";
-import { ConfirmDialog } from "@/components/ConfirmDialog";
 import { Dialog, DialogContent, DialogHeader, DialogTitle } from "@/components/dialog";
 import { PageListSkeleton } from "@/components/skeletons";
 
 import {
-  deleteMLModel,
   getAllMLModels,
   getMLModel,
   getMLModelEvaluations,
@@ -145,8 +142,6 @@ const MLModelEvaluationsPage: React.FC = () => {
   const [rankings, setRankings] = useState<RankedModel[]>([]);
   const [isLoadingRankings, setIsLoadingRankings] = useState(false);
   const [rankingsError, setRankingsError] = useState<string | null>(null);
-  const [modelPendingDelete, setModelPendingDelete] = useState<MLModel | null>(null);
-  const [isDeleting, setIsDeleting] = useState(false);
   const [isCompareOpen, setIsCompareOpen] = useState(false);
 
   // Always re-read on opening: a run or a promotion may have changed it since.
@@ -261,23 +256,6 @@ const MLModelEvaluationsPage: React.FC = () => {
     setSelectedIds((prev) =>
       prev.includes(modelId) ? prev.filter((id) => id !== modelId) : [...prev, modelId]
     );
-  };
-
-  const handleDelete = async () => {
-    if (!modelPendingDelete) return;
-    setIsDeleting(true);
-    try {
-      await deleteMLModel(modelPendingDelete.id);
-      setModels((prev) => prev.filter((m) => m.id !== modelPendingDelete.id));
-      setSelectedIds((prev) => prev.filter((id) => id !== modelPendingDelete.id));
-      setRankings((prev) => prev.filter((r) => r.model.id !== modelPendingDelete.id));
-      if (result?.model.id === modelPendingDelete.id) setResult(null);
-      setModelPendingDelete(null);
-    } catch {
-      toast.error("Failed to delete ML model.");
-    } finally {
-      setIsDeleting(false);
-    }
   };
 
   const handleEvaluate = async () => {
@@ -448,7 +426,6 @@ const MLModelEvaluationsPage: React.FC = () => {
               evaluations={evaluations}
               selectedIds={selectedIds}
               onToggle={toggleSelected}
-              onDelete={setModelPendingDelete}
             />
           </>
         ) : (
@@ -461,7 +438,6 @@ const MLModelEvaluationsPage: React.FC = () => {
                   <th className="px-6 py-3 font-medium">Type</th>
                   <th className="px-6 py-3 font-medium">Target variable</th>
                   <th className="px-6 py-3 font-medium">Features</th>
-                  <th className="px-6 py-3 font-medium w-10" />
                 </tr>
               </thead>
               <tbody className="divide-y divide-border">
@@ -484,16 +460,6 @@ const MLModelEvaluationsPage: React.FC = () => {
                     </td>
                     <td className="px-6 py-4 text-muted-foreground">{model.target_variable}</td>
                     <td className="px-6 py-4 text-muted-foreground">{model.features?.length ?? 0}</td>
-                    <td className="px-6 py-4" onClick={(e) => e.stopPropagation()}>
-                      <Button
-                        variant="ghost"
-                        size="icon"
-                        aria-label={`Delete ${model.name}`}
-                        onClick={() => setModelPendingDelete(model)}
-                      >
-                        <Trash2 className="h-4 w-4 text-destructive" />
-                      </Button>
-                    </td>
                   </tr>
                 ))}
               </tbody>
@@ -525,6 +491,19 @@ const MLModelEvaluationsPage: React.FC = () => {
               const rating = getQualityRating(result.taskType, result.metrics);
               return rating ? <QualityBadge label={rating.label} /> : null;
             })()}
+            {gradeByBaseline && (
+              <Button
+                type="button"
+                variant="ghost"
+                size="icon"
+                className="ml-auto h-7 w-7 shrink-0"
+                title="Clear results"
+                aria-label="Clear results"
+                onClick={() => setResult(null)}
+              >
+                <X className="h-4 w-4" />
+              </Button>
+            )}
           </div>
 
           {gradeByBaseline && result.baseline && (() => {
@@ -576,17 +555,6 @@ const MLModelEvaluationsPage: React.FC = () => {
           )}
         </div>
       )}
-
-      <ConfirmDialog
-        isOpen={!!modelPendingDelete}
-        onOpenChange={(open) => {
-          if (!open) setModelPendingDelete(null);
-        }}
-        onConfirm={handleDelete}
-        isInProgress={isDeleting}
-        itemName={modelPendingDelete?.name ?? ""}
-        title="Delete ML model"
-      />
 
       <CompareModelsDialog
         isOpen={isCompareOpen}
