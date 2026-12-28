@@ -92,6 +92,15 @@ export function extractStoredMetrics(
 export const isCrossValidated = ({ scoring }: Pick<ModelEvaluationMetrics, 'scoring'>): boolean =>
   scoring?.method === 'cross_validation';
 
+/** Whether two sets of scores were made the same way. Older cross-validation scores had their
+ * preparation learned from every row, so they read a little higher than ones prepared per fold. */
+export const isScoredAlike = (
+  one: Pick<ModelEvaluationMetrics, 'scoring'>,
+  other: Pick<ModelEvaluationMetrics, 'scoring'>
+): boolean =>
+  isCrossValidated(one) === isCrossValidated(other) &&
+  (one.scoring?.prepared_per_fold === true) === (other.scoring?.prepared_per_fold === true);
+
 export async function getModelEvaluationMetrics(model: MLModel): Promise<ModelEvaluationMetrics> {
   const stored = extractStoredMetrics(model.training_metrics);
   // Any stored value is final: an empty object means the model's current file has
