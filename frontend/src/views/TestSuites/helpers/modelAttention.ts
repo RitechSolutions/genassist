@@ -27,6 +27,8 @@ export interface ModelEvaluation extends ModelEvaluationMetrics {
   knownSince: string | null;
   /** Most serious first; empty when nothing needs attention. */
   attention: AttentionReason[];
+  /** The candidate to compare with the live version (GEN-102); null without one or the other. */
+  candidateToCompare: number | null;
 }
 
 const count = (n: number, unit: string) => `${n} ${unit}${n === 1 ? "" : "s"}`;
@@ -54,7 +56,7 @@ export function describeModelAge(
   return daysSince(knownSince, now) > 0 ? `At least ${formatModelAge(knownSince, now)}` : "Training date unknown";
 }
 
-interface Scored extends ModelEvaluationMetrics {
+export interface Scored extends ModelEvaluationMetrics {
   comparison: BaselineComparison | null;
 }
 
@@ -74,7 +76,7 @@ interface Option extends Scored {
  * one's own baseline, as they can be validated on different rows; by the scores
  * themselves when the baselines are missing or were made in different ways.
  */
-function scoresWorse(one: Scored, other: Scored, sameTarget: boolean): boolean {
+export function scoresWorse(one: Scored, other: Scored, sameTarget: boolean): boolean {
   if (one.taskType !== other.taskType) return false;
   if (one.comparison && other.comparison && one.baseline?.method === other.baseline?.method) {
     return one.comparison.improvement < other.comparison.improvement;
@@ -212,7 +214,20 @@ export function evaluateModel(source: MLModelEvaluation, now: Date = new Date())
     addWarning(`v${candidate} is waiting for review`, "Compare it with the live version.");
   }
 
-  return { ...scores, liveVersion, comparison, trainedAt, knownSince, attention: [...serious, ...warnings] };
+  // The one named above, or else the newest: one that scores worse can still be looked at.
+  const newestCandidate = source.other_versions.find((v) => v.is_candidate)?.version_number;
+  const named = withBaseline?.is_candidate ? withBaseline.version_number : candidate;
+  const candidateToCompare = liveVersion !== null ? named ?? newestCandidate ?? null : null;
+
+  return {
+    ...scores,
+    liveVersion,
+    comparison,
+    trainedAt,
+    knownSince,
+    attention: [...serious, ...warnings],
+    candidateToCompare,
+  };
 }
 
 /** For sorting: models with a serious reason first, then warnings, then the rest. */

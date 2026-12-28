@@ -36,6 +36,8 @@ import {
   describeBaseline,
 } from "@/views/TestSuites/helpers/baselineGrade";
 import { BaselineGradeBadge } from "@/views/TestSuites/components/BaselineGradeBadge";
+import { CompareWithLiveDialog } from "@/views/TestSuites/components/CompareWithLiveDialog";
+import { NewComparisonDialog } from "@/views/TestSuites/components/NewComparisonDialog";
 import { ModelEvaluationsTable } from "@/views/TestSuites/components/ModelEvaluationsTable";
 import { evaluateModel } from "@/views/TestSuites/helpers/modelAttention";
 import { useFeatureFlagVisible } from "@/components/featureFlag";
@@ -132,7 +134,8 @@ function ModelGrade({ byBaseline, entry }: { byBaseline: boolean; entry: Compare
 
 const MLModelEvaluationsPage: React.FC = () => {
   // GEN-81: grade against a baseline instead of fixed R² bands. GEN-101: also
-  // show one evaluation per model instead of the rankings and the model list.
+  // show one evaluation per model instead of the rankings and the model list. GEN-102:
+  // compare a model's candidate with its live version, and models only in New comparison.
   const gradeByBaseline = useFeatureFlagVisible(FeatureFlags.WORKFLOW.ML_REDESIGN);
   const [models, setModels] = useState<MLModel[]>([]);
   const [isLoading, setIsLoading] = useState(true);
@@ -148,6 +151,9 @@ const MLModelEvaluationsPage: React.FC = () => {
   const [modelPendingDelete, setModelPendingDelete] = useState<MLModel | null>(null);
   const [isDeleting, setIsDeleting] = useState(false);
   const [isCompareOpen, setIsCompareOpen] = useState(false);
+  const [isNewComparisonOpen, setIsNewComparisonOpen] = useState(false);
+  const [comparedIds, setComparedIds] = useState<string[]>([]);
+  const [versionsCompared, setVersionsCompared] = useState<{ model: MLModel; candidateNumber: number } | null>(null);
 
   // Always re-read on opening: a run or a promotion may have changed it since.
   const evaluationsQuery = useQuery({
@@ -258,9 +264,11 @@ const MLModelEvaluationsPage: React.FC = () => {
   }, [models, searchQuery]);
 
   const toggleSelected = (modelId: string) => {
-    setSelectedIds((prev) =>
-      prev.includes(modelId) ? prev.filter((id) => id !== modelId) : [...prev, modelId]
-    );
+    setSelectedIds((prev) => {
+      if (prev.includes(modelId)) return prev.filter((id) => id !== modelId);
+      // With the switch on, a selection is only for Evaluate, which takes one model.
+      return gradeByBaseline ? [modelId] : [...prev, modelId];
+    });
   };
 
   const handleDelete = async () => {
@@ -388,11 +396,11 @@ const MLModelEvaluationsPage: React.FC = () => {
         <div className="flex items-center gap-2">
           <Button
             variant="outline"
-            onClick={() => setIsCompareOpen(true)}
-            disabled={selectedIds.length < 2 || (gradeByBaseline && !evaluations)}
+            onClick={() => (gradeByBaseline ? setIsNewComparisonOpen(true) : setIsCompareOpen(true))}
+            disabled={gradeByBaseline ? models.length < 2 || !evaluations : selectedIds.length < 2}
           >
             <Scale className="h-4 w-4 mr-2" />
-            Compare models
+            {gradeByBaseline ? "New comparison" : "Compare models"}
           </Button>
           <Button onClick={handleEvaluate} disabled={selectedIds.length !== 1 || isEvaluating}>
             {isEvaluating ? (
@@ -449,6 +457,11 @@ const MLModelEvaluationsPage: React.FC = () => {
               selectedIds={selectedIds}
               onToggle={toggleSelected}
               onDelete={setModelPendingDelete}
+              onCompare={(model, candidateNumber) => {
+                setVersionsCompared({ model, candidateNumber });
+                // The dialog re-reads the versions, so the evaluation has to be as new.
+                void evaluationsQuery.refetch();
+              }}
             />
           </>
         ) : (
@@ -591,10 +604,31 @@ const MLModelEvaluationsPage: React.FC = () => {
       <CompareModelsDialog
         isOpen={isCompareOpen}
         onOpenChange={setIsCompareOpen}
-        models={models.filter((m) => selectedIds.includes(m.id))}
+        models={models.filter((m) => (gradeByBaseline ? comparedIds : selectedIds).includes(m.id))}
         rankings={compared}
         gradeByBaseline={gradeByBaseline}
       />
+
+      {gradeByBaseline && (
+        <>
+          <NewComparisonDialog
+            isOpen={isNewComparisonOpen}
+            onOpenChange={setIsNewComparisonOpen}
+            models={models}
+            onCompare={(modelIds) => {
+              setComparedIds(modelIds);
+              setIsNewComparisonOpen(false);
+              setIsCompareOpen(true);
+            }}
+          />
+          <CompareWithLiveDialog
+            model={versionsCompared?.model ?? null}
+            candidateNumber={versionsCompared?.candidateNumber ?? null}
+            evaluation={evaluationsQuery.data?.find((e) => e.model_id === versionsCompared?.model.id)}
+            onClose={() => setVersionsCompared(null)}
+          />
+        </>
+      )}
     </PageLayout>
   );
 };
