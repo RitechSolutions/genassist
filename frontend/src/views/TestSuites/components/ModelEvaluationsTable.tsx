@@ -1,9 +1,8 @@
 import React from "react";
-import { AlertTriangle, CheckCircle2, CircleAlert, Trash2 } from "lucide-react";
+import { AlertTriangle, CheckCircle2, CircleAlert } from "lucide-react";
 import { Link } from "react-router-dom";
 
 import { Badge } from "@/components/badge";
-import { Button } from "@/components/button";
 import { Checkbox } from "@/components/checkbox";
 import { Skeleton } from "@/components/skeleton";
 import { usePermissions } from "@/context/PermissionContext";
@@ -20,7 +19,6 @@ interface Props {
   evaluations: Map<string, ModelEvaluation> | undefined;
   selectedIds: string[];
   onToggle: (modelId: string) => void;
-  onDelete: (model: MLModel) => void;
 }
 
 /** One evaluation per model, those needing attention first (GEN-101). */
@@ -29,7 +27,6 @@ export const ModelEvaluationsTable: React.FC<Props> = ({
   evaluations,
   selectedIds,
   onToggle,
-  onDelete,
 }) => {
   // The model page needs the edit permission; this page only needs read.
   const permissions = usePermissions();
@@ -49,7 +46,6 @@ export const ModelEvaluationsTable: React.FC<Props> = ({
             <th className="px-6 py-3 font-medium">Score against baseline</th>
             <th className="px-6 py-3 font-medium">Age</th>
             <th className="px-6 py-3 font-medium">Needs attention</th>
-            <th className="px-6 py-3 font-medium w-10" />
           </tr>
         </thead>
         <tbody className="divide-y divide-border">
@@ -83,11 +79,6 @@ export const ModelEvaluationsTable: React.FC<Props> = ({
                   )}
                 </td>
               )}
-              <td className="px-6 py-4">
-                <Button variant="ghost" size="icon" aria-label={`Delete ${model.name}`} onClick={() => onDelete(model)}>
-                  <Trash2 className="h-4 w-4 text-destructive" />
-                </Button>
-              </td>
             </tr>
           ))}
         </tbody>
