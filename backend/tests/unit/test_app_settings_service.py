@@ -9,6 +9,7 @@ from app.schemas.app_settings import AppSettingsCreate, AppSettingsUpdate
 from app.schemas.dynamic_form_schemas import APP_SETTINGS_SCHEMAS_DICT
 from app.core.exceptions.exception_classes import AppException
 from app.core.exceptions.error_messages import ErrorKey
+from app.core.utils.encryption_utils import decrypt_key, encrypt_key
 from app.db.models.app_settings import AppSettingsModel
 
 
@@ -153,3 +154,46 @@ async def test_schemas_list_this_workspaces_agents_only():
     assert _agent_options(first) == [{"label": "Billing Assistant", "value": str(billing)}]
     assert _agent_options(second) == [{"label": "Returns Helper", "value": str(returns)}]
     assert _agent_options(APP_SETTINGS_SCHEMAS_DICT) == []
+
+
+def _slack_row(**fields):
+    now = datetime.now()
+    return SimpleNamespace(**{"id": uuid4(), "name": "Slack", "type": "Slack", "description": None, "is_active": 1,
+                              "created_at": now, "updated_at": now, **fields})
+
+
+@pytest.mark.asyncio
+async def test_saving_a_slack_setting_stores_no_readable_secret(app_settings_service, mock_repository):
+    mock_repository.get_by_type_and_name.return_value = None
+    mock_repository.create.side_effect = lambda dto: _slack_row(values=dto.values)
+
+    await app_settings_service.create(AppSettingsCreate(
+        name="Slack", type="Slack", is_active=1,
+        values={"slack_bot_token": "xoxb-test", "slack_signing_secret": "sign-test"}))
+
+    stored = mock_repository.create.await_args.args[0].values
+    assert all(value.startswith("gAAAAA") for value in stored.values())
+    assert {key: decrypt_key(value) for key, value in stored.items()} == {
+        "slack_bot_token": "xoxb-test", "slack_signing_secret": "sign-test"}
+
+
+@pytest.mark.asyncio
+async def test_saving_a_slack_setting_unchanged_keeps_the_same_value(app_settings_service, mock_repository):
+    values = {"slack_bot_token": encrypt_key("xoxb-test"), "slack_signing_secret": encrypt_key("sign-test")}
+    mock_repository.get_by_id.return_value = _slack_row(values=values)
+    mock_repository.update.side_effect = lambda id, dto: _slack_row(values=dto.values)
+
+    await app_settings_service.update(uuid4(), AppSettingsUpdate(values=dict(values)))
+
+    assert mock_repository.update.await_args.args[1].values == values
+
+
+@pytest.mark.asyncio
+async def test_a_slack_setting_saves_without_a_signing_secret(app_settings_service, mock_repository):
+    mock_repository.get_by_type_and_name.return_value = None
+    mock_repository.create.side_effect = lambda dto: _slack_row(values=dto.values)
+
+    await app_settings_service.create(AppSettingsCreate(
+        name="Slack", type="Slack", is_active=1, values={"slack_bot_token": "xoxb-test"}))
+
+    assert list(mock_repository.create.await_args.args[0].values) == ["slack_bot_token"]

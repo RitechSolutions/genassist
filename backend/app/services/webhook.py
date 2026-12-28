@@ -325,17 +325,13 @@ class WebhookService:
         app_settings_values = (
             app_settings.values if isinstance(app_settings.values, dict) else {}
         )
-        if (
-            not app_settings_values
-            or not app_settings_values.get("slack_signing_secret")
-            or not app_settings_values.get("slack_bot_token")
-        ):
+        slack_signing_secret = decrypt_key(str(app_settings_values.get("slack_signing_secret") or ""))
+        slack_bot_token = decrypt_key(str(app_settings_values.get("slack_bot_token") or ""))
+        if not slack_signing_secret.strip() or not slack_bot_token.strip():
             raise HTTPException(
                 status_code=500,
                 detail="Slack parameters incorrect or not set! Integrations->variables",
             )
-        slack_signing_secret = str(app_settings_values.get("slack_signing_secret", ""))
-        slack_bot_token = str(app_settings_values.get("slack_bot_token", ""))
 
         if not verify_slack_request(
             payload, x_slack_signature, x_slack_request_timestamp, slack_signing_secret
