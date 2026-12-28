@@ -13,6 +13,9 @@ from .base import (
     convert_typed_schemas_to_dict,
 )
 
+CONVERSATION_ALERTS_TYPE = "ConversationAlerts"
+DEFAULT_HOSTILITY_LIMIT = 50
+
 # Define field schemas for each integration type
 APP_SETTINGS_SCHEMAS: Dict[str, TypeSchema] = {
     "Zendesk": TypeSchema(
@@ -360,6 +363,59 @@ APP_SETTINGS_SCHEMAS: Dict[str, TypeSchema] = {
                 required=False,
                 placeholder="https://genassist.example.com",
                 description="Where people open GenAssist, so an alert links to the model's page. Left empty, the alert names the model only.",
+                encrypted=False,
+            ),
+        ],
+    ),
+    CONVERSATION_ALERTS_TYPE: TypeSchema(
+        name="Conversation Alerts",
+        fields=[
+            FieldSchema(
+                name="agent_id",
+                label="Agent",
+                type="select",
+                required=True,
+                description="Only chats with this agent send alerts.",
+                encrypted=False,
+                options=[],
+            ),
+            FieldSchema(
+                name="hostility_limit",
+                label="Hostility limit",
+                type="number",
+                required=False,
+                description="A chat alerts when its hostility score reaches this value, from 1 to 100.",
+                default=DEFAULT_HOSTILITY_LIMIT,
+                min=1,
+                max=100,
+                step=1,
+                encrypted=False,
+            ),
+            FieldSchema(
+                name="slack_channel",
+                label="Slack channel",
+                type="text",
+                required=False,
+                placeholder="#support-alerts or C0123456789",
+                description="Channel (or a person's email for a direct message) posted to by the active Slack setting's bot. Invite the bot to the channel.",
+                encrypted=False,
+            ),
+            FieldSchema(
+                name="email_recipients",
+                label="Email recipients",
+                type="text",
+                required=False,
+                placeholder="lead@example.com, support@example.com",
+                description="Addresses emailed for each alert, separated by commas. Needs SMTP set up and email sending switched on for this installation.",
+                encrypted=False,
+            ),
+            FieldSchema(
+                name="app_link",
+                label="Web app address",
+                type="text",
+                required=True,
+                placeholder="https://genassist.example.com",
+                description="Where people open GenAssist, so an alert links to the chat.",
                 encrypted=False,
             ),
         ],

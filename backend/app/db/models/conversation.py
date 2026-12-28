@@ -128,6 +128,9 @@ class ConversationModel(Base, GroupScopedMixin):
         DateTime(timezone=True), nullable=True
     )
     analysis_last_error: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
+    hostility_alerted_at: Mapped[Optional[datetime.datetime]] = mapped_column(
+        DateTime(timezone=True), nullable=True
+    )
     custom_attributes: Mapped[Optional[dict]] = mapped_column(JSONB, nullable=True)
     pii_redacted_at: Mapped[Optional[datetime.datetime]] = mapped_column(
         DateTime(timezone=True), nullable=True

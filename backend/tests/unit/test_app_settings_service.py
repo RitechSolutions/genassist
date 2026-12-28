@@ -1,10 +1,12 @@
 import pytest
-from unittest.mock import AsyncMock, create_autospec
+from types import SimpleNamespace
+from unittest.mock import AsyncMock, create_autospec, patch
 from uuid import uuid4
 from datetime import datetime
 from app.services.app_settings import AppSettingsService
 from app.repositories.app_settings import AppSettingsRepository
 from app.schemas.app_settings import AppSettingsCreate, AppSettingsUpdate
+from app.schemas.dynamic_form_schemas import APP_SETTINGS_SCHEMAS_DICT
 from app.core.exceptions.exception_classes import AppException
 from app.core.exceptions.error_messages import ErrorKey
 from app.db.models.app_settings import AppSettingsModel
@@ -131,3 +133,23 @@ async def test_delete_app_setting(app_settings_service, mock_repository):
     await app_settings_service.delete(setting_id)
 
     mock_repository.delete.assert_called_once_with(setting_id)
+
+
+def _agent_options(schemas):
+    return next(f for f in schemas["ConversationAlerts"]["fields"] if f["name"] == "agent_id")["options"]
+
+
+@pytest.mark.asyncio
+async def test_schemas_list_this_workspaces_agents_only():
+    billing, returns = uuid4(), uuid4()
+    service = AppSettingsService(SimpleNamespace(db=object()))
+    with patch("app.services.app_settings.AgentRepository") as agent_repository:
+        agent_repository.return_value.get_names = AsyncMock(
+            side_effect=[[(billing, "Billing Assistant")], [(returns, "Returns Helper")]]
+        )
+        first = await service.get_schemas()
+        second = await service.get_schemas()
+
+    assert _agent_options(first) == [{"label": "Billing Assistant", "value": str(billing)}]
+    assert _agent_options(second) == [{"label": "Returns Helper", "value": str(returns)}]
+    assert _agent_options(APP_SETTINGS_SCHEMAS_DICT) == []

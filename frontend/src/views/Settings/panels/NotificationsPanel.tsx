@@ -7,8 +7,9 @@ import { SectionTitle } from "@/components/Heading"
 import { Switch } from "@/components/switch"
 import { useNotificationAdminTargeting } from "@/hooks/useNotificationAdminTargeting"
 import { useNotificationUserSettings } from "@/hooks/useNotificationUserSettings"
-import { currentUserIsAdmin } from "@/services/auth"
+import { currentUserIsAdmin, hasPermission } from "@/services/auth"
 import type { NotificationTypeTargeting } from "@/services/notificationAdminTargeting"
+import { HostileChatAlertsCard } from "@/views/Settings/components/HostileChatAlertsCard"
 import {
   NotificationAudienceDialog,
   type NotificationAudienceTypeKey,
@@ -24,6 +25,10 @@ export function NotificationsPanel({ variant = "page" }: { variant?: PanelVarian
   const { settings, setSetting, isLoading, isSaving } =
     useNotificationUserSettings()
   const isAdmin = currentUserIsAdmin()
+  const canManageAppSettings =
+    hasPermission("read:app_settings") &&
+    hasPermission("create:app_settings") &&
+    hasPermission("update:app_settings")
   const [audienceTypeKey, setAudienceTypeKey] =
     useState<NotificationAudienceTypeKey | null>(null)
 
@@ -236,6 +241,8 @@ export function NotificationsPanel({ variant = "page" }: { variant?: PanelVarian
           ) : null}
         </div>
       </Card>
+
+      {canManageAppSettings ? <HostileChatAlertsCard /> : null}
 
       <NotificationAudienceDialog
         isOpen={audienceTypeKey !== null}

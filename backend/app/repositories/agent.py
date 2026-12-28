@@ -121,6 +121,12 @@ class AgentRepository(DbRepository[AgentModel]):
         result = await self.db.execute(stmt)
         return result.first() is not None
 
+    async def get_names(self) -> list[tuple[UUID, str]]:
+        result = await self.db.execute(
+            select(AgentModel.id, AgentModel.name).where(AgentModel.is_deleted == 0).order_by(AgentModel.name)
+        )
+        return [tuple(row) for row in result.all()]
+
     async def get_list_paginated(
         self, filter_obj: BaseFilterModel, is_system: bool | None = None
     ) -> Tuple[list[AgentModel], int]:

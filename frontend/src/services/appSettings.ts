@@ -140,6 +140,47 @@ export const updateSecuritySettings = async (settings: SecuritySettings): Promis
   }
 };
 
+export const CONVERSATION_ALERTS_TYPE = "ConversationAlerts";
+
+export interface ConversationAlertsSettings {
+  id?: string;
+  is_active: number;
+  values: {
+    agent_id: string;
+    hostility_limit?: number;
+    slack_channel: string;
+    email_recipients: string;
+  };
+}
+
+const newestSetting = (rows: AppSetting[]): AppSetting | undefined =>
+  rows.reduce<AppSetting | undefined>(
+    (newest, row) => (newest && (newest.updated_at ?? "") >= (row.updated_at ?? "") ? newest : row),
+    undefined,
+  );
+
+export const getConversationAlertsSettings = async (): Promise<ConversationAlertsSettings | null> => {
+  const rows = (await getAllAppSettings()).filter((s) => s.type === CONVERSATION_ALERTS_TYPE);
+  const row = newestSetting(rows.filter((s) => s.is_active === 1)) ?? newestSetting(rows);
+  return row ? (row as unknown as ConversationAlertsSettings) : null;
+};
+
+export const saveConversationAlertsSettings = async (
+  settings: ConversationAlertsSettings,
+): Promise<ConversationAlertsSettings> => {
+  const values = { ...settings.values, app_link: window.location.origin };
+  const saved = settings.id
+    ? await updateAppSetting(settings.id, { values, is_active: settings.is_active })
+    : await createAppSetting({
+        name: "Hostile chat alerts",
+        type: CONVERSATION_ALERTS_TYPE,
+        values,
+        description: "Slack and email alerts for hostile chats",
+        is_active: settings.is_active,
+      });
+  return saved as unknown as ConversationAlertsSettings;
+};
+
 export const updateFileManagerSettings = async (settings: FileManagerSettings): Promise<void> => {
   const requestData = {
     name: settings.name,

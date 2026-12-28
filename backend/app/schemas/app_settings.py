@@ -5,7 +5,7 @@ from datetime import datetime
 
 AppSettingsType = Literal["Zendesk", "WhatsApp",
                           "Gmail", "Microsoft", "Slack", "Jira", "Salesforce", "FileManagerSettings", "Security",
-                          "MLRunAlerts", "Other"]
+                          "MLRunAlerts", "ConversationAlerts", "Other"]
 
 
 class AppSettingsBase(BaseModel):

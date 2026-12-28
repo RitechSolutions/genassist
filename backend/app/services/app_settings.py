@@ -1,8 +1,10 @@
+import copy
 from typing import List, Optional, Dict, Any
 from uuid import UUID
 from injector import inject
 import logging
 
+from app.repositories.agent import AgentRepository
 from app.repositories.app_settings import AppSettingsRepository
 from app.schemas.app_settings import (
     AppSettingsCreate,
@@ -14,6 +16,7 @@ from app.schemas.dynamic_form_schemas import (
     get_encrypted_fields_for_type,
     APP_SETTINGS_SCHEMAS_DICT,
 )
+from app.schemas.dynamic_form_schemas.app_settings_schemas import CONVERSATION_ALERTS_TYPE
 from app.core.exceptions.exception_classes import AppException
 from app.core.exceptions.error_messages import ErrorKey
 from app.core.utils.encryption_utils import encrypt_key, decrypt_key
@@ -279,4 +282,9 @@ class AppSettingsService:
 
     async def get_schemas(self) -> Dict[str, Any]:
         """Get all field schemas for frontend."""
-        return APP_SETTINGS_SCHEMAS_DICT
+        schemas = copy.deepcopy(APP_SETTINGS_SCHEMAS_DICT)
+        agents = await AgentRepository(self.repo.db).get_names()
+        for field in schemas[CONVERSATION_ALERTS_TYPE]["fields"]:
+            if field["name"] == "agent_id":
+                field["options"] = [{"label": name, "value": str(agent_id)} for agent_id, name in agents]
+        return schemas

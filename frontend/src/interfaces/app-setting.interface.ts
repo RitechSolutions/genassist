@@ -14,6 +14,7 @@ export interface AppSetting {
     | "FileManagerSettings"
     | "Security"
     | "MLRunAlerts"
+    | "ConversationAlerts"
     | "Other";
   values: Record<string, FieldValue>;
   description?: string;
