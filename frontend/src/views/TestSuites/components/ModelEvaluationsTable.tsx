@@ -1,15 +1,15 @@
 import React from "react";
-import { AlertTriangle, CheckCircle2, CircleAlert, Trash2 } from "lucide-react";
+import { AlertTriangle, CheckCircle2, CircleAlert, Scale, Trash2 } from "lucide-react";
 import { Link } from "react-router-dom";
 
 import { Badge } from "@/components/badge";
 import { Button } from "@/components/button";
 import { Checkbox } from "@/components/checkbox";
 import { Skeleton } from "@/components/skeleton";
-import { usePermissions } from "@/context/PermissionContext";
 import { formatDateTime } from "@/helpers/utils";
 import type { MLModel } from "@/interfaces/ml-model.interface";
 import { modelTypeLabel } from "@/views/MLModels/helpers/modelTypes";
+import { useCanOpenModel } from "../hooks/useCanOpenModel";
 import { attentionRank, describeModelAge, ModelEvaluation } from "../helpers/modelAttention";
 import { isCrossValidated } from "../helpers/mlModelEvaluation";
 import { BaselineGradeBadge } from "./BaselineGradeBadge";
@@ -21,6 +21,8 @@ interface Props {
   selectedIds: string[];
   onToggle: (modelId: string) => void;
   onDelete: (model: MLModel) => void;
+  /** Compare the live version with a candidate (GEN-102). */
+  onCompare: (model: MLModel, candidateNumber: number) => void;
 }
 
 /** One evaluation per model, those needing attention first (GEN-101). */
@@ -30,10 +32,9 @@ export const ModelEvaluationsTable: React.FC<Props> = ({
   selectedIds,
   onToggle,
   onDelete,
+  onCompare,
 }) => {
-  // The model page needs the edit permission; this page only needs read.
-  const permissions = usePermissions();
-  const canOpenModel = permissions.includes("*") || permissions.includes("update:ml_model");
+  const canOpenModel = useCanOpenModel();
   const rows = models
     .map((model) => ({ model, evaluation: evaluations?.get(model.id) }))
     .sort((a, b) => (evaluations ? attentionRank(a.evaluation) - attentionRank(b.evaluation) : 0));
@@ -73,7 +74,7 @@ export const ModelEvaluationsTable: React.FC<Props> = ({
                 <div className="text-xs text-muted-foreground">{modelTypeLabel(model.model_type)}</div>
               </td>
               {evaluation ? (
-                <EvaluationCells evaluation={evaluation} />
+                <EvaluationCells evaluation={evaluation} onCompare={(candidate) => onCompare(model, candidate)} />
               ) : (
                 <td colSpan={4} className="px-6 py-4">
                   {evaluations ? (
@@ -96,8 +97,14 @@ export const ModelEvaluationsTable: React.FC<Props> = ({
   );
 };
 
-function EvaluationCells({ evaluation }: { evaluation: ModelEvaluation }) {
-  const { liveVersion, comparison, baseline, trainedAt, attention } = evaluation;
+function EvaluationCells({
+  evaluation,
+  onCompare,
+}: {
+  evaluation: ModelEvaluation;
+  onCompare: (candidateNumber: number) => void;
+}) {
+  const { liveVersion, comparison, baseline, trainedAt, attention, candidateToCompare } = evaluation;
   return (
     <>
       <td className="px-6 py-4">
@@ -105,6 +112,17 @@ function EvaluationCells({ evaluation }: { evaluation: ModelEvaluation }) {
           <Badge variant="secondary">v{liveVersion}</Badge>
         ) : (
           <span className="text-muted-foreground">None</span>
+        )}
+        {candidateToCompare !== null && (
+          <Button
+            variant="outline"
+            size="sm"
+            className="mt-2 flex whitespace-nowrap"
+            onClick={() => onCompare(candidateToCompare)}
+          >
+            <Scale className="mr-2 h-4 w-4" aria-hidden />
+            Compare with v{candidateToCompare}
+          </Button>
         )}
       </td>
       <td className="px-6 py-4">
