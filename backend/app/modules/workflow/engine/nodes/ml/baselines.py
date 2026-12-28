@@ -152,13 +152,15 @@ def score_baseline(
     row_dates: Optional[pd.Series] = None,
     val_row_ids: Optional[np.ndarray] = None,
     row_groups: Optional[pd.Series] = None,
+    only: Optional[np.ndarray] = None,
 ) -> Optional[Dict[str, Any]]:
     """The baseline's metrics on y_val, which baseline it is, and how much the
     model improved on it. y_train and y_val are in the units the model's
     metrics were computed in (class codes for classification, real units for
     regression). row_groups (by row id) matches "same time last week" within
     each group. When a time-based split still gets the average, "reason" says
-    why. None when there is nothing to score."""
+    why. With only (a mask over y_val), the same baseline is scored on just
+    those rows. None when there is nothing to score."""
     if y_val is None or len(y_val) == 0 or y_train is None or len(y_train) == 0:
         return None
 
@@ -192,6 +194,8 @@ def score_baseline(
                 else:
                     reason = REASON_LOW_COVERAGE
 
+    if only is not None:
+        y_val, predictions = np.asarray(y_val)[only], predictions[only]
     metrics = score_predictions(y_val, predictions, is_classification)
     return {
         "method": method,

@@ -10,11 +10,28 @@ import numpy as np
 import pandas as pd
 import pytest
 
+from app.core.config.settings import settings
 from app.core.exceptions.error_messages import ErrorKey
 from app.core.exceptions.exception_classes import AppException
 from app.modules.workflow.engine.nodes.ml import quality_gate as gate
+from app.modules.workflow.engine.nodes.ml.train_model_node import TrainModelNode
 from app.tasks.ml_model_pipeline_tasks import _quality_gate_input
 from tests.unit.test_register_trained_model_ratio_params import _make_node, _patch_dependencies
+
+
+@pytest.fixture(autouse=True)
+def any_improvement_on_any_rows(monkeypatch):
+    """These tests are about the comparison itself, on a few rows. The limits, and
+    leaving out rows a version was trained on, are in test_promotion_limits.py."""
+    monkeypatch.setattr(settings, "ML_PROMOTION_MIN_VALIDATION_ROWS", 1)
+    monkeypatch.setattr(settings, "ML_PROMOTION_MIN_RMSE_IMPROVEMENT", 0.0)
+    monkeypatch.setattr(settings, "ML_PROMOTION_MIN_ACCURACY_GAIN", 0.0)
+
+    async def every_row(self, live, ml_service, own_record, df, row_ids, *args):
+        return np.ones(len(row_ids), dtype=bool), np.arange(len(row_ids)), None
+
+    monkeypatch.setattr(TrainModelNode, "_rows_not_trained_on", every_row)
+
 
 REGRESSION = dict(is_classification=False, has_live_version=True, rows=10)
 
