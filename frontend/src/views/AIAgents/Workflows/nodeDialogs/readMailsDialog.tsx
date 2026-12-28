@@ -116,7 +116,7 @@ export const ReadMailsDialog: React.FC<ReadMailsDialogProps> = (props) => {
           />
         </div>
 
-        <div className="space-y-2">
+        <div className="space-y-2" data-field="dataSourceId">
           <Label>Gmail Data Source</Label>
           <Select
             value={values.dataSourceId?.toString() || "none"}

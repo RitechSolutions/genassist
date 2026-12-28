@@ -92,7 +92,7 @@ export const ToolDefinitionSection: React.FC<ToolDefinitionSectionProps> = ({
         />
       </div>
 
-      <div className="space-y-2">
+      <div className="space-y-2" data-field="description">
         <Label htmlFor="description">Description</Label>
         <RichTextarea
           id="description"

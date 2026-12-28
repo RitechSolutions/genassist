@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
-import { useNavigate } from "react-router-dom";
+import { useNavigate, useSearchParams } from "react-router-dom";
 import { toast } from "react-hot-toast";
 import { Plus, LayoutTemplate, ClipboardCheck } from "lucide-react";
 
@@ -9,40 +9,31 @@ import { Tabs, TabsList, TabsTrigger } from "@/components/tabs";
 import { Button } from "@/components/button";
 import { ListEmptyState } from "@/components/ListEmptyState";
 import { ConfirmDialog } from "@/components/ConfirmDialog";
-import {
-  Dialog,
-  DialogContent,
-  DialogDescription,
-  DialogFooter,
-  DialogHeader,
-  DialogTitle,
-} from "@/components/dialog";
-import { Textarea } from "@/components/ui/textarea";
-import { Label } from "@/components/label";
 import { cn } from "@/helpers/utils";
 import { extractErrorMessage } from "@/helpers/apiError";
 import { usePermissions } from "@/context/PermissionContext";
 import { currentTenantIsMaster, userHasPermission } from "@/services/auth";
 import { TemplateCard } from "../components/TemplateCard";
 import { FeaturedTemplate } from "../components/FeaturedTemplate";
+import { RejectTemplateDialog } from "../components/RejectTemplateDialog";
 import { UseTemplateDialog } from "../components/UseTemplateDialog";
-import { categoryColor } from "../templateMeta";
+import { categoryChips, categoryKey } from "../templateMeta";
+import { matchesSearch } from "../templateListing";
 import { templateActionAccess } from "../templateAccess";
 import { deleteConfirmation, withdrawConfirmation } from "../templateCopy";
 import { templatePath } from "../templateDetail";
+import { reviewPath, templatesTab, TemplatesTab } from "../templateReview";
 import {
-  approveTemplate,
   deleteTemplate,
   getReviewQueue,
   getTemplates,
   publishTemplate,
-  rejectTemplate,
   removeGlobalTemplate,
   unpublishTemplate,
 } from "@/services/templates";
 import { TemplateListItem } from "@/interfaces/template.interface";
 
-type Tab = "all" | "official" | "community" | "mine" | "review";
+type Tab = TemplatesTab;
 
 export default function TemplatesPage() {
   const navigate = useNavigate();
@@ -55,17 +46,17 @@ export default function TemplatesPage() {
   const [templates, setTemplates] = useState<TemplateListItem[]>([]);
   const [loading, setLoading] = useState(true);
   const [search, setSearch] = useState("");
-  const [tab, setTab] = useState<Tab>("all");
+  const [searchParams, setSearchParams] = useSearchParams();
+  const tab = templatesTab(searchParams.get("tab"), canApprove);
+  const setTab = (next: Tab) => setSearchParams(next === "all" ? {} : { tab: next }, { replace: true });
   const [selectedCats, setSelectedCats] = useState<Set<string>>(new Set());
 
   const [reviewItems, setReviewItems] = useState<TemplateListItem[]>([]);
   const [reviewLoading, setReviewLoading] = useState(false);
-  const [busyReviewId, setBusyReviewId] = useState<string | null>(null);
 
   const [publishTarget, setPublishTarget] = useState<TemplateListItem | null>(null);
   const [publishing, setPublishing] = useState(false);
   const [rejectTarget, setRejectTarget] = useState<TemplateListItem | null>(null);
-  const [rejectReason, setRejectReason] = useState("");
   const [removeTarget, setRemoveTarget] = useState<TemplateListItem | null>(null);
   const [removing, setRemoving] = useState(false);
   // The target stays set while its dialog closes, so the dialog's text doesn't change mid-animation.
@@ -107,30 +98,20 @@ export default function TemplatesPage() {
     if (tab === "review" && canApprove) loadReview();
   }, [tab, canApprove, loadReview]);
 
-  const categories = useMemo(() => {
-    const counts = new Map<string, number>();
-    for (const t of templates) {
-      if (t.category) counts.set(t.category, (counts.get(t.category) ?? 0) + 1);
-    }
-    return [...counts.entries()]
-      .map(([name, count]) => ({ name, count, color: categoryColor(name) }))
-      .sort((a, b) => b.count - a.count);
-  }, [templates]);
+  // One chip per category, whatever case each template saved it in.
+  const categories = useMemo(
+    () => categoryChips(templates.map((t) => t.category)),
+    [templates]
+  );
 
   const filtered = useMemo(() => {
-    const q = search.trim().toLowerCase();
     return templates.filter((t) => {
       if (tab === "official" && !t.is_official) return false;
       if (tab === "community" && !t.is_global) return false;
       if (tab === "mine" && (t.is_official || t.is_global)) return false;
-      if (selectedCats.size && !(t.category && selectedCats.has(t.category)))
+      if (selectedCats.size && !(t.category && selectedCats.has(categoryKey(t.category))))
         return false;
-      if (!q) return true;
-      return (
-        t.title.toLowerCase().includes(q) ||
-        (t.description || "").toLowerCase().includes(q) ||
-        (t.category || "").toLowerCase().includes(q)
-      );
+      return matchesSearch(t, search);
     });
   }, [templates, tab, selectedCats, search]);
 
@@ -150,11 +131,11 @@ export default function TemplatesPage() {
     (tab === "all" || tab === "mine") && selectedCats.size === 0 && !search.trim();
   const isSearchingOrFiltering = search.trim() !== "" || selectedCats.size > 0;
 
-  const toggleCat = (name: string) => {
+  const toggleCat = (key: string) => {
     setSelectedCats((prev) => {
       const next = new Set(prev);
-      if (next.has(name)) next.delete(name);
-      else next.add(name);
+      if (next.has(key)) next.delete(key);
+      else next.add(key);
       return next;
     });
   };
@@ -231,36 +212,6 @@ export default function TemplatesPage() {
     }
   };
 
-  const handleApprove = async (template: TemplateListItem) => {
-    setBusyReviewId(template.id);
-    try {
-      await approveTemplate(template.id);
-      toast.success(`"${template.title}" published to all tenants`);
-      loadReview();
-      loadTemplates();
-    } catch (err) {
-      toast.error(extractErrorMessage(err, "Failed to approve"));
-    } finally {
-      setBusyReviewId(null);
-    }
-  };
-
-  const confirmReject = async () => {
-    if (!rejectTarget) return;
-    setBusyReviewId(rejectTarget.id);
-    try {
-      await rejectTemplate(rejectTarget.id, rejectReason.trim() || undefined);
-      toast.success("Template rejected");
-      setRejectTarget(null);
-      setRejectReason("");
-      loadReview();
-    } catch (err) {
-      toast.error(extractErrorMessage(err, "Failed to reject"));
-    } finally {
-      setBusyReviewId(null);
-    }
-  };
-
   const deleteCopy = deleteConfirmation(deleteTarget ?? {});
   const withdrawCopy = withdrawConfirmation(withdrawTarget ?? {});
 
@@ -298,12 +249,12 @@ export default function TemplatesPage() {
         {tab !== "review" && categories.length > 0 && (
           <div className="flex flex-wrap gap-2">
             {categories.map((c) => {
-              const active = selectedCats.has(c.name);
+              const active = selectedCats.has(c.key);
               return (
                 <button
-                  key={c.name}
+                  key={c.key}
                   type="button"
-                  onClick={() => toggleCat(c.name)}
+                  onClick={() => toggleCat(c.key)}
                   aria-pressed={active}
                   style={{
                     ["--cat" as string]: c.color,
@@ -359,9 +310,8 @@ export default function TemplatesPage() {
                 <TemplateCard
                   key={t.id}
                   template={t}
-                  onApprove={handleApprove}
+                  href={reviewPath(t.id)}
                   onReject={setRejectTarget}
-                  busy={busyReviewId === t.id}
                 />
               ))}
             </div>
@@ -512,55 +462,14 @@ export default function TemplatesPage() {
         itemName={removeTarget?.title}
       />
 
-      <Dialog
-        open={!!rejectTarget}
-        onOpenChange={(open) => {
-          if (!open) {
-            setRejectTarget(null);
-            setRejectReason("");
-          }
+      <RejectTemplateDialog
+        template={rejectTarget}
+        onClose={() => setRejectTarget(null)}
+        onRejected={() => {
+          setRejectTarget(null);
+          loadReview();
         }}
-      >
-        <DialogContent>
-          <DialogHeader>
-            <DialogTitle>Reject template</DialogTitle>
-            <DialogDescription>
-              Optionally tell the author why “{rejectTarget?.title}” wasn&apos;t
-              approved.
-            </DialogDescription>
-          </DialogHeader>
-          <div className="space-y-1">
-            <Label htmlFor="reject-reason">Reason (optional)</Label>
-            <Textarea
-              id="reject-reason"
-              size="description"
-              value={rejectReason}
-              onChange={(e) => setRejectReason(e.target.value)}
-              placeholder="e.g. Duplicates an existing template."
-              maxLength={500}
-            />
-          </div>
-          <DialogFooter className="mt-6">
-            <Button
-              variant="outline"
-              onClick={() => {
-                setRejectTarget(null);
-                setRejectReason("");
-              }}
-              disabled={busyReviewId === rejectTarget?.id}
-            >
-              Cancel
-            </Button>
-            <Button
-              variant="destructive"
-              onClick={confirmReject}
-              disabled={busyReviewId === rejectTarget?.id}
-            >
-              Reject
-            </Button>
-          </DialogFooter>
-        </DialogContent>
-      </Dialog>
+      />
 
       <UseTemplateDialog template={useTarget} onClose={() => setUseTarget(null)} />
     </PageLayout>

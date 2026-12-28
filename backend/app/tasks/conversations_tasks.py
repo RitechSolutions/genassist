@@ -4,6 +4,8 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.dependencies.injector import injector
 from datetime import datetime, timedelta, timezone
 import logging
+from uuid import UUID
+from app.db.seed.seed_data_config import seed_test_data
 from app.services.conversations import ConversationService
 from app.core.config.settings import settings
 from app.tasks.base import run_async_in_celery
@@ -52,6 +54,7 @@ async def backfill_missing_conversation_analyses_async():
         max_attempts=max_attempts,
         max_age_days=settings.CONVERSATION_ANALYSIS_BACKFILL_MAX_AGE_DAYS,
         retry_delay_minutes=settings.CONVERSATION_ANALYSIS_BACKFILL_RETRY_DELAY_MINUTES,
+        default_analyst_id=UUID(seed_test_data.llm_analyst_kpi_analyzer_id),
     )
     if not conversations:
         return None

@@ -4,6 +4,7 @@ import {
   DialogHeader,
   DialogTitle,
 } from "@/components/dialog";
+import type { FinalizeConversationResult } from "@/interfaces/liveConversation.interface";
 import { Transcript } from "@/interfaces/transcript.interface";
 import { ConversationsWorkspace } from "@/views/Transcripts/components/workspace/ConversationsWorkspace";
 
@@ -20,7 +21,7 @@ interface Props {
   onTakeOver: (transcriptId: string) => Promise<boolean>;
   refetchConversations: () => void;
   /** Awaited once a conversation is finalized — the dialog only lists running ones. */
-  onConversationFinalized?: (transcriptId: string) => void | Promise<void>;
+  onConversationFinalized?: (transcriptId: string, result: FinalizeConversationResult) => void | Promise<void>;
 }
 
 /**

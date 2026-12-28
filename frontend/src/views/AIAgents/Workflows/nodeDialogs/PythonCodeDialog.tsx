@@ -87,7 +87,7 @@ export const PythonCodeDialog: React.FC<PythonCodeDialogProps> = (props) => {
             className="break-all w-full"
           />
         </div>
-        <div className="space-y-2">
+        <div className="space-y-2" data-field="code">
           <div className="flex justify-between items-center">
             <Label>Python Code</Label>
             <div className="flex gap-2">

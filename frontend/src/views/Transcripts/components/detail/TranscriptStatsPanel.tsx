@@ -1,4 +1,4 @@
-import { Coins, Megaphone, Pencil, ThumbsDown, ThumbsUp } from 'lucide-react';
+import { CircleDashed, Coins, Megaphone, Pencil, ThumbsDown, ThumbsUp } from 'lucide-react';
 
 import { Button } from '@/components/button';
 import { Switch } from '@/components/switch';
@@ -7,7 +7,11 @@ import { Textarea } from '@/components/ui/textarea';
 import { formatFeedbackDate } from '@/helpers/utils';
 import { cn } from '@/helpers/utils';
 
-import { formatConversationTotalCost, getEffectiveSentiment } from '../../helpers/formatting';
+import {
+  formatConversationTotalCost,
+  getEffectiveSentiment,
+  isFinalizedWithoutAnalysis,
+} from '../../helpers/formatting';
 import type { TranscriptDetailController, TranscriptLeftPanelTab } from '../../hooks/useTranscriptDetail';
 import { MetricCards } from '../MetricCard';
 import { ScoreCards } from '../ScoreCard';
@@ -19,6 +23,21 @@ type TranscriptStatsPanelProps = {
   bounded?: boolean;
   className?: string;
 };
+
+/** Stands in for the tone and score cards of a finalized conversation that has no LLM analysis. */
+function NotAnalyzedNotice() {
+  return (
+    <div className="flex items-start gap-3 rounded-xl border border-dashed border-border bg-muted/50 p-4">
+      <CircleDashed className="mt-0.5 h-5 w-5 shrink-0 text-muted-foreground" />
+      <div className="space-y-1">
+        <p className="text-sm font-semibold">Not analyzed</p>
+        <p className="text-sm text-muted-foreground">
+          This conversation was finalized without an LLM analysis, so it has no tone or scores yet.
+        </p>
+      </div>
+    </div>
+  );
+}
 
 /**
  * Stats / Feedback / Costs for a finalized conversation. Extracted from `TranscriptDialog`
@@ -51,6 +70,7 @@ export function TranscriptStatsPanel({ controller, bounded = false, className }:
   if (!transcript) return null;
 
   const costIsPartial = costIncomplete && totalCost.priced > 0;
+  const notAnalyzed = isFinalizedWithoutAnalysis(transcript);
 
   return (
     <div className={cn('space-y-4 flex flex-col', className)}>
@@ -78,23 +98,25 @@ export function TranscriptStatsPanel({ controller, bounded = false, className }:
 
         {leftPanelTab === 'stats' && (
           <>
-            <div className="flex items-center gap-2 px-2 justify-between">
-              <div className="flex flex-row items-center gap-2">
-                <Megaphone className="w-4 h-4 text-yellow-500" />
-                <span className="text-sm font-medium"> Conversation Tone</span>
+            {!notAnalyzed && (
+              <div className="flex items-center gap-2 px-2 justify-between">
+                <div className="flex flex-row items-center gap-2">
+                  <Megaphone className="w-4 h-4 text-yellow-500" />
+                  <span className="text-sm font-medium"> Conversation Tone</span>
+                </div>
+                <div className="flex flex-wrap gap-2">
+                  {transcript.metrics.tone.map((tone, index) => (
+                    <span key={index} className="px-2 py-1 bg-muted text-foreground rounded-full text-xs font-bold">
+                      {tone.toLowerCase()}
+                    </span>
+                  ))}
+                </div>
               </div>
-              <div className="flex flex-wrap gap-2">
-                {transcript.metrics.tone.map((tone, index) => (
-                  <span key={index} className="px-2 py-1 bg-muted text-foreground rounded-full text-xs font-bold">
-                    {tone.toLowerCase()}
-                  </span>
-                ))}
-              </div>
-            </div>
+            )}
 
             {isCall && <TranscriptAudioPlayer isLoading={audioLoading} audioSrc={audioSrc} />}
 
-            <ScoreCards metrics={transcript.metrics} />
+            {notAnalyzed ? <NotAnalyzedNotice /> : <ScoreCards metrics={transcript.metrics} />}
 
             <RepliesSection
               messages={transcript.messages ?? []}

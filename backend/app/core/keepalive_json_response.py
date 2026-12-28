@@ -17,11 +17,11 @@ from app.middlewares.read_after_write_middleware import ReadAfterWriteMiddleware
 logger = logging.getLogger(__name__)
 
 
-KEEPALIVE_HEADER = "x-keepalive"
+KEEPALIVE_PARAM = "keepalive"
 
 
 async def keepalive_json(request: Request, work: Callable[[], Awaitable[Any]], *, name: str) -> Any:
-    if request.headers.get(KEEPALIVE_HEADER) != "1":
+    if request.query_params.get(KEEPALIVE_PARAM) != "1":
         return await work()
 
     async def run() -> bytes:

@@ -115,7 +115,7 @@ export const STTDialog: React.FC<STTDialogProps> = (props) => {
           />
         </div>
 
-        <div>
+        <div data-field="audio_source">
           <Label htmlFor="audio_source">Audio Source</Label>
           <DraggableTextArea
             id="audio_source"
@@ -128,7 +128,7 @@ export const STTDialog: React.FC<STTDialogProps> = (props) => {
         </div>
 
         {audioProvidersEnabled && (
-          <div className="space-y-2">
+          <div className="space-y-2" data-field="audioProviderId">
             <Label htmlFor="audioProviderId">Audio Provider</Label>
             <Select value={audioProviderId} onValueChange={handleProviderChange}>
               <SelectTrigger className="w-full">
@@ -145,7 +145,7 @@ export const STTDialog: React.FC<STTDialogProps> = (props) => {
           </div>
         )}
 
-        <div className="space-y-2">
+        <div className="space-y-2" data-field="model">
           <Label htmlFor="model">Model</Label>
           <Select
             value={values.model}

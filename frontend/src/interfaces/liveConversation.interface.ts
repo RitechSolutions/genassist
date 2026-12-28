@@ -51,3 +51,20 @@ export type ActiveConversation = {
     };
   };
   
+
+/**
+ * What the finalize endpoint may say besides the analysis: set when the conversation was
+ * closed without an analysis, or when its agent was not found.
+ */
+export type FinalizeConversationNotes = {
+  analysis_skipped?: boolean;
+  agent_not_found?: boolean;
+  message?: string;
+};
+
+export type FinalizeConversationResult = {
+  analysisSkipped: boolean;
+  agentNotFound: boolean;
+  /** The server's note for the user; null when the finalize went as usual. */
+  message: string | null;
+};

@@ -93,7 +93,7 @@ export const JiraDialog: React.FC<JiraDialogProps> = (props) => {
             className="w-full"
           />
         </div>
-        <div className="space-y-2">
+        <div className="space-y-2" data-field="app_settings_id">
           <Label htmlFor="app-settings-id">Configuration Vars (Optional)</Label>
           <Select
             value={values.app_settings_id || ""}
@@ -124,7 +124,7 @@ export const JiraDialog: React.FC<JiraDialogProps> = (props) => {
             </SelectContent>
           </Select>
         </div>
-        <div className="space-y-2">
+        <div className="space-y-2" data-field="spaceKey">
           <Label htmlFor="name">Space Key</Label>
           <DraggableInput
             id="space_key"
@@ -134,7 +134,7 @@ export const JiraDialog: React.FC<JiraDialogProps> = (props) => {
             className="w-full"
           />
         </div>
-        <div className="space-y-2">
+        <div className="space-y-2" data-field="taskName">
           <Label htmlFor="name">Task Name</Label>
           <DraggableInput
             id="task_name"

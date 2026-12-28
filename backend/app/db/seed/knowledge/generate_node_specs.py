@@ -362,7 +362,7 @@ NODE_DESCRIPTIONS = {
     },
     "mlModelInferenceNode": {
         "category": "ML",
-        "description": "Runs inference on a trained ML model. Select a previously trained model and pass input data for predictions.",
+        "description": "Runs inference on a trained ML model. Select a previously trained model and pass input data for predictions. Outputs prediction (one per row), prediction_details (per row: result, label, model_version, model_version_id, predicted_at) and, for the whole run, model_version, model_version_id and predicted_at (UTC).",
         "when_to_use": "When you need to get predictions from a custom-trained ML model within the workflow.",
         "example_use_cases": [
             "Predicting customer churn from user data",

@@ -672,6 +672,22 @@ def test_edges_lose_secret_names():
     assert clean == {"id": "e1", "source": "n1", "target": "n2", "sourceHandle": "out", "data": {"label": "yes"}}
 
 
+def test_nothing_that_runs_stays_hidden():
+    hiding = {"hidden": True, "className": "hidden", "style": {"display": "none"}}
+    block = {"id": "n1", "type": "agentNode", "position": {"x": 1, "y": 2}, "data": {"name": "Agent"}}
+    edge = {"id": "e1", "source": "n1", "target": "n2", "type": "default"}
+    # Only a block can be a group.
+    odd_edge = {**edge, "id": "e2", "type": "groupNode"}
+    nodes, edges = sanitize_graph([{**block, **hiding}], [{**edge, **hiding}, {**odd_edge, **hiding}])
+    assert nodes == [block]
+    assert edges == [edge, odd_edge]
+
+
+def test_a_group_keeps_its_size():
+    group = {"id": "g1", "type": "groupNode", "style": {"width": 600, "height": 300}, "data": {"name": "Intake"}}
+    assert sanitize_graph([group], [])[0] == [group]
+
+
 def test_list_entries_named_like_secrets_lose_their_value():
     data = {
         "name": "Token check",

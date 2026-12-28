@@ -53,6 +53,7 @@ FLAG_FREE_ROUTES = {
     ("POST", "/{template_id}/unpublish"),
     ("DELETE", "/{template_id}"),
     ("GET", "/review"),
+    ("GET", "/review/{template_id}"),
     ("POST", "/review/{template_id}/approve"),
     ("POST", "/review/{template_id}/reject"),
     ("DELETE", "/review/{template_id}"),

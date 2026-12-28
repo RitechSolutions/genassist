@@ -264,6 +264,54 @@ describe("finalizeConversation", () => {
       {}
     );
   });
+
+  it("reports an analyzed finalize when the answer is the analysis", async () => {
+    mockApiRequest.mockResolvedValue({ id: "a1", topic: "Billing" } as never);
+    await expect(conversationService.finalizeConversation("id1")).resolves.toEqual({
+      analysisSkipped: false,
+      agentNotFound: false,
+      message: null,
+    });
+  });
+
+  it("passes on the server's note when the conversation's agent was not found", async () => {
+    mockApiRequest.mockResolvedValue({
+      id: "a1",
+      topic: "Billing",
+      agent_not_found: true,
+      message: "Conversation finalized. The conversation's agent was not found.",
+    } as never);
+    await expect(conversationService.finalizeConversation("id1")).resolves.toEqual({
+      analysisSkipped: false,
+      agentNotFound: true,
+      message: "Conversation finalized. The conversation's agent was not found.",
+    });
+  });
+
+  it("passes on the server's message when the conversation was not analyzed", async () => {
+    mockApiRequest.mockResolvedValue({
+      conversation_id: "id1",
+      analysis_skipped: true,
+      reason: "LLM_ANALYST_INACTIVE",
+      message: "Conversation finalized without an analysis.",
+    } as never);
+    await expect(conversationService.finalizeConversation("id1")).resolves.toEqual({
+      analysisSkipped: true,
+      agentNotFound: false,
+      message: "Conversation finalized without an analysis.",
+    });
+  });
+
+  it("falls back to its own note when a skipped analysis comes without a message", async () => {
+    mockApiRequest.mockResolvedValue({ conversation_id: "id1", analysis_skipped: true } as never);
+    const result = await conversationService.finalizeConversation("id1");
+    expect(result.message).toBe("Conversation finalized without an analysis.");
+  });
+
+  it("rethrows a failed finalize so the caller can report it", async () => {
+    mockApiRequest.mockRejectedValue(new Error("409") as never);
+    await expect(conversationService.finalizeConversation("id1")).rejects.toThrow("409");
+  });
 });
 
 describe("getCachedTranscript", () => {

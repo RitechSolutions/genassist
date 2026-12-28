@@ -82,6 +82,14 @@ describe("lastRunSummary", () => {
     model_version: 4,
   };
 
+  it("says when the score comes from cross-validation", () => {
+    const output = { success: true, model_type: "xgboost", metrics: { r2_score: 0.8 } };
+    expect(lastRunSummary({ ...output, scoring: { method: "cross_validation", folds: 5 } })).toContain(
+      "R² 0.800 (by cross-validation)"
+    );
+    expect(lastRunSummary({ ...output, scoring: { method: "validation_split" } })).not.toContain("cross-validation");
+  });
+
   it("is one line with model, score, rows and version", () => {
     expect(lastRunSummary(output)).toBe("XGBoost · R² 0.832 · 800 training / 200 validation rows · version 4");
   });

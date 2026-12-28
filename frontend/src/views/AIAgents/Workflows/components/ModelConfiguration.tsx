@@ -332,7 +332,7 @@ export const ModelConfiguration: React.FC<ModelConfigurationProps> = ({
         />
       </div>
       {fieldsAfterName}
-      <div className="space-y-2">
+      <div className="space-y-2" data-field="providerId">
         <Label htmlFor={`provider-select-${id}`}>Select Provider</Label>
         <Select
           value={providerId || ""}
@@ -359,7 +359,7 @@ export const ModelConfiguration: React.FC<ModelConfigurationProps> = ({
         </Select>
       </div>
       {fallbackChainsEnabled && (
-        <div className="space-y-2">
+        <div className="space-y-2" data-field="fallbackChainId">
           <Label htmlFor={`fallback-chain-select-${id}`}>Fallback Chain (optional)</Label>
           <Select
             value={config.fallbackChainId || "__none__"}
@@ -390,7 +390,7 @@ export const ModelConfiguration: React.FC<ModelConfigurationProps> = ({
           )}
         </div>
       )}
-      <div className="space-y-2">
+      <div className="space-y-2" data-field="systemPrompt">
         <div className="flex items-center justify-between">
           <Label htmlFor={`system-prompt-input-${id}`}>System Prompt</Label>
           {workflow?.id && (
@@ -418,7 +418,7 @@ export const ModelConfiguration: React.FC<ModelConfigurationProps> = ({
         />
       </div>
       {showUserPrompt && (
-        <div className="space-y-2">
+        <div className="space-y-2" data-field="userPrompt">
           <div className="flex items-center justify-between">
             <Label htmlFor={`user-prompt-input-${id}`}>User Prompt</Label>
             {workflow?.id && (
@@ -448,7 +448,7 @@ export const ModelConfiguration: React.FC<ModelConfigurationProps> = ({
       )}
       {typeSelect && (
         <div className="flex flex-row gap-2 space-y-2 w-full justify-center items-center">
-          <div className="flex-1 space-y-2">
+          <div className="flex-1 space-y-2" data-field="type">
             <Label htmlFor={`agent-type-select-${id}`}>Select Agent Type</Label>
             <Select
               value={config.type}
@@ -649,7 +649,7 @@ export const ModelConfiguration: React.FC<ModelConfigurationProps> = ({
                 />
               </div>
 
-              <div className="space-y-2">
+              <div className="space-y-2" data-field="compactingModel">
                 <div className="flex items-center gap-1.5">
                   <Label htmlFor={`compacting-model-${id}`}>Compacting Model</Label>
                   <Tooltip>

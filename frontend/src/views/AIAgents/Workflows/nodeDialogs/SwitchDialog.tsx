@@ -160,7 +160,7 @@ export const SwitchDialog: React.FC<SwitchDialogProps> = (props) => {
 
         {!values.smartModeEnabled && (
           <>
-            <div className="space-y-2">
+            <div className="space-y-2" data-field="switchValue">
               <Label htmlFor="switch-value">Value</Label>
               <DraggableInput
                 id="switch-value"
@@ -216,7 +216,7 @@ export const SwitchDialog: React.FC<SwitchDialogProps> = (props) => {
 
         {values.smartModeEnabled && (
           <>
-            <div className="space-y-2">
+            <div className="space-y-2" data-field="providerId">
               <Label htmlFor="switch-provider">LLM Provider</Label>
               <Select
                 value={values.providerId || ""}
@@ -271,7 +271,7 @@ export const SwitchDialog: React.FC<SwitchDialogProps> = (props) => {
               />
             </div>
 
-            <div className="space-y-2">
+            <div className="space-y-2" data-field="smartPrompt">
               <div className="flex items-center justify-between">
                 <Label htmlFor="switch-smart-prompt">Routing prompt</Label>
                 {workflow?.id && props.nodeId && (

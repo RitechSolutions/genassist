@@ -4,6 +4,7 @@ import {
   DialogHeader,
   DialogTitle,
 } from "@/components/dialog";
+import type { FinalizeConversationResult } from "@/interfaces/liveConversation.interface";
 import { Transcript, TranscriptEntry } from "@/interfaces/transcript.interface";
 import { useState } from "react";
 import { Database } from "lucide-react";
@@ -29,7 +30,7 @@ interface Props {
   isFinalized?: boolean;
   hasSupervisorTakeover?: boolean;
   /** Awaited once the conversation is finalized on the server, after the dialog has closed. */
-  onFinalized?: (transcriptId: string) => void | Promise<void>;
+  onFinalized?: (transcriptId: string, result: FinalizeConversationResult) => void | Promise<void>;
 }
 
 /**

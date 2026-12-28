@@ -23,6 +23,7 @@ class ErrorKey(Enum):
     AGENT_NOT_FOUND = "AGENT_NOT_FOUND"
     TEMPLATE_NOT_FOUND = "TEMPLATE_NOT_FOUND"
     TEMPLATE_INVALID = "TEMPLATE_INVALID"
+    TEMPLATE_NODE_IDS_INVALID = "TEMPLATE_NODE_IDS_INVALID"
     TEMPLATE_MARKETPLACE_DISABLED = "TEMPLATE_MARKETPLACE_DISABLED"
     OPERATOR_NOT_FOUND = "OPERATOR_NOT_FOUND"
     INVALID_FILE_FORMAT = "invalid_file_format"
@@ -154,6 +155,7 @@ class ErrorKey(Enum):
     ML_MODEL_NOT_FOUND = "ML_MODEL_NOT_FOUND"
     ML_MODEL_NAME_EXISTS = "ML_MODEL_NAME_EXISTS"
     ML_MODEL_VERSION_NOT_FOUND = "ML_MODEL_VERSION_NOT_FOUND"
+    ML_MODEL_IN_USE = "ML_MODEL_IN_USE"
     ML_MODEL_VERSION_IS_ACTIVE = "ML_MODEL_VERSION_IS_ACTIVE"
     ML_MODEL_VERSION_NOT_PROMOTABLE = "ML_MODEL_VERSION_NOT_PROMOTABLE"
     ML_MODEL_VERSION_INPUTS_DIFFER = "ML_MODEL_VERSION_INPUTS_DIFFER"
@@ -247,6 +249,7 @@ ERROR_MESSAGES = {
         ErrorKey.AGENT_NOT_FOUND: "Agent not found.",
         ErrorKey.TEMPLATE_NOT_FOUND: "Template not found.",
         ErrorKey.TEMPLATE_INVALID: "The template is invalid or cannot be used.",
+        ErrorKey.TEMPLATE_NODE_IDS_INVALID: "This template can't be reviewed. Each block needs a unique text ID.",
         ErrorKey.TEMPLATE_MARKETPLACE_DISABLED: "The Template Marketplace is turned off for this tenant.",
         ErrorKey.INVALID_FILE_FORMAT: "Invalid file format.",
         ErrorKey.NO_SELECTED_FILE: "No selected file",
@@ -394,6 +397,10 @@ ERROR_MESSAGES = {
         ErrorKey.ML_MODEL_NOT_FOUND: "ML model not found.",
         ErrorKey.ML_MODEL_NAME_EXISTS: "A model with this name already exists.",
         ErrorKey.ML_MODEL_VERSION_NOT_FOUND: "This version of the model was not found.",
+        ErrorKey.ML_MODEL_IN_USE: (
+            "This model cannot be deleted while workflows use it ({0}). "
+            "Remove it from their ML Model Inference nodes first."
+        ),
         ErrorKey.ML_MODEL_VERSION_IS_ACTIVE: "The Active version can't be retired. Make another version Active first.",
         ErrorKey.ML_MODEL_VERSION_NOT_PROMOTABLE: "This version of the model can't be made Active this way.",
         ErrorKey.ML_MODEL_VERSION_INPUTS_DIFFER: (

@@ -11,6 +11,7 @@ import {
   Users,
   Zap,
 } from "lucide-react";
+import { caseless, tidyCategory } from "@/views/TestSuites/helpers/categories";
 
 const BRAND = "hsl(var(--primary))";
 
@@ -34,29 +35,52 @@ export const CATEGORIES: TemplateCategory[] = [
 const ALIASES: Record<string, string> = { support: "customer support", "human resources": "hr" };
 
 const findCategory = (category?: string | null): TemplateCategory | undefined => {
-  const key = (category ?? "").trim().toLowerCase();
+  const key = caseless(tidyCategory(category ?? ""));
   const name = ALIASES[key] ?? key;
-  return CATEGORIES.find((known) => known.name.toLowerCase() === name);
+  return CATEGORIES.find((known) => caseless(known.name) === name);
 };
 
 export function categoryColor(category?: string | null): string {
   return findCategory(category)?.color ?? BRAND;
 }
 
-const ICONS: Record<string, ElementType> = {
-  Headphones,
-  BookOpen,
-  MessageSquare,
-  MessageCircle,
-  Mail,
-  FileUser: FileText,
-  FileText,
-  Sparkles,
-};
+export interface IconChoice {
+  // The name a template is saved with.
+  name: string;
+  label: string;
+  icon: ElementType;
+}
+
+// The icons a template can pick, the categories' own first.
+export const ICON_CHOICES: IconChoice[] = [
+  { name: "Headphones", label: "Headphones", icon: Headphones },
+  { name: "BookOpen", label: "Book", icon: BookOpen },
+  { name: "Users", label: "People", icon: Users },
+  { name: "Zap", label: "Lightning", icon: Zap },
+  { name: "MessageSquare", label: "Message", icon: MessageSquare },
+  { name: "TrendingUp", label: "Trend", icon: TrendingUp },
+  { name: "MessageCircle", label: "Chat", icon: MessageCircle },
+  { name: "Mail", label: "Mail", icon: Mail },
+  { name: "FileText", label: "Document", icon: FileText },
+  { name: "Sparkles", label: "Sparkles", icon: Sparkles },
+];
+
+// A Map, so only these names count and never an inherited object key.
+const ICONS = new Map<string, ElementType>([
+  ...ICON_CHOICES.map((choice): [string, ElementType] => [choice.name, choice.icon]),
+  // An older name for the document icon.
+  ["FileUser", FileText],
+]);
 
 // A template's own icon, else its category's, else the default.
 export function iconFor(name?: string | null, category?: string | null): ElementType {
-  return (name && ICONS[name]) || findCategory(category)?.icon || Sparkles;
+  return (name ? ICONS.get(name) : undefined) || findCategory(category)?.icon || Sparkles;
+}
+
+// The icon a template without its own shows, by name: its category's, else the default.
+export function defaultIconName(category?: string | null): string {
+  const icon = findCategory(category)?.icon ?? Sparkles;
+  return ICON_CHOICES.find((choice) => choice.icon === icon)?.name ?? "Sparkles";
 }
 
 // What saving a template offers: the categories above, then any other one a template uses.
@@ -64,83 +88,50 @@ export function categoryChoices(inUse: (string | null | undefined)[]): string[] 
   const seen = new Set<string>();
   const others: string[] = [];
   for (const raw of inUse) {
-    const name = raw?.trim().replace(/\s+/g, " ");
-    if (!name || findCategory(name) || seen.has(name.toLowerCase())) continue;
-    seen.add(name.toLowerCase());
+    const name = tidyCategory(raw ?? "");
+    if (!name || findCategory(name) || seen.has(caseless(name))) continue;
+    seen.add(caseless(name));
     others.push(name);
   }
   others.sort((a, b) => a.localeCompare(b));
   return [...CATEGORIES.map((category) => category.name), ...others];
 }
 
-/** Human-readable capability labels for raw workflow node types. */
-const NODE_LABELS: Record<string, string> = {
-  agentNode: "Agent",
-  externalAgentNode: "Agent",
-  voiceAgentNode: "Voice",
-  llmModelNode: "LLM",
-  knowledgeBaseNode: "Knowledge",
-  threadRAGNode: "RAG",
-  slackMessageNode: "Slack",
-  whatsappToolNode: "WhatsApp",
-  whatsappMessageNode: "WhatsApp",
-  gmailNode: "Email",
-  readMailsNode: "Email",
-  zendeskTicketNode: "Zendesk",
-  salesforceCaseNode: "Salesforce",
-  jiraNode: "Jira",
-  calendarEventNode: "Calendar",
-  routerNode: "Router",
-  switchNode: "Router",
-  sqlNode: "SQL",
-  apiToolNode: "API",
-  openApiNode: "API",
-  pythonCodeNode: "Python",
-  pythonToolNode: "Python",
-  toolBuilderNode: "Tools",
-  mcpNode: "MCP",
-  ttsNode: "Voice",
-  sttNode: "Voice",
-  nlpNode: "NLP",
-  webScraperNode: "Web",
-  humanInTheLoopNode: "Human",
-  guardrailNode: "Guardrail",
-  guardrailNliNode: "Guardrail",
-  guardrailProvenanceNode: "Guardrail",
-  workflowExecutorNode: "Sub-flow",
-  webhookTriggerNode: "Webhook",
-};
-
-export function nodeLabel(type: string): string {
-  return NODE_LABELS[type] ?? type.replace(/Node$/, "");
+// One key per category whatever its case or spacing; a known category's other names share its key.
+export function categoryKey(category?: string | null): string {
+  const name = tidyCategory(category ?? "");
+  return caseless(findCategory(name)?.name ?? name);
 }
 
-// Structural/plumbing nodes that don't communicate a capability to a buyer.
-const STRUCTURAL = new Set([
-  "filterNode",
-  "loopNode",
-  "chatInputNode",
-  "chatOutputNode",
-  "templateNode",
-  "setStateNode",
-  "dataMapperNode",
-  "aggregatorNode",
-  "finalizeConversationNode",
-]);
+export interface CategoryChip {
+  key: string;
+  name: string;
+  count: number;
+  color: string;
+}
 
-export function capabilities(nodeTypes: string[]): string[] {
-  const pick = (types: string[]): string[] => {
-    const out: string[] = [];
-    const seen = new Set<string>();
-    for (const type of types) {
-      const label = nodeLabel(type);
-      if (!seen.has(label)) {
-        seen.add(label);
-        out.push(label);
+// The gallery's category filter: one chip per category, named by its known or most used spelling.
+export function categoryChips(categories: (string | null | undefined)[]): CategoryChip[] {
+  const groups = new Map<string, { count: number; spellings: Map<string, number> }>();
+  for (const raw of categories) {
+    const spelling = tidyCategory(raw ?? "");
+    if (!spelling) continue;
+    const key = categoryKey(spelling);
+    const group = groups.get(key) ?? { count: 0, spellings: new Map<string, number>() };
+    group.count += 1;
+    group.spellings.set(spelling, (group.spellings.get(spelling) ?? 0) + 1);
+    groups.set(key, group);
+  }
+  return [...groups.entries()]
+    .map(([key, group]) => {
+      let name = "";
+      let most = 0;
+      // A tie goes to the spelling seen first.
+      for (const [spelling, count] of group.spellings) {
+        if (count > most) [name, most] = [spelling, count];
       }
-    }
-    return out;
-  };
-  const meaningful = pick(nodeTypes.filter((type) => !STRUCTURAL.has(type)));
-  return meaningful.length ? meaningful : pick(nodeTypes);
+      name = findCategory(name)?.name ?? name;
+      return { key, name, count: group.count, color: categoryColor(name) };
+    })
+    .sort((a, b) => b.count - a.count);
 }

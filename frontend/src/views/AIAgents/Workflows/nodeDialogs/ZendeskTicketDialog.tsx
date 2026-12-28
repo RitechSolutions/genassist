@@ -146,7 +146,7 @@ export const ZendeskTicketDialog: React.FC<ZendeskTicketDialogProps> = (
           />
         </div>
 
-        <div className="space-y-2">
+        <div className="space-y-2" data-field="app_settings_id">
           <Label htmlFor="app-settings-id">Configuration Vars (Optional)</Label>
           <Select
             value={values.app_settings_id || ""}
@@ -183,7 +183,7 @@ export const ZendeskTicketDialog: React.FC<ZendeskTicketDialogProps> = (
         <div className="space-y-2">
           <Label className="font-bold">Ticket Information</Label>
           <div className="space-y-2">
-            <div className="space-y-2">
+            <div className="space-y-2" data-field="subject">
               <Label htmlFor="subject">Subject</Label>
               <DraggableInput
                 id="subject"
@@ -193,7 +193,7 @@ export const ZendeskTicketDialog: React.FC<ZendeskTicketDialogProps> = (
                 className="w-full"
               />
             </div>
-            <div className="space-y-2">
+            <div className="space-y-2" data-field="description">
               <Label htmlFor="description">Description</Label>
               <DraggableTextArea
                 id="description"
@@ -210,7 +210,7 @@ export const ZendeskTicketDialog: React.FC<ZendeskTicketDialogProps> = (
         <div className="space-y-2">
           <Label className="font-bold">Requester Information</Label>
           <div className="space-y-2">
-            <div className="space-y-2">
+            <div className="space-y-2" data-field="requester_name">
               <Label htmlFor="requester_name">Requester Name</Label>
               <DraggableInput
                 id="requester_name"
@@ -220,7 +220,7 @@ export const ZendeskTicketDialog: React.FC<ZendeskTicketDialogProps> = (
                 className="w-full"
               />
             </div>
-            <div className="space-y-2">
+            <div className="space-y-2" data-field="requester_email">
               <Label htmlFor="requester_email">Requester Email</Label>
               <DraggableInput
                 id="requester_email"

@@ -2,7 +2,8 @@ import { Link } from "react-router-dom";
 import { ArrowRight } from "lucide-react";
 import { Button } from "@/components/button";
 import { TemplateListItem } from "@/interfaces/template.interface";
-import { capabilities, categoryColor, iconFor } from "../templateMeta";
+import { categoryColor, iconFor } from "../templateMeta";
+import { TemplateTags } from "./TemplateTags";
 
 interface FeaturedTemplateProps {
   template: TemplateListItem;
@@ -21,7 +22,6 @@ export function FeaturedTemplate({
 }: FeaturedTemplateProps) {
   const Icon = iconFor(template.icon, template.category);
   const color = categoryColor(template.category);
-  const caps = capabilities(template.node_types).slice(0, 4);
 
   return (
     <section
@@ -61,6 +61,7 @@ export function FeaturedTemplate({
         <p className="mb-4 max-w-[52ch] text-[14px] text-muted-foreground">
           {template.description || "No description provided."}
         </p>
+        <TemplateTags tags={template.tags ?? []} className="-mt-2 mb-4" />
         <div className="flex flex-wrap items-center gap-3">
           {onUse ? (
             <Button
@@ -78,18 +79,6 @@ export function FeaturedTemplate({
                 ? `${installs} install${installs === 1 ? "" : "s"}`
                 : "New"}
             </span>
-          ) : null}
-          {caps.length ? (
-            <div className="flex flex-wrap gap-1.5">
-              {caps.map((cap) => (
-                <span
-                  key={cap}
-                  className="rounded-md border bg-muted/60 px-1.5 py-0.5 font-mono text-[10px] font-medium text-muted-foreground"
-                >
-                  {cap}
-                </span>
-              ))}
-            </div>
           ) : null}
         </div>
       </div>

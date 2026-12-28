@@ -95,7 +95,7 @@ export const WhatsAppDialog: React.FC<WhatsAppDialogProps> = (props) => {
             className="w-full"
           />
         </div>
-        <div className="space-y-2">
+        <div className="space-y-2" data-field="app_settings_id">
           <Label htmlFor="app-settings-id">Configuration Vars (Optional)</Label>
           <Select
             value={values.app_settings_id || ""}
@@ -128,7 +128,7 @@ export const WhatsAppDialog: React.FC<WhatsAppDialogProps> = (props) => {
             </SelectContent>
           </Select>
         </div>
-        <div className="space-y-2">
+        <div className="space-y-2" data-field="recipient_number">
           <Label htmlFor="toNumber">Recipient Number</Label>
           <DraggableInput
             id="toNumber"
@@ -143,7 +143,7 @@ export const WhatsAppDialog: React.FC<WhatsAppDialogProps> = (props) => {
           </p>
         </div>
 
-        <div className="space-y-2">
+        <div className="space-y-2" data-field="message">
           <Label htmlFor="textMsg">Message</Label>
           <DraggableTextArea
             id="textMsg"

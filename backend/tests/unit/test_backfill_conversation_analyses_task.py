@@ -3,13 +3,14 @@
 import logging
 from contextlib import asynccontextmanager
 from types import SimpleNamespace
-from uuid import uuid4
+from uuid import UUID, uuid4
 
 import pytest
 from sqlalchemy.ext.asyncio import AsyncSession
 
 import app.core.utils.db_connection_utils as db_connection_utils
 import app.tasks.conversations_tasks as tasks_module
+from app.db.seed.seed_data_config import seed_test_data
 from app.repositories.conversations import ConversationRepository
 
 
@@ -18,7 +19,9 @@ class FakeRepo:
         self.calls = calls
         self.candidates = candidates
 
-    async def get_finalized_without_analysis(self, limit=100, *, max_attempts, max_age_days, retry_delay_minutes):
+    async def get_finalized_without_analysis(self, limit=100, *, max_attempts, max_age_days, retry_delay_minutes,
+                                             default_analyst_id):
+        assert default_analyst_id == UUID(seed_test_data.llm_analyst_kpi_analyzer_id)
         self.calls.append(("select", max_attempts, max_age_days, retry_delay_minutes))
         return self.candidates
 

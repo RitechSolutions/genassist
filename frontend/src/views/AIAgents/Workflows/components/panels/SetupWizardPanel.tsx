@@ -7,20 +7,60 @@ import {
   Sparkles,
   ChevronRight,
   AlertCircle,
+  Loader2,
   Play,
 } from "lucide-react";
+import { currentUserIsAdmin } from "@/services/auth";
 import { getAllNodeSchemas } from "@/services/workflows";
+import { cn } from "@/helpers/utils";
+import type { ConnectionLists } from "../../utils/setupConnections";
 import { buildSetupSteps, SetupStep } from "../../utils/setupSteps";
+import type { ReferenceKind } from "../../utils/workflowReferences";
+
+// Only admins see the agents of every user group
+const partialKinds = (): ReferenceKind[] => (currentUserIsAdmin() ? [] : ["agent"]);
+
+// Nothing to fix yet, only a list to wait for
+const isChecking = ({ missingFields, notFound, checking }: SetupStep) =>
+  checking.length > 0 && missingFields.length + notFound.length === 0;
+
+const StepStatusIcon = ({ step }: { step: SetupStep }) => {
+  if (isChecking(step)) {
+    return <Loader2 className="h-5 w-5 shrink-0 animate-spin text-muted-foreground" />;
+  }
+  if (!step.completed) return <AlertCircle className="h-5 w-5 text-amber-500 shrink-0" />;
+  return (
+    <span className="inline-flex shrink-0 animate-[scale-in_0.3s_ease-out]">
+      <CheckCircle2 className="h-5 w-5 text-green-600 dark:text-green-400" />
+    </span>
+  );
+};
+
+const stepNotes = (step: SetupStep): string[] => {
+  if (isChecking(step)) return ["Checking connections"];
+  if (step.completed) {
+    return [
+      step.unchecked.length ? `Couldn't check: ${step.unchecked.join(", ")}` : "All fields configured",
+    ];
+  }
+  return [
+    ...(step.missingFields.length ? [`Missing: ${step.missingFields.join(", ")}`] : []),
+    ...(step.notFound.length ? [`Not in this environment: ${step.notFound.join(", ")}`] : []),
+  ];
+};
 
 interface SetupWizardPanelProps {
   nodes: Node[];
-  onNodeFocus: (nodeId: string) => void;
+  connections: ConnectionLists;
+  // Opens the block's dialog on the first of the given fields
+  onNodeFocus: (nodeId: string, fields: string[]) => void;
   onClose: () => void;
   onTest: () => void;
 }
 
 export const SetupWizardPanel = ({
   nodes,
+  connections,
   onNodeFocus,
   onClose,
   onTest,
@@ -33,12 +73,13 @@ export const SetupWizardPanel = ({
 
   /** Build setup steps from canvas nodes using real schema validation + registry labels */
   const steps: SetupStep[] = useMemo(
-    () => (nodeSchemas ? buildSetupSteps(nodes, nodeSchemas) : []),
-    [nodes, nodeSchemas]
+    () => (nodeSchemas ? buildSetupSteps(nodes, nodeSchemas, connections, partialKinds()) : []),
+    [nodes, nodeSchemas, connections]
   );
 
   const completedCount = steps.filter((s) => s.completed).length;
   const allDone = steps.length > 0 && completedCount === steps.length;
+  const allChecked = steps.every((s) => s.unchecked.length === 0);
 
   if (schemasError || steps.length === 0) return null;
 
@@ -84,17 +125,10 @@ export const SetupWizardPanel = ({
           {steps.map((step) => (
             <button
               key={step.nodeId}
-              onClick={() => onNodeFocus(step.nodeId)}
+              onClick={() => onNodeFocus(step.nodeId, step.toFix)}
               className="w-full flex items-center gap-3 rounded-xl px-3 py-2.5 text-left transition-all duration-150 hover:bg-muted group"
             >
-              {/* Status icon with completion animation */}
-              {step.completed ? (
-                <span className="inline-flex shrink-0 animate-[scale-in_0.3s_ease-out]">
-                  <CheckCircle2 className="h-5 w-5 text-green-600 dark:text-green-400" />
-                </span>
-              ) : (
-                <AlertCircle className="h-5 w-5 text-amber-500 shrink-0" />
-              )}
+              <StepStatusIcon step={step} />
 
               {/* Text */}
               <div className="min-w-0 flex-1">
@@ -107,11 +141,11 @@ export const SetupWizardPanel = ({
                 >
                   {step.label}
                 </p>
-                <p className="text-xs text-muted-foreground truncate">
-                  {step.completed
-                    ? "All fields configured"
-                    : `Missing: ${step.missingFields.join(", ")}`}
-                </p>
+                {stepNotes(step).map((note) => (
+                  <p key={note} className="text-xs text-muted-foreground line-clamp-2" title={note}>
+                    {note}
+                  </p>
+                ))}
               </div>
 
               {/* Arrow */}
@@ -124,9 +158,21 @@ export const SetupWizardPanel = ({
 
         {/* All done — prompt to test */}
         {allDone && (
-          <div className="px-4 py-3 bg-green-50 border-t border-green-100 dark:bg-green-500/15 dark:border-green-500/30 space-y-2">
-            <p className="text-sm font-medium text-green-600 dark:text-green-400 text-center">
-              All integrations configured!
+          <div
+            className={cn(
+              "px-4 py-3 border-t space-y-2",
+              allChecked && "bg-green-50 border-green-100 dark:bg-green-500/15 dark:border-green-500/30"
+            )}
+          >
+            <p
+              className={cn(
+                "text-sm font-medium text-center",
+                allChecked ? "text-green-600 dark:text-green-400" : "text-muted-foreground"
+              )}
+            >
+              {allChecked
+                ? "All integrations configured!"
+                : "All fields are filled in, but some connections couldn't be checked."}
             </p>
             <button
               onClick={onTest}

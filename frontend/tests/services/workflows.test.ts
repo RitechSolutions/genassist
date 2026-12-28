@@ -114,7 +114,7 @@ describe("workflows service", () => {
       "POST",
       "genagent/workflow/test-node",
       payload,
-      { timeout: 1000, headers: { "X-Keepalive": "1" } },
+      { timeout: 1000, params: { keepalive: "1" } },
       { rethrowForbidden: true }
     );
   });
@@ -134,7 +134,7 @@ describe("workflows service", () => {
       "POST",
       "genagent/workflow/test",
       payload,
-      { timeout: 1000, headers: { "X-Keepalive": "1" } },
+      { timeout: 1000, params: { keepalive: "1" } },
       { rethrowForbidden: true }
     );
   });
@@ -268,7 +268,7 @@ describe("workflows service", () => {
     });
 
     it("follows the user's running job when the 409 arrives as a kept-alive error envelope", async () => {
-      // With X-Keepalive the server answers 200 and sends the error in the body.
+      // With keepalive=1 the server answers 200 and sends the error in the body.
       const envelope = {
         error: "A training test is already running.",
         error_code: 409,

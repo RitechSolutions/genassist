@@ -129,7 +129,7 @@ export const VoiceAgentDialog: React.FC<VoiceAgentDialogProps> = (props) => {
           />
         </div>
 
-        <div className="space-y-2">
+        <div className="space-y-2" data-field="voiceProviderId">
           <Label htmlFor="voiceProviderId">Voice Provider (Gemini)</Label>
           <p className="text-xs text-muted-foreground">
             Native speech-to-speech runs on the Gemini Live API — configure a
@@ -222,7 +222,7 @@ export const VoiceAgentDialog: React.FC<VoiceAgentDialogProps> = (props) => {
           />
         </div>
 
-        <div>
+        <div data-field="systemPrompt">
           <Label htmlFor="systemPrompt">System Prompt</Label>
           <DraggableTextArea
             id="systemPrompt"

@@ -12,6 +12,7 @@ from app.core.utils.enums.conversation_status_enum import ConversationStatus
 from app.db.events.group_scope import GROUP_SCOPE_BYPASS_FLAG
 from app.db.models import AgentModel
 from app.db.models.conversation import ConversationAnalysisModel, ConversationModel
+from app.db.models.llm import LlmAnalystModel
 from app.db.models.message_model import TranscriptMessageModel
 from app.db.models.operator import OperatorModel
 from app.db.models.user import UserModel
@@ -324,10 +325,24 @@ class ConversationRepository(DbRepository[ConversationModel]):
         return list(result.unique().scalars().all())
 
     async def get_finalized_without_analysis(
-        self, limit: int = 100, *, max_attempts: int, max_age_days: int, retry_delay_minutes: int
+        self, limit: int = 100, *, max_attempts: int, max_age_days: int, retry_delay_minutes: int,
+        default_analyst_id: UUID
     ) -> Sequence[ConversationModel]:
-        """Return finalized conversations that have no conversation_analysis row."""
+        """
+        Return finalized conversations that have no conversation_analysis row.
+
+        Conversations whose analyst is inactive are left out until it is active again, so waiting
+        uses up neither their attempts nor the places in the batch.
+        """
         analysis = ConversationAnalysisModel.__table__
+        # The analyst re_analyze_conversation will use: the recorded one, else the default
+        recorded, analyst = LlmAnalystModel.__table__.alias("recorded"), LlmAnalystModel.__table__.alias("analyst")
+        recorded_analyst_id = (
+            select(recorded.c.id)
+            .where(recorded.c.id == ConversationModel.finalize_llm_analyst_id, recorded.c.is_deleted == 0)
+            .correlate(ConversationModel)
+            .scalar_subquery()
+        )
         now = datetime.datetime.now(datetime.timezone.utc)
         query = select(ConversationModel).where(
             ConversationModel.status == ConversationStatus.FINALIZED.value,
@@ -337,6 +352,11 @@ class ConversationRepository(DbRepository[ConversationModel]):
                 ConversationModel.analysis_last_attempt_at < now - datetime.timedelta(minutes=retry_delay_minutes),
             ),
             ~exists().where(analysis.c.conversation_id == ConversationModel.id),
+            ~exists().where(
+                analyst.c.id == func.coalesce(recorded_analyst_id, default_analyst_id),
+                analyst.c.is_deleted == 0,
+                analyst.c.is_active.is_distinct_from(1),
+            ),
         )
         if max_age_days > 0:
             query = query.where(ConversationModel.created_at >= now - datetime.timedelta(days=max_age_days))

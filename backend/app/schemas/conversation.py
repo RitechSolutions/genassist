@@ -137,6 +137,24 @@ class ConversationRead(ConversationBase):
     )
 
 
+class ConversationFinalizedWithoutAnalysis(BaseModel):
+    """Finalize answer when the conversation was closed but not analyzed. A finalize that
+    did analyze answers the analysis itself; this one has no analysis fields."""
+    conversation_id: UUID
+    analysis_skipped: bool = True
+    reason: str
+    message: str
+    agent_not_found: bool = False
+
+
+class FinalizedConversationAnalysisRead(ConversationAnalysisRead):
+    """Finalize answer with the analysis plus something the caller should be told, such as
+    the conversation's agent no longer existing. Without such a note the plain analysis is
+    answered."""
+    message: str
+    agent_not_found: bool = False
+
+
 class ConversationPaginatedResponse(BaseModel):
     """Paginated response for conversations list."""
     items: list[ConversationRead]

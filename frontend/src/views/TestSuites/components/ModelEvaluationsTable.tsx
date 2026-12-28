@@ -11,6 +11,7 @@ import { formatDateTime } from "@/helpers/utils";
 import type { MLModel } from "@/interfaces/ml-model.interface";
 import { modelTypeLabel } from "@/views/MLModels/helpers/modelTypes";
 import { attentionRank, describeModelAge, ModelEvaluation } from "../helpers/modelAttention";
+import { isCrossValidated } from "../helpers/mlModelEvaluation";
 import { BaselineGradeBadge } from "./BaselineGradeBadge";
 
 interface Props {
@@ -113,6 +114,11 @@ function EvaluationCells({ evaluation }: { evaluation: ModelEvaluation }) {
             {comparison && (
               <div className="mt-1 text-xs text-muted-foreground">
                 {comparison.text} ({comparison.baselineLabel})
+              </div>
+            )}
+            {isCrossValidated(evaluation) && (
+              <div className="mt-1 text-xs text-muted-foreground" data-testid="evaluation-cross-validated">
+                Scored by cross-validation, not on a validation split
               </div>
             )}
           </>

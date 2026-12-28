@@ -171,7 +171,7 @@ export const FileUploader: React.FC<FileUploaderProps> = ({
       <div className="flex flex-col gap-2">
         <label
           htmlFor="file"
-          className="flex items-center justify-center w-full border-2 border-dashed border-border rounded-md p-6 cursor-pointer hover:border-primary/50 transition-colors"
+          className="relative flex items-center justify-center w-full border-2 border-dashed border-border rounded-md p-6 cursor-pointer hover:border-primary/50 transition-colors focus-within:ring-2 focus-within:ring-ring focus-within:ring-offset-1"
         >
           <div className="flex flex-col items-center gap-2">
             <Upload className="h-10 w-10 text-muted-foreground" />
@@ -185,7 +185,7 @@ export const FileUploader: React.FC<FileUploaderProps> = ({
             accept={acceptedFileTypes?.join(',')}
             onChange={handleFileChange}
             disabled={isUploading}
-            className="hidden"
+            className="sr-only"
           />
         </label>
         {maxSizeLabel && (

@@ -117,7 +117,7 @@ export const TTSDialog: React.FC<TTSDialogProps> = (props) => {
           />
         </div>
 
-        <div>
+        <div data-field="text">
           <Label htmlFor="text">Text Input</Label>
           <DraggableTextArea
             id="text"
@@ -130,7 +130,7 @@ export const TTSDialog: React.FC<TTSDialogProps> = (props) => {
         </div>
 
         {audioProvidersEnabled && (
-          <div className="space-y-2">
+          <div className="space-y-2" data-field="audioProviderId">
             <Label htmlFor="audioProviderId">Audio Provider</Label>
             <Select value={audioProviderId} onValueChange={handleProviderChange}>
               <SelectTrigger className="w-full">
@@ -147,7 +147,7 @@ export const TTSDialog: React.FC<TTSDialogProps> = (props) => {
           </div>
         )}
 
-        <div className="space-y-2">
+        <div className="space-y-2" data-field="voice">
           <Label htmlFor="voice">Voice</Label>
           <Select
             value={values.voice}
@@ -166,7 +166,7 @@ export const TTSDialog: React.FC<TTSDialogProps> = (props) => {
           </Select>
         </div>
 
-        <div className="space-y-2">
+        <div className="space-y-2" data-field="model">
           <Label htmlFor="model">Model</Label>
           <Select
             value={values.model}

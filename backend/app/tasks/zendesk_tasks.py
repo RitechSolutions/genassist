@@ -89,6 +89,11 @@ async def process_zendesk_tickets():
             conversation_analysis = (
                 await conversation_service.finalize_in_progress_conversation(conversation_id=saved_conversation.id)
             )
+            if conversation_analysis is None:
+                # Finalized without an analysis (inactive analyst): nothing to write on the ticket
+                logger.warning(f"Ticket {ticket_id} not updated: its conversation was not analyzed")
+                failed += 1
+                continue
 
             # UPDATE Zendesk
             # Pull out the detailed fields for the ticket comment

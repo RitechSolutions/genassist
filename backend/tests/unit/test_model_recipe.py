@@ -163,7 +163,12 @@ async def test_a_time_split_run_records_rows_dates_steps_and_parameters(tmp_path
     assert data["split_periods"]["training"]["start"] == "2024-01-01"
     assert data["split_periods"]["training"]["end"] < data["split_periods"]["validation"]["start"]
     assert data["columns"] == ["x", "target"]
-    assert recipe["split"] == {"method": "time_based", "validation_split": 0.25, "stratified": False}
+    assert recipe["split"] == {
+        "method": "time_based",
+        "validation_split": 0.25,
+        "stratified": False,
+        "scored_by": {"method": "validation_split"},
+    }
     assert recipe["steps"]["outlier_handling"] == [{"columnName": "x", "strategy": "cap_outliers", "method": "iqr"}]
     assert recipe["model"]["type"] == "random_forest"
     assert recipe["model"]["parameters_given"] == {"n_estimators": 10}
