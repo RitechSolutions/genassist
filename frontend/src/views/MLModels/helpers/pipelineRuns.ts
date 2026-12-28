@@ -259,6 +259,45 @@ export function runModelFileId(run: PipelineRun): string | null {
   return runOutputString(run, "pkl_file_id");
 }
 
+/** What the quality gate decided for a scheduled run (GEN-86), as the backend saved it. */
+export interface RunQualityGate {
+  decision: "promoted" | "kept_live";
+  reason: string;
+}
+
+const isRecord = (value: unknown): value is Record<string, unknown> =>
+  !!value && typeof value === "object" && !Array.isArray(value);
+
+/**
+ * The quality gate's decision for a run, or null for a run the gate didn't
+ * check (a manual run, or the switch was off). It is in the run's final output,
+ * or, when nodes follow Train Model, in that node's own output.
+ */
+export function runQualityGate(run: PipelineRun): RunQualityGate | null {
+  const executionOutput = run.execution_output as
+    | { output?: unknown; state?: { nodeExecutionStatus?: unknown } }
+    | undefined;
+  const output = executionOutput?.output;
+  let gate: unknown = isRecord(output) ? output.quality_gate : undefined;
+  if (!isRecord(gate)) {
+    const statuses = executionOutput?.state?.nodeExecutionStatus;
+    const trainModel = isRecord(statuses)
+      ? Object.values(statuses).find(
+          (entry) =>
+            isRecord(entry) &&
+            entry.type === "trainModelNode" &&
+            isRecord(entry.output) &&
+            isRecord(entry.output.quality_gate)
+        )
+      : undefined;
+    gate = isRecord(trainModel) && isRecord(trainModel.output) ? trainModel.output.quality_gate : undefined;
+  }
+  if (!isRecord(gate)) return null;
+  const { decision, reason } = gate;
+  if (decision !== "promoted" && decision !== "kept_live") return null;
+  return { decision, reason: typeof reason === "string" ? reason : "" };
+}
+
 /** The fields of a model that say which file it serves. */
 export type ModelFileRef = { pkl_file?: string | null; pkl_file_id?: string | null };
 

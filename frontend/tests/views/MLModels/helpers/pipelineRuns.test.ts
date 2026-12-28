@@ -13,6 +13,7 @@ import {
   isValidCron,
   runModelFileId,
   runModelFilePath,
+  runQualityGate,
   runStatusMeta,
   isForbidden,
   promoteAccess,
@@ -310,5 +311,45 @@ describe("isRunWaitingForPromote", () => {
 
   it("is false while the versions aren't loaded", () => {
     expect(isRunWaitingForPromote(run("completed"), undefined)).toBe(false);
+  });
+});
+
+describe("runQualityGate", () => {
+  const withOutput = (output: unknown): PipelineRun =>
+    ({ ...run("completed"), execution_output: { output } }) as PipelineRun;
+
+  it("reads the gate's decision and reason from the run's output", () => {
+    const gate = { decision: "kept_live", reason: "It did not beat the live version.", metric: "rmse" };
+    expect(runQualityGate(withOutput({ quality_gate: gate }))).toEqual({
+      decision: "kept_live",
+      reason: "It did not beat the live version.",
+    });
+    expect(runQualityGate(withOutput({ quality_gate: { decision: "promoted" } }))).toEqual({
+      decision: "promoted",
+      reason: "",
+    });
+  });
+
+  it("reads Train Model's own output when other nodes follow it", () => {
+    const followed = {
+      ...run("completed"),
+      execution_output: {
+        output: "Done",
+        state: {
+          nodeExecutionStatus: {
+            chat: { type: "chatOutputNode", output: "Done" },
+            train: { type: "trainModelNode", output: { quality_gate: { decision: "promoted", reason: "Beat both." } } },
+          },
+        },
+      },
+    } as PipelineRun;
+    expect(runQualityGate(followed)).toEqual({ decision: "promoted", reason: "Beat both." });
+  });
+
+  it("is null for a run the gate didn't check or an unknown decision", () => {
+    expect(runQualityGate(run("completed"))).toBeNull();
+    expect(runQualityGate(withOutput({ metrics: {} }))).toBeNull();
+    expect(runQualityGate(withOutput("text"))).toBeNull();
+    expect(runQualityGate(withOutput({ quality_gate: { decision: "maybe" } }))).toBeNull();
   });
 });
