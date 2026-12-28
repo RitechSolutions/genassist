@@ -82,8 +82,14 @@ export function HostileChatAlertsCard() {
       toast.error("Hostility limit must be a whole number from 1 to 100.");
       return;
     }
-    if (isOn && !slackChannel.trim() && !emailRecipients.trim()) {
+    const emails = emailRecipients.split(/[,;]/).map((email) => email.trim()).filter(Boolean);
+    if (isOn && !slackChannel.trim() && emails.length === 0) {
       toast.error("Add a Slack channel or an email recipient.");
+      return;
+    }
+    const invalidEmail = emails.find((email) => !/^[^\s@]+@[^\s@]+$/.test(email));
+    if (isOn && invalidEmail) {
+      toast.error(`"${invalidEmail}" is not a valid email address.`);
       return;
     }
     save.mutate({
