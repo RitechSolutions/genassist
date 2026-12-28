@@ -62,7 +62,7 @@ export const DataMapperDialog: React.FC<DataMapperDialogProps> = (props) => {
       </div>
 
       <div className="space-y-4">
-        <div className="space-y-2">
+        <div className="space-y-2" data-field="pythonScript">
           <div className="flex items-center justify-between">
             <div className="flex items-center gap-2">
               <Label>Python Script</Label>

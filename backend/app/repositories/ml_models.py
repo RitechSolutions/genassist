@@ -4,11 +4,13 @@ from uuid import UUID
 from injector import inject
 from sqlalchemy import Text, cast, func, or_
 from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.orm.attributes import flag_modified
 from sqlalchemy.future import select
 from sqlalchemy.exc import IntegrityError
 from typing import List, Optional, Sequence
 from app.core.exceptions.error_messages import ErrorKey
 from app.core.exceptions.exception_classes import AppException
+from app.core.utils.json_values import same_json
 from app.db.models.file import FileModel
 from app.db.models.ml_model import MLModel, MLModelVersion
 from app.db.models.workflow import WorkflowModel
@@ -19,6 +21,18 @@ from starlette_context.errors import ContextDoesNotExistError
 import logging
 
 logger = logging.getLogger(__name__)
+
+
+def set_column(row, field: str, value) -> None:
+    """Set a column so that a JSON value changed from 1 to true is saved too.
+
+    SQLAlchemy compares with ``==``, which takes the two for equal, and would leave
+    the column out of the UPDATE.
+    """
+    changed = not same_json(getattr(row, field), value)
+    setattr(row, field, value)
+    if changed and isinstance(value, (dict, list)):
+        flag_modified(row, field)
 
 
 def _file_matches(table, pkl_file_id: Optional[UUID], pkl_file_paths: Sequence[str]) -> list:
@@ -237,7 +251,7 @@ class MLModelsRepository(DbRepository[MLModel]):
         try:
             for key, value in update_data.items():
                 if hasattr(ml_model, key):
-                    setattr(ml_model, key, value)
+                    set_column(ml_model, key, value)
 
             # Update the updated_by field from context
             try:

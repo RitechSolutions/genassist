@@ -1,7 +1,8 @@
 import { LucideIcon, Timer, MessageCircle, Volume2, TrendingUp } from "lucide-react";
 import { ReactNode } from "react";
 import { TranscriptMetrics } from "@/interfaces/transcript.interface";
-import { formatDuration } from "../helpers/formatting";
+import { cn } from "@/helpers/utils";
+import { formatDuration, NOT_ANALYZED_SENTIMENT } from "../helpers/formatting";
 
 type MetricCardProps = {
   icon: LucideIcon;
@@ -60,7 +61,14 @@ export function MetricCards({
         icon={Volume2}
         label="Sentiment"
         value={
-          <span className="px-2 py-0.5 text-xs font-normal rounded-full bg-yellow-100 dark:bg-yellow-500/20 text-orange-600 dark:text-orange-400 mb-1 capitalize">
+          <span
+            className={cn(
+              "px-2 py-0.5 text-xs font-normal rounded-full mb-1 capitalize",
+              sentiment === NOT_ANALYZED_SENTIMENT
+                ? "bg-muted text-muted-foreground"
+                : "bg-yellow-100 dark:bg-yellow-500/20 text-orange-600 dark:text-orange-400"
+            )}
+          >
             {sentiment}
           </span>
         }

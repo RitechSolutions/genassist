@@ -4,6 +4,7 @@ import type { Template, TemplateGraph, TemplateListItem } from "@/interfaces/tem
 import { DEFAULT_NODE_STYLE, type WorkflowNodeStyle } from "@/interfaces/workflow.interface";
 import type { NodeSchemas } from "@/services/workflows";
 import nodeRegistry from "@/views/AIAgents/Workflows/registry/nodeRegistry";
+import type { NodeHandler } from "@/views/AIAgents/Workflows/types/nodes";
 import { computeLayeredLayout } from "@/views/AIAgents/Workflows/utils/executionLayout";
 import { withoutLoopBackEdges } from "@/views/AIAgents/Workflows/utils/loopGraph";
 import { flattenGroups } from "@/views/AIAgents/Workflows/utils/nodeGroups";
@@ -61,9 +62,38 @@ const isEdge = (value: unknown): value is Edge =>
   typeof (value as Edge).source === "string" &&
   typeof (value as Edge).target === "string";
 
+const SIDES = new Set(["left", "right", "top", "bottom"]);
+
+const canBeDrawn = (handler: Partial<NodeHandler> | null): boolean =>
+  typeof handler?.id === "string" && /^(source|target)$/.test(handler.type ?? "") && SIDES.has(handler.position ?? "");
+
 // A block saved without settings gets empty ones, so building its exits can't throw.
-const withData = (node: Node): Node =>
-  node.data && typeof node.data === "object" ? node : { ...node, data: {} };
+// Without its broken handles, the block gets its type's own.
+const withData = (node: Node): Node => {
+  const data = node.data && typeof node.data === "object" ? node.data : {};
+  return { ...node, data: { ...data, handlers: Array.isArray(data.handlers) ? data.handlers.filter(canBeDrawn) : [] } };
+};
+
+// React Flow reads handle ids as text. Anything else counts as no handle named.
+const handleId = (id: unknown): string | undefined =>
+  typeof id === "string" || typeof id === "number" ? String(id) : undefined;
+
+// React Flow leaves out a connection to a handle the block doesn't have, but the engine still uses it.
+// So each block gets the handles its connections are missing.
+const withHandles = (node: Node, edges: Edge[]): Node => {
+  const handlers: NodeHandler[] = [...node.data.handlers];
+  const addMissing = (type: NodeHandler["type"], id: string | null | undefined) => {
+    const own = handlers.filter((handler) => handler.type === type);
+    // Like React Flow: a lone handle takes any connection, and the first one takes a connection that names none.
+    if (own.length === 1 || own.some((handler) => !id || handler.id === id)) return;
+    handlers.push({ id: id || type, type, position: type === "source" ? "right" : "left", compatibility: "any" });
+  };
+  for (const edge of edges) {
+    if (edge.source === node.id) addMissing("source", edge.sourceHandle);
+    if (edge.target === node.id) addMissing("target", edge.targetHandle);
+  }
+  return { ...node, data: { ...node.data, handlers } };
+};
 
 // Groups are only a frame on the builder canvas, so the design shows the blocks inside them.
 export const designGraph = (graph: TemplateGraph | null | undefined): { nodes: Node[]; edges: Edge[] } => {
@@ -71,8 +101,10 @@ export const designGraph = (graph: TemplateGraph | null | undefined): { nodes: N
   const nodes = flattenGroups(rawNodes).map((node) => nodeRegistry.hydrateNode(node));
   const ids = new Set(nodes.map((node) => node.id));
   const rawEdges = Array.isArray(graph?.edges) ? graph.edges.filter(isEdge) : [];
-  const edges = rawEdges.filter((edge) => ids.has(edge.source) && ids.has(edge.target));
-  return { nodes, edges };
+  const edges = rawEdges
+    .filter((edge) => ids.has(edge.source) && ids.has(edge.target))
+    .map((edge) => ({ ...edge, sourceHandle: handleId(edge.sourceHandle), targetHandle: handleId(edge.targetHandle) }));
+  return { nodes: nodes.map((node) => withHandles(node, edges)), edges };
 };
 
 // The style the template was saved in. Its positions are spaced for that style's block size.

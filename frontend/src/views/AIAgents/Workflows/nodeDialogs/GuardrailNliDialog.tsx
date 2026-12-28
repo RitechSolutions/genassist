@@ -63,7 +63,7 @@ export const GuardrailNliDialog: React.FC<Props> = (props) => {
       }
     >
       <div className="space-y-4">
-        <div className="space-y-2">
+        <div className="space-y-2" data-field="answer_field">
           <Label>Answer</Label>
           <DraggableTextArea
             value={values.answer_field || ""}
@@ -72,7 +72,7 @@ export const GuardrailNliDialog: React.FC<Props> = (props) => {
             size="hint"
           />
         </div>
-        <div className="space-y-2">
+        <div className="space-y-2" data-field="evidence_field">
           <Label>Evidence</Label>
           <DraggableTextArea
             value={values.evidence_field || ""}

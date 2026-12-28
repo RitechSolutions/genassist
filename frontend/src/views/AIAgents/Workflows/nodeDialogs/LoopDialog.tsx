@@ -143,7 +143,7 @@ export const LoopDialog: React.FC<LoopDialogProps> = (props) => {
       </div>
 
       {isForEach && (
-        <div className="space-y-2">
+        <div className="space-y-2" data-field="items">
           <Label htmlFor="loop-items">Items</Label>
           <DraggableInput
             id="loop-items"

@@ -111,6 +111,10 @@ describe("transformTranscript - minimal input", () => {
     expect(result.duration).toBe(0);
   });
 
+  it("marks a record without an analysis as not analyzed", () => {
+    expect(result.analyzed).toBe(false);
+  });
+
   it("builds default metadata and metrics", () => {
     expect(result.metadata).toEqual({
       isCall: false,
@@ -128,6 +132,15 @@ describe("transformTranscript - minimal input", () => {
   it("uses ISO-string timestamps by default", () => {
     expect(typeof result.create_time).toBe("string");
     expect(typeof result.timestamp).toBe("string");
+  });
+});
+
+describe("transformTranscript - analysis flag", () => {
+  it("marks a record with an analysis as analyzed", () => {
+    const analyzed = transformTranscript(
+      asBackend({ id: 2, status: "finalized", analysis: { topic: "Billing", positive_sentiment: 1 } })
+    );
+    expect(analyzed.analyzed).toBe(true);
   });
 });
 

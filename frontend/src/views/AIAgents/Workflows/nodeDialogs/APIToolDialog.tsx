@@ -148,7 +148,7 @@ export const APIToolDialog: React.FC<
         />
       </div>
 
-      <div className="space-y-2">
+      <div className="space-y-2" data-field="endpoint">
         <Label htmlFor="endpoint">Endpoint URL</Label>
         <DraggableInput
           id="endpoint"
@@ -162,7 +162,7 @@ export const APIToolDialog: React.FC<
         </div>
       </div>
 
-      <div className="space-y-2">
+      <div className="space-y-2" data-field="method">
         <Label htmlFor="method">HTTP Method </Label>
         <Select
           value={values.method}

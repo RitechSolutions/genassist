@@ -75,7 +75,8 @@ def _load_template(meta: Dict[str, str]) -> Optional[Dict[str, Any]]:
         "description": description,
         "category": meta.get("category"),
         "icon": meta.get("icon"),
-        "tags": [meta["category"]] if meta.get("category") else [],
+        # Tags show on the card, so the category isn't repeated as one.
+        "tags": [],
         "node_types": node_types,
         "node_count": len(nodes),
         "graph": graph,

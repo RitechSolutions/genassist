@@ -3,6 +3,7 @@ import { useCallback, useState } from "react";
 
 import { Card } from "@/components/card";
 import { cn } from "@/helpers/utils";
+import type { FinalizeConversationResult } from "@/interfaces/liveConversation.interface";
 import { Transcript } from "@/interfaces/transcript.interface";
 
 import { ConversationDetailPane } from "./ConversationDetailPane";
@@ -29,7 +30,7 @@ type ConversationsWorkspaceProps = {
   refetchConversations: () => void;
   onTakeOver: (transcriptId: string) => Promise<boolean>;
   /** Awaited after a live conversation is finalized, so the owner can swap in the finalized view. */
-  onConversationFinalized?: (transcriptId: string) => void | Promise<void>;
+  onConversationFinalized?: (transcriptId: string, result: FinalizeConversationResult) => void | Promise<void>;
   sortedBy?: string;
   className?: string;
 };

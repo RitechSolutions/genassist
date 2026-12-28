@@ -1270,7 +1270,10 @@ class TestRatioTargetBadBaselines:
         assert result["training_samples"] == 200 - 2
         assert result["warnings"] == [
             "Dropped 2 training rows whose 'baseline' baseline is zero (2); a ratio target can't be "
-            "computed there. Rows, numbered from 1 in the data Train Model received: zero 6, 181."
+            "computed there. Rows, numbered from 1 in the data Train Model received: zero 6, 181.",
+            # With no validation rows the model is scored by cross-validation, and says so.
+            "No validation rows, so the model was scored by 5-fold cross-validation on its training rows. "
+            "Set a Validation Split to score it on rows it wasn't trained on.",
         ]
 
     @pytest.mark.asyncio

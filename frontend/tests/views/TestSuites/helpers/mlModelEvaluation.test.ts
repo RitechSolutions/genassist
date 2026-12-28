@@ -2,7 +2,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 import type { MLModel } from '@/interfaces/ml-model.interface';
 import { getModelPipelineRuns } from '@/services/mlModelPipelines';
-import { extractTrainingMetrics, getModelEvaluationMetrics } from '@/views/TestSuites/helpers/mlModelEvaluation';
+import { extractTrainingMetrics, getModelEvaluationMetrics, isCrossValidated } from '@/views/TestSuites/helpers/mlModelEvaluation';
 
 vi.mock('@/services/mlModelPipelines', () => ({
   getModelPipelineRuns: vi.fn(),
@@ -46,6 +46,39 @@ describe('extractTrainingMetrics', () => {
 describe('getModelEvaluationMetrics', () => {
   beforeEach(() => {
     mockedGetModelPipelineRuns.mockReset();
+  });
+
+  it('returns how the stored scores were made', async () => {
+    const result = await getModelEvaluationMetrics(
+      model({ r2_score: 0.8, mse: 0.2, scoring: { method: 'cross_validation', folds: 5 } } as unknown as MLModel['training_metrics'])
+    );
+
+    expect(result.taskType).toBe('regression');
+    expect(result.scoring).toEqual({ method: 'cross_validation', folds: 5 });
+  });
+
+  it('returns how a pipeline run scored a model that stores no scores itself', async () => {
+    mockedGetModelPipelineRuns.mockResolvedValue([
+      {
+        status: 'completed',
+        execution_output: {
+          output: { metrics: { r2_score: 0.8, mse: 0.2 }, scoring: { method: 'cross_validation', folds: 5 } },
+        },
+      },
+    ] as unknown as Awaited<ReturnType<typeof getModelPipelineRuns>>);
+
+    const result = await getModelEvaluationMetrics(model(undefined as unknown as MLModel['training_metrics']));
+
+    expect(result.scoring).toEqual({ method: 'cross_validation', folds: 5 });
+    expect(isCrossValidated(result)).toBe(true);
+    expect(isCrossValidated({ scoring: { method: 'validation_split' } })).toBe(false);
+  });
+
+  it('returns no scoring method for a model with no scores', async () => {
+    const result = await getModelEvaluationMetrics(model({}));
+
+    expect(result.taskType).toBeNull();
+    expect(result.scoring).toBeUndefined();
   });
 
   it('uses Train Model metrics without requiring a pipeline run', async () => {

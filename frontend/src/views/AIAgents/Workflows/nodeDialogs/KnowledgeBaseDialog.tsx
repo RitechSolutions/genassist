@@ -33,7 +33,8 @@ export const KnowledgeBaseDialog: React.FC<KnowledgeBaseDialogProps> = (
       selectedBases: data.selectedBases || [],
     }));
 
-  const [availableBases, setAvailableBases] = useState<KnowledgeItem[]>([]);
+  // null until the list is loaded
+  const [availableBases, setAvailableBases] = useState<KnowledgeItem[] | null>(null);
   const { toast } = useToast();
 
   useEffect(() => {
@@ -53,6 +54,18 @@ export const KnowledgeBaseDialog: React.FC<KnowledgeBaseDialogProps> = (
       loadKnowledgeBases();
     }
   }, [isOpen, data, toast]);
+
+  // Saved ids that aren't in this environment, listed so they can be unticked.
+  // An imported block can hold a {{variable}}, or entries that aren't ids.
+  const unknownBases =
+    availableBases && Array.isArray(data.selectedBases)
+      ? data.selectedBases.filter(
+          (id) =>
+            typeof id === "string" &&
+            !id.includes("{{") &&
+            !availableBases.some((base) => base.id === id)
+        )
+      : [];
 
   const toggleBase = (baseId: string) => {
     setValues((v) => ({
@@ -92,7 +105,7 @@ export const KnowledgeBaseDialog: React.FC<KnowledgeBaseDialogProps> = (
         />
       </div>
 
-      <div className="space-y-2">
+      <div className="space-y-2" data-field="query">
         <Label htmlFor="query">Query</Label>
         <DraggableTextArea
           id="query"
@@ -137,7 +150,7 @@ export const KnowledgeBaseDialog: React.FC<KnowledgeBaseDialogProps> = (
         </div>
       </div>
 
-      <div className="space-y-2">
+      <div className="space-y-2" data-field="selectedBases" aria-busy={!availableBases}>
         <Label>Knowledge Bases</Label>
         <div className="flex justify-end pb-2">
           <a
@@ -150,9 +163,12 @@ export const KnowledgeBaseDialog: React.FC<KnowledgeBaseDialogProps> = (
             <ExternalLink className="w-3 h-3" />
           </a>
         </div>
-        <ScrollArea className="h-40 border rounded-md p-2 w-full">
+        <ScrollArea className="h-40 border rounded-md p-2 w-full focus-within:ring-2 focus-within:ring-ring focus-within:ring-offset-1">
           <div className="space-y-2">
-            {availableBases.map((base) => (
+            {[
+              ...unknownBases.map((id) => ({ id, name: `Not in this environment (${id})` })),
+              ...(availableBases ?? []),
+            ].map((base) => (
               <div key={base.id} className="flex items-center space-x-2 w-full">
                 <Checkbox
                   id={`kb-${base.id}`}

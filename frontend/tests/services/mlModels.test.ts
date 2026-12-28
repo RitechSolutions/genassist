@@ -23,6 +23,7 @@ import { api, apiRequest, API_PREPROCESSING_TIMEOUT_MS } from "@/config/api";
 import {
   getAllMLModels,
   getMLModel,
+  getMLModelVersions,
   createMLModel,
   updateMLModel,
   deleteMLModel,
@@ -470,5 +471,17 @@ describe("uploadModelFile", () => {
     const cancelled = new CanceledError("Session ended");
     mockPost.mockRejectedValue(cancelled);
     await expect(uploadModelFile(file)).rejects.toBe(cancelled);
+  });
+});
+
+describe("getMLModelVersions", () => {
+  it("throws a 403 instead of answering that the model has no versions", async () => {
+    vi.mocked(apiRequest).mockResolvedValueOnce([]);
+    await getMLModelVersions("m1");
+    expect(vi.mocked(apiRequest).mock.lastCall?.[4]).toEqual({ rethrowForbidden: true });
+
+    const forbidden = new Error("403");
+    vi.mocked(apiRequest).mockRejectedValueOnce(forbidden);
+    await expect(getMLModelVersions("m1")).rejects.toBe(forbidden);
   });
 });

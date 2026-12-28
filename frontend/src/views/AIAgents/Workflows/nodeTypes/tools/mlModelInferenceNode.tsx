@@ -6,6 +6,14 @@ import { MLModelInferenceDialog } from "../../nodeDialogs/MLModelInferenceDialog
 import BaseNodeContainer from "../BaseNodeContainer";
 import nodeRegistry from "../../registry/nodeRegistry";
 import { NodeContentRow } from "../nodeContent";
+import { useQuery } from "@tanstack/react-query";
+import { useFeatureFlagVisible } from "@/components/featureFlag";
+import { FeatureFlags } from "@/config/featureFlags";
+import { modelVersionsQuery } from "@/views/MLModels/helpers/modelVersionsQuery";
+import {
+  cardVersionText,
+  mappedInputsText,
+} from "../../nodeDialogs/mlModelInferenceVersion";
 
 export const ML_MODEL_INFERENCE_NODE_TYPE = "mlModelInferenceNode";
 
@@ -30,21 +38,55 @@ const MLModelInferenceNode: React.FC<NodeProps<MLModelInferenceNodeData>> = ({
     }
   };
 
-  const nodeContent: NodeContentRow[] = [
-    {
-      label: "Model",
-      value: data.modelName,
-      placeholder: "None selected",
-    },
-    {
-      label: "Target",
-      value: "",
-    },
-    {
-      label: "Features",
-      value: "",
-    },
-  ];
+  // The version the node uses and its mapped inputs, with the ML redesign.
+  // A pinned node shows its version with the switch off too.
+  const showVersions =
+    useFeatureFlagVisible(FeatureFlags.WORKFLOW.ML_REDESIGN) ||
+    !!data.modelVersionId;
+  const { data: versions } = useQuery({
+    ...modelVersionsQuery(data.modelId || undefined),
+    enabled: showVersions && !!data.modelId,
+  });
+
+  const nodeContent: NodeContentRow[] = showVersions
+    ? [
+        {
+          label: "Model",
+          value: data.modelName,
+          placeholder: "None selected",
+        },
+        {
+          label: "Version",
+          value: data.modelId
+            ? cardVersionText(
+                data.modelVersionId,
+                data.modelVersionNumber,
+                versions
+              )
+            : "",
+          placeholder: "Select a model first",
+        },
+        {
+          label: "Inputs",
+          value: mappedInputsText(data.inferenceInputs),
+          placeholder: "None mapped",
+        },
+      ]
+    : [
+        {
+          label: "Model",
+          value: data.modelName,
+          placeholder: "None selected",
+        },
+        {
+          label: "Target",
+          value: "",
+        },
+        {
+          label: "Features",
+          value: "",
+        },
+      ];
 
   return (
     <>

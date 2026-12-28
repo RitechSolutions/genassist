@@ -426,7 +426,7 @@ export const MCPDialog: React.FC<MCPDialogProps> = (props) => {
 
       {connectionType === "stdio" ? (
         <>
-          <div className="space-y-2">
+          <div className="space-y-2" data-field="command">
             <Label htmlFor="stdioCommand">Command *</Label>
             <DraggableInput
               id="stdioCommand"
@@ -471,7 +471,7 @@ export const MCPDialog: React.FC<MCPDialogProps> = (props) => {
         </>
       ) : (
         <>
-          <div className="space-y-2">
+          <div className="space-y-2" data-field="url">
             <Label htmlFor="httpUrl">MCP Server URL *</Label>
             <DraggableInput
               id="httpUrl"
@@ -568,7 +568,7 @@ export const MCPDialog: React.FC<MCPDialogProps> = (props) => {
                 </dl>
               </div>
 
-              <div className="space-y-2">
+              <div className="space-y-2" data-field="oauth2_issuer_url">
                 <Label htmlFor="oauth2DiscoveryUrl">OIDC issuer URL *</Label>
                 <DraggableInput
                   id="oauth2DiscoveryUrl"
@@ -583,7 +583,7 @@ export const MCPDialog: React.FC<MCPDialogProps> = (props) => {
                 </div>
               </div>
 
-              <div className="space-y-2">
+              <div className="space-y-2" data-field="oauth2_client_id">
                 <Label htmlFor="oauth2ClientId">Client ID *</Label>
                 <DraggableInput
                   id="oauth2ClientId"
@@ -594,7 +594,7 @@ export const MCPDialog: React.FC<MCPDialogProps> = (props) => {
                 />
               </div>
 
-              <div className="space-y-2">
+              <div className="space-y-2" data-field="oauth2_client_secret">
                 <Label htmlFor="oauth2ClientSecret">Client Secret *</Label>
                 <DraggableInput
                   id="oauth2ClientSecret"
@@ -672,7 +672,7 @@ export const MCPDialog: React.FC<MCPDialogProps> = (props) => {
         </>
       )}
 
-      <div className="space-y-2">
+      <div className="space-y-2" data-field="whitelistedTools">
         <div className="flex justify-between items-center">
           <Label>Available Tools</Label>
           <Button

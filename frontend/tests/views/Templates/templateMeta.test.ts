@@ -1,12 +1,14 @@
 import { describe, it, expect } from "vitest";
-import { BookOpen, Headphones, FileText, Mail, Sparkles } from "lucide-react";
+import { BookOpen, Headphones, FileText, Mail, Sparkles, TrendingUp, Users, Zap } from "lucide-react";
 import {
   CATEGORIES,
+  categoryChips,
   categoryChoices,
   categoryColor,
+  categoryKey,
+  defaultIconName,
+  ICON_CHOICES,
   iconFor,
-  nodeLabel,
-  capabilities,
 } from "@/views/Templates/templateMeta";
 
 const PRIMARY = "hsl(var(--primary))";
@@ -66,6 +68,94 @@ describe("iconFor", () => {
   it("keeps a template's own icon over its category's", () => {
     expect(iconFor("Mail", "Knowledge")).toBe(Mail);
   });
+
+  it("treats a name that is only a built-in object key as unknown", () => {
+    expect(iconFor("constructor", "Sales")).toBe(TrendingUp);
+    expect(iconFor("__proto__")).toBe(Sparkles);
+    expect(iconFor("valueOf", "HR")).toBe(Users);
+  });
+});
+
+describe("ICON_CHOICES", () => {
+  it("offers each category's own icon, so a template can pick any icon a card draws", () => {
+    const offered = ICON_CHOICES.map((choice) => choice.icon);
+    for (const category of CATEGORIES) expect(offered).toContain(category.icon);
+    expect(offered).toContain(Sparkles);
+  });
+
+  it("offers every icon once, under a name the card draws it by", () => {
+    const names = ICON_CHOICES.map((choice) => choice.name);
+    expect(new Set(names).size).toBe(names.length);
+    expect(new Set(ICON_CHOICES.map((choice) => choice.icon)).size).toBe(names.length);
+    for (const choice of ICON_CHOICES) expect(iconFor(choice.name)).toBe(choice.icon);
+  });
+
+  it("draws the icons that had no name before", () => {
+    expect(iconFor("Users")).toBe(Users);
+    expect(iconFor("Zap", "Knowledge")).toBe(Zap);
+    expect(iconFor("TrendingUp")).toBe(TrendingUp);
+  });
+});
+
+describe("defaultIconName", () => {
+  it("names the category's icon, which the picker shows until one is picked", () => {
+    expect(defaultIconName("Customer Support")).toBe("Headphones");
+    expect(defaultIconName(" hr ")).toBe("Users");
+    expect(defaultIconName("Sales")).toBe("TrendingUp");
+  });
+
+  it("names the default icon without a known category", () => {
+    expect(defaultIconName("")).toBe("Sparkles");
+    expect(defaultIconName(null)).toBe("Sparkles");
+    expect(defaultIconName("Onboarding")).toBe("Sparkles");
+  });
+
+  it("names an icon the card draws for that category", () => {
+    for (const category of CATEGORIES) {
+      expect(iconFor(defaultIconName(category.name))).toBe(iconFor(null, category.name));
+    }
+  });
+});
+
+describe("categoryKey", () => {
+  it("is the same whatever the case or spacing", () => {
+    expect(categoryKey("Billing  Ops ")).toBe(categoryKey("billing ops"));
+    expect(categoryKey("BILLING OPS")).toBe("billing ops");
+  });
+
+  it("puts a known category's other names under its key", () => {
+    expect(categoryKey("Support")).toBe(categoryKey("Customer Support"));
+    expect(categoryKey("human resources")).toBe(categoryKey("HR"));
+  });
+
+  it("matches a Turkish capital I as the database does", () => {
+    expect(categoryKey("PRODUCTİVİTY")).toBe(categoryKey("Productivity"));
+  });
+});
+
+describe("categoryChips", () => {
+  it("makes one chip for a category saved in several cases", () => {
+    expect(categoryChips(["Customer Support", "customer support", "Support", "Billing", "billing", null, ""])).toEqual([
+      { key: "customer support", name: "Customer Support", count: 3, color: categoryColor("Customer Support") },
+      { key: "billing", name: "Billing", count: 2, color: categoryColor("Billing") },
+    ]);
+  });
+
+  it("names a chip by its most used spelling, the first one on a tie", () => {
+    expect(categoryChips(["billing ops", "Billing Ops", "Billing Ops"])[0].name).toBe("Billing Ops");
+    expect(categoryChips(["billing ops", "Billing Ops"])[0].name).toBe("billing ops");
+  });
+
+  it("puts the most used category first and keeps the order of a tie", () => {
+    const chips = categoryChips(["Sales", "Onboarding", "Billing", "Billing"]);
+    expect(chips.map((chip) => chip.name)).toEqual(["Billing", "Sales", "Onboarding"]);
+  });
+
+  it("gives each template's category the key of its chip", () => {
+    const saved = ["Field service", "FIELD  SERVICE", "Support"];
+    const keys = new Set(categoryChips(saved).map((chip) => chip.key));
+    for (const category of saved) expect(keys.has(categoryKey(category))).toBe(true);
+  });
 });
 
 describe("categoryChoices", () => {
@@ -85,47 +175,5 @@ describe("categoryChoices", () => {
 
   it("doesn't repeat a category under another name or case", () => {
     expect(categoryChoices(["knowledge", "Support", "Human Resources"])).toEqual(known);
-  });
-});
-
-describe("nodeLabel", () => {
-  it("maps known node types to human labels", () => {
-    expect(nodeLabel("agentNode")).toBe("Agent");
-    expect(nodeLabel("externalAgentNode")).toBe("Agent");
-    expect(nodeLabel("voiceAgentNode")).toBe("Voice");
-    expect(nodeLabel("ttsNode")).toBe("Voice");
-    expect(nodeLabel("workflowExecutorNode")).toBe("Sub-flow");
-  });
-
-  it("strips the trailing 'Node' for unknown types", () => {
-    expect(nodeLabel("someCustomNode")).toBe("someCustom");
-    expect(nodeLabel("plainThing")).toBe("plainThing");
-  });
-});
-
-describe("capabilities", () => {
-  it("maps and de-duplicates labels preserving first-seen order", () => {
-    expect(capabilities(["agentNode", "llmModelNode"])).toEqual(["Agent", "LLM"]);
-    expect(capabilities(["agentNode", "externalAgentNode"])).toEqual(["Agent"]);
-    expect(capabilities(["llmModelNode", "agentNode", "llmModelNode"])).toEqual(["LLM", "Agent"]);
-    expect(capabilities(["ttsNode", "sttNode"])).toEqual(["Voice"]);
-  });
-
-  it("filters out structural/plumbing nodes when meaningful ones remain", () => {
-    expect(capabilities(["agentNode", "chatInputNode", "llmModelNode"])).toEqual([
-      "Agent",
-      "LLM",
-    ]);
-  });
-
-  it("falls back to the full set when only structural nodes are present", () => {
-    expect(capabilities(["chatInputNode", "chatOutputNode"])).toEqual([
-      "chatInput",
-      "chatOutput",
-    ]);
-  });
-
-  it("returns [] for an empty input", () => {
-    expect(capabilities([])).toEqual([]);
   });
 });

@@ -79,6 +79,23 @@ async def list_review_queue(
 
 
 @router.get(
+    "/review/{template_id}",
+    response_model=TemplateRead,
+    dependencies=[
+        Depends(auth),
+        Depends(permissions(P.Template.APPROVE)),
+        Depends(require_master_scope),
+    ],
+)
+async def get_review_template(
+    template_id: UUID,
+    service: TemplateService = Injected(TemplateService),
+):
+    """A submission waiting for review, with its design."""
+    return await service.get_pending(template_id)
+
+
+@router.get(
     "/{template_id}",
     response_model=TemplateRead,
     dependencies=[

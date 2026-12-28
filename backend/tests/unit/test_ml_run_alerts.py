@@ -278,6 +278,25 @@ class TestAlertScheduledRun:
         assert "Candidate v2 scores: not scored" in send.await_args.args[0].text
 
     @pytest.mark.asyncio
+    async def test_a_run_kept_on_a_model_with_nothing_live_alerts_without_naming_a_live_version(self):
+        flags = SimpleNamespace(is_enabled=AsyncMock(return_value=True))
+        recipients = alerts.AlertRecipients(emails=["o@x.io"], slack_channel=None, slack_token=None)
+        run = self._run("completed")
+        candidate = SimpleNamespace(id=uuid4(), version_number=2, training_metrics={"rmse": 7.0})
+        model = SimpleNamespace(name="Churn", active_version_id=None)
+        with patch("app.services.feature_flag.FeatureFlagService", return_value=flags), \
+                patch.object(alerts, "load_recipients", AsyncMock(return_value=recipients)), \
+                patch.object(alerts, "send_alert", AsyncMock(return_value={"email": True})) as send:
+            await alerts.alert_scheduled_run(self._session(run, model, [candidate]), run.id)
+        alert = send.await_args.args[0]
+        assert alert.outcome == alerts.KEPT
+        assert alert.subject == (
+            "Scheduled run of Churn was kept as a candidate; no version is live until someone promotes one"
+        )
+        assert alert.scores == ("Candidate v2 scores: rmse 7",)
+        assert "live version" not in alert.text.lower()
+
+    @pytest.mark.asyncio
     async def test_a_run_whose_version_is_the_active_one_sends_nothing(self):
         # The model had no Active version, so the run's version went live.
         flags = SimpleNamespace(is_enabled=AsyncMock(return_value=True))

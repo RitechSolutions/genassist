@@ -97,7 +97,7 @@ export function GuardrailChecksEditor({
 
   return (
     <div className="space-y-6">
-      <div className="space-y-2">
+      <div className="space-y-2" data-field="providerId">
         <Label htmlFor="guardrails-judge">Judge model</Label>
         <Select
           value={judgeProviderId ?? ""}

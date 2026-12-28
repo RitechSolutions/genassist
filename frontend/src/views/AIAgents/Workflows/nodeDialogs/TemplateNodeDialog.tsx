@@ -54,7 +54,7 @@ export const TemplateNodeDialog: React.FC<TemplateNodeDialogProps> = (
             className="w-full"
           />
         </div>
-        <div>
+        <div data-field="template">
           <Label htmlFor="template">Template</Label>
           <DraggableTextArea
             id="template"

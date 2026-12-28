@@ -230,4 +230,29 @@ describe("replaceReferences", () => {
       inferenceInputs: { age: "{{input.age}}", tenure: "" },
     });
   });
+
+  it("drops a pinned version when the model is replaced: it belongs to the old model", () => {
+    const nodes = [
+      node("m", "mlModelInferenceNode", {
+        modelId: "old",
+        modelName: "Churn",
+        modelVersionId: "version-of-old",
+        modelVersionNumber: 2,
+        inferenceInputs: { age: "{{input.age}}" },
+      }),
+    ];
+    const result = replaceReferences(nodes, [
+      {
+        nodeId: "m",
+        field: field("mlModelInferenceNode", "modelId"),
+        from: ["old"],
+        to: [target("new", { name: "Churn v2", inputs: ["age"] })],
+      },
+    ]);
+    expect(result[0].data).toEqual({
+      modelId: "new",
+      modelName: "Churn v2",
+      inferenceInputs: { age: "{{input.age}}" },
+    });
+  });
 });

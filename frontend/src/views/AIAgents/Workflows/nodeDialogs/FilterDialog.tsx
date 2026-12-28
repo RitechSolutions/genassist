@@ -71,7 +71,7 @@ export const FilterDialog: React.FC<FilterDialogProps> = (props) => {
         />
       </div>
 
-      <div className="space-y-2">
+      <div className="space-y-2" data-field="field">
         <Label htmlFor="filter-field">Field</Label>
         <DraggableInput
           id="filter-field"

@@ -24,6 +24,9 @@ from app.db.models.test_suite import (
     TestToolRuleResultModel,
 )
 from app.services.evaluation_text import (
+    output_text_contains as _output_text_contains,
+    same_output_text as _same_output_text,
+    without_prediction_stamp,
     display_name as _display_name,
     normalize_text as _normalize_text,
     reply_text as _reply_text,
@@ -1270,7 +1273,7 @@ class SimpleEvaluatorRegistry:
         expected = _normalize_text(reference_outputs)
         if not expected:
             return _no_expected_reply("exact_match")
-        passed = bool(actual and actual == expected)
+        passed = bool(actual and _same_output_text(outputs, reference_outputs))
         return {
             "key": "exact_match",
             "score": passed,
@@ -1291,7 +1294,7 @@ class SimpleEvaluatorRegistry:
         expected = _normalize_text(reference_outputs)
         if not expected:
             return _no_expected_reply("contains")
-        passed = bool(actual and expected.casefold() in actual.casefold())
+        passed = bool(actual and _output_text_contains(outputs, reference_outputs))
         return {
             "key": "contains",
             "score": passed,
@@ -1346,6 +1349,7 @@ class SimpleEvaluatorRegistry:
                 "passed": False,
                 "comment": "Expected both output and reference to be JSON objects.",
             }
+        outputs, reference_outputs = without_prediction_stamp(outputs, reference_outputs)
         passed = outputs == reference_outputs
         return {
             "key": "json_match",
@@ -1371,12 +1375,14 @@ class SimpleEvaluatorRegistry:
         field = config.get("field")
         expected_value = config.get("expected", reference_outputs)
 
-        actual = _normalize_text(_read_path(payload, field)) if field else _reply_text(outputs)
+        found = _read_path(payload, field) if field else outputs
+        actual = _normalize_text(found) if field else _reply_text(found)
         expected = _normalize_text(expected_value)
         # Only the turn's expected reply can be missing; a configured value is the user's call.
         if not expected and "expected" not in config:
             return _no_expected_reply("field_equals")
-        passed = bool(actual and expected and actual == expected)
+        same = actual == expected or _same_output_text(found, expected_value)
+        passed = bool(actual and expected and same)
 
         return {
             "key": "field_equals",

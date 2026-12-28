@@ -410,6 +410,11 @@ async def _run_inference(monkeypatch, model, model_type, inference_inputs=None, 
     )
 
 
+def _results_and_labels(result):
+    """Each row's prediction and label, without the version and time it also carries."""
+    return [{"result": row["result"], "label": row["label"]} for row in result["prediction_details"]]
+
+
 class TestInferenceOutput:
     @pytest.fixture(autouse=True)
     def _model_file(self, monkeypatch, tmp_path):
@@ -430,7 +435,7 @@ class TestInferenceOutput:
         assert result["prediction"] == [12.75]
         assert isinstance(result["prediction"][0], float)
         assert result["prediction_label"] == [None]
-        assert result["prediction_details"] == [{"result": 12.75, "label": None}]
+        assert _results_and_labels(result) == [{"result": 12.75, "label": None}]
         assert result["batch_size"] == 1
         assert "feature_order_source" not in result
         json.dumps(result)
@@ -449,7 +454,7 @@ class TestInferenceOutput:
 
         assert result["prediction"] == [12.75]
         assert result["prediction_label"] == [None]
-        assert result["prediction_details"] == [{"result": 12.75, "label": None}]
+        assert _results_and_labels(result) == [{"result": 12.75, "label": None}]
 
     @pytest.mark.asyncio
     async def test_flattens_numpy_matrix_regression_output(self, monkeypatch):
@@ -465,7 +470,7 @@ class TestInferenceOutput:
 
         assert result["prediction"] == [12.75]
         assert result["prediction_label"] == [None]
-        assert result["prediction_details"] == [{"result": 12.75, "label": None}]
+        assert _results_and_labels(result) == [{"result": 12.75, "label": None}]
 
     @pytest.mark.asyncio
     async def test_preserves_multi_output_regression_as_numeric_lists(self, monkeypatch):
@@ -481,7 +486,7 @@ class TestInferenceOutput:
 
         assert result["prediction"] == [[12.75, 3.5]]
         assert result["prediction_label"] == [None]
-        assert result["prediction_details"] == [
+        assert _results_and_labels(result) == [
             {"result": [12.75, 3.5], "label": None}
         ]
         json.dumps(result)
@@ -528,7 +533,7 @@ class TestInferenceOutput:
         assert model.predict_proba_calls == 1
         assert result["prediction"] == ["denied"]
         assert result["prediction_label"] == ["denied"]
-        assert result["prediction_details"] == [{"result": "denied", "label": "denied"}]
+        assert _results_and_labels(result) == [{"result": "denied", "label": "denied"}]
         assert [detail["label"] for detail in result["prediction_details"]] == result["prediction_label"]
         assert result["probabilities"] == [{"Class_denied": 0.25, "Class_approved": 0.75}]
         assert result["confidences"] == [0.25]
@@ -600,7 +605,7 @@ class TestInferenceOutput:
 
         assert result["prediction"] == ["approved"]
         assert result["prediction_label"] == ["approved"]
-        assert result["prediction_details"] == [{"result": "approved", "label": "approved"}]
+        assert _results_and_labels(result) == [{"result": "approved", "label": "approved"}]
         assert result["probabilities"] == [{"Class_denied": 0.125, "Class_approved": 0.875}]
         assert result["confidences"] == [0.875]
 
@@ -624,7 +629,7 @@ class TestInferenceOutput:
 
         assert result["prediction"] == ["approved"]
         assert result["prediction_label"] == ["approved"]
-        assert result["prediction_details"] == [{"result": "approved", "label": "approved"}]
+        assert _results_and_labels(result) == [{"result": "approved", "label": "approved"}]
         assert "probabilities" not in result
         assert "confidences" not in result
         assert "Probabilities unavailable" in caplog.text
@@ -646,7 +651,7 @@ class TestInferenceOutput:
 
         assert result["prediction"] == ["approved"]
         assert result["prediction_label"] == ["approved"]
-        assert result["prediction_details"] == [{"result": "approved", "label": "approved"}]
+        assert _results_and_labels(result) == [{"result": "approved", "label": "approved"}]
         assert "probabilities" not in result
         assert "confidences" not in result
 

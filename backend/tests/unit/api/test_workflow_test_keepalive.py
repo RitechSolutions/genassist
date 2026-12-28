@@ -20,7 +20,7 @@ from app.middlewares.read_after_write_middleware import ReadAfterWriteMiddleware
 WORKFLOW_ID = UUID("0199e3a0-0000-7000-8000-000000000003")
 TEST_BODY = {"input_data": {"message": "hi"}, "workflow": {"name": "g", "version": "1", "nodes": [], "edges": []}}
 NODE_BODY = {"node_type": "pythonToolNode", "node_config": {"code": "x"}, "input_data": {}}
-KEEPALIVE = {"X-Keepalive": "1"}
+KEEPALIVE = {"keepalive": "1"}
 
 
 @pytest.fixture
@@ -73,7 +73,9 @@ def studio(monkeypatch):
     app.state.injector = SimpleNamespace(get=lambda cls: FakeWorkflowService())
     app.add_api_route("/test", route.test_workflow, methods=["POST"])
     app.add_api_route("/test-node", route.test_individual_node, methods=["POST"])
-    return TestClient(app, headers=KEEPALIVE), state
+    client = TestClient(app)
+    client.params = KEEPALIVE
+    return client, state
 
 
 def test_a_long_run_answers_json_after_keepalive_bytes(studio):
@@ -102,18 +104,18 @@ def test_an_engine_failure_after_the_start_is_a_200_envelope_with_its_text(studi
 
 
 @pytest.mark.parametrize(
-    "url, body, status, expected",
+    "url, params, body, status, expected",
     [
-        ("/test", {}, 400, {"detail": "Input message is required"}),
-        (f"/test?workflow_id={WORKFLOW_ID}", {"input_data": {"message": "hi"}}, 404, "WORKFLOW_NOT_FOUND"),
-        ("/test-node", {**NODE_BODY, "node_type": "nope"}, 400, None),
+        ("/test", None, {}, 400, {"detail": "Input message is required"}),
+        ("/test", {"workflow_id": str(WORKFLOW_ID)}, {"input_data": {"message": "hi"}}, 404, "WORKFLOW_NOT_FOUND"),
+        ("/test-node", None, {**NODE_BODY, "node_type": "nope"}, 400, None),
     ],
 )
-def test_pre_stream_refusals_keep_their_status(studio, url, body, status, expected):
+def test_pre_stream_refusals_keep_their_status(studio, url, params, body, status, expected):
     client, state = studio
     state.lookup_error = AppException(ErrorKey.WORKFLOW_NOT_FOUND, 404)
 
-    response = client.post(url, json=body)
+    response = client.post(url, params=params, json=body)
 
     assert response.status_code == status
     if isinstance(expected, dict):
@@ -135,9 +137,9 @@ def test_a_node_test_failure_after_the_start_is_a_200_envelope(studio):
 
 
 @pytest.mark.parametrize("url, body", [("/test", TEST_BODY), ("/test-node", NODE_BODY)])
-def test_without_the_keepalive_header_a_run_failure_keeps_its_error_status(studio, url, body):
+def test_without_the_keepalive_param_a_run_failure_keeps_its_error_status(studio, url, body):
     client, state = studio
-    client.headers.pop("X-Keepalive")
+    client.params = {}
     state.fail = RuntimeError("boom")
 
     response = client.post(url, json=body)
@@ -146,9 +148,10 @@ def test_without_the_keepalive_header_a_run_failure_keeps_its_error_status(studi
     assert response.json() == {"detail": "boom"}
 
 
-def test_without_the_keepalive_header_a_run_answers_plain_json(studio):
+def test_without_the_keepalive_param_a_run_answers_plain_json_even_with_the_old_header(studio):
     client, state = studio
-    client.headers.pop("X-Keepalive")
+    client.params = {}
+    client.headers["X-Keepalive"] = "1"
 
     response = client.post("/test", json=TEST_BODY)
 
@@ -215,9 +218,9 @@ def test_a_queued_training_job_arrives_as_the_job_through_keepalive(queued_train
     "url, body, kind",
     [("/test-node", TRAIN_NODE_BODY, "node"), ("/test", TRAIN_WORKFLOW_BODY, "workflow")],
 )
-def test_without_the_keepalive_header_a_queued_job_is_still_a_202(queued_training, url, body, kind):
+def test_without_the_keepalive_param_a_queued_job_is_still_a_202(queued_training, url, body, kind):
     client, _ = queued_training
-    client.headers.pop("X-Keepalive")
+    client.params = {}
 
     response = client.post(url, json=body)
 
@@ -229,7 +232,7 @@ def test_without_the_keepalive_header_a_queued_job_is_still_a_202(queued_trainin
 def test_a_second_training_test_is_refused_with_409(studio, monkeypatch, keepalive):
     client, _ = studio
     if not keepalive:
-        client.headers.pop("X-Keepalive")
+        client.params = {}
 
     async def queue(kind, training_nodes, payload):
         raise AppException(ErrorKey.ML_TRAINING_JOB_ALREADY_RUNNING, 409, "You already have a training test running.")
@@ -293,7 +296,7 @@ def _real_queue(monkeypatch, queued):
 def test_the_real_queued_job_reaches_the_client_whole(studio, monkeypatch, keepalive, status):
     client, _ = studio
     if not keepalive:
-        client.headers.pop("X-Keepalive")
+        client.params = {}
     queued = []
     _real_queue(monkeypatch, queued)
 

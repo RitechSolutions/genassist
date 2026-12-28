@@ -1218,6 +1218,15 @@ There is one `output_<case id>` handler per entry in `cases` (case `case_1` → 
 | inferenceInputs | object | No | Dynamic feature inputs for prediction (Record of field name → value) |
 | name | text | No | Node name |
 
+**Output fields:**
+| Field | Description |
+|---|---|
+| prediction | List with one prediction per row |
+| prediction_details | List with one object per row: `result`, `label`, `model_version`, `model_version_id`, `predicted_at` |
+| model_version | The model version that answered, e.g. "v3" (null when it isn't known) |
+| model_version_id | Id of that version |
+| predicted_at | When it predicted, in UTC (ISO 8601) |
+
 ---
 
 ### trainDataSourceNode — Train Data Source

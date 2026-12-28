@@ -4,6 +4,7 @@ The older methods grade as the runner graded them. Their checks come from the co
 the same turn, read as the run reads it.
 """
 import asyncio
+import json
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, patch
 
@@ -133,6 +134,110 @@ class TestReplies:
     def test_json_match_compares_the_whole_output(self, output, verdict):
         turn_case = case(expected={"a": 1})
         assert same("json_match", {}, turn_case, trace(output)) == (verdict, verdict)
+
+    def test_json_match_of_a_prediction_ignores_when_it_was_made(self):
+        def output(at, version="v2", result=20):
+            stamp = {"model_version": version, "model_version_id": f"id-{version}", "predicted_at": at}
+            return {"prediction": [result], "prediction_details": [{"result": result, **stamp}], **stamp}
+
+        without_stamp = {"prediction": [20], "prediction_details": [{"result": 20}]}
+        for expected in (output("monday"), without_stamp):
+            assert same("json_match", {}, case(expected=expected), trace(output("tuesday"))) == ("passed", "passed")
+            wrong = trace(output("tuesday", result=10))
+            assert same("json_match", {}, case(expected=expected), wrong) == ("failed", "failed")
+        newer = trace(output("tuesday", version="v3"))
+        assert same("json_match", {}, case(expected=output("monday")), newer) == ("failed", "failed")
+
+    @pytest.mark.parametrize("written", [str, json.dumps])
+    @pytest.mark.parametrize("saved_with_stamp", [True, False])
+    @pytest.mark.parametrize("technique, field", [
+        ("exact_match", None), ("contains", None), ("field_equals", None),
+        ("field_equals", "outputs"), ("field_equals", "outputs.prediction_details"),
+    ])
+    def test_text_checks_of_a_prediction_ignore_when_it_was_made(self, technique, field, saved_with_stamp, written):
+        def output(at, version="v2", result=20):
+            stamp = {"model_version": version, "model_version_id": f"id-{version}", "predicted_at": at}
+            stamp = stamp if saved_with_stamp or at != "monday" else {}
+            return {"prediction": [result], "prediction_details": [{"result": result, **stamp}], **stamp}
+
+        saved = output("monday")
+        saved = written(saved["prediction_details"] if field == "outputs.prediction_details" else saved)
+        typed = {"field": field, "expected": saved} if technique == "field_equals" else {}
+        # Against the expected reply, and against a value typed into the method.
+        for config in ({key: value for key, value in typed.items() if key != "expected"}, typed):
+            verdicts = [
+                same(technique, config, case(expected=saved), trace(turn))
+                for turn in (output("tuesday"), output("tuesday", result=10), output("tuesday", version="v3"))
+            ]
+            other_version = "failed" if saved_with_stamp else "passed"
+            assert verdicts == [("passed", "passed"), ("failed", "failed"), (other_version, other_version)]
+
+    @pytest.mark.parametrize("written", [str, json.dumps, lambda rows: json.dumps(rows, indent=2, sort_keys=True)])
+    @pytest.mark.parametrize("technique", ["exact_match", "contains", "field_equals", "json_match"])
+    def test_predictions_inside_other_text_ignore_when_they_were_made(self, technique, written):
+        def reply(at, version="v2", result=20):
+            stamp = {"model_version": version, "model_version_id": f"id-{version}", "predicted_at": at}
+            rows = [{"result": result, "label": None, **(stamp if at else {})}]
+            return {"answer" if technique == "json_match" else "message": f"Rows: {written(rows)}, it's done"}
+
+        for saved_at, other_version in (("monday", "failed"), (None, "passed")):
+            saved = reply(saved_at)
+            saved = saved if technique == "json_match" else saved["message"]
+            verdicts = [
+                same(technique, {}, case(expected=saved), trace(turn))
+                for turn in (reply("tuesday"), reply("tuesday", result=10), reply("tuesday", version="v3"))
+            ]
+            assert verdicts == [("passed", "passed"), ("failed", "failed"), (other_version, other_version)]
+
+    @pytest.mark.parametrize("written", [str, json.dumps])
+    def test_a_row_copied_from_an_earlier_output_is_found(self, written):
+        def row(at, version="v2"):
+            stamp = {"model_version": version, "model_version_id": f"id-{version}", "predicted_at": at}
+            return {"result": 20, "label": None, **stamp}
+
+        for copied in (written(row("monday")), written(row("monday")).split(", ", 2)[2]):
+            for turn, verdict in ((row("tuesday"), "passed"), (row("tuesday", version="v3"), "failed")):
+                reply = {"message": f"Rows: {written([row('sunday', version='v1'), turn])}"}
+                assert same("contains", {}, case(expected=copied), trace(reply)) == (verdict, verdict)
+        whole = {"prediction": [20], "prediction_details": [row("tuesday")], **row("tuesday")}
+        assert same("contains", {}, case(expected=str(row("monday"))), trace(whole)) == ("passed", "passed")
+
+    @pytest.mark.parametrize("technique", ["exact_match", "contains", "json_match"])
+    def test_a_pinned_version_retired_since_does_not_change_the_result(self, technique):
+        def output(at, *warnings):
+            stamp = {"model_version": "v1", "model_version_id": "id-v1", "predicted_at": at}
+            return {"prediction": [20], **({"warnings": list(warnings)} if warnings else {}), **stamp}
+
+        retired = "This node is pinned to v1 of Demo, which is retired. It still runs; choose another version."
+        for before, after, verdict in (
+            (output("monday"), output("tuesday", retired), "passed"),
+            (output("monday", retired), output("tuesday"), "passed"),
+            (output("monday", "Defaults used."), output("tuesday", "Defaults used.", retired), "passed"),
+            (output("monday"), output("tuesday", "Defaults used."), "failed"),
+        ):
+            expected = before if technique == "json_match" else str(before)
+            assert same(technique, {}, case(expected=expected), trace(after)) == (verdict, verdict)
+
+    def test_the_time_alone_or_in_other_text_is_still_compared(self):
+        stamp = {"model_version": "v2", "model_version_id": "id", "predicted_at": "tuesday"}
+        reply = {"message": f"Rows: {json.dumps([{'result': 20, **stamp}])}"}
+        assert same("contains", {}, case(expected='"predicted_at": "monday"'), trace(reply)) == ("failed", "failed")
+        other = {"message": 'Rows: [{"a": 1, "predicted_at": "tuesday"}]'}
+        expected = 'Rows: [{"a": 1, "predicted_at": "monday"}]'
+        for technique in ("exact_match", "contains"):
+            assert same(technique, {}, case(expected=expected), trace(other)) == ("failed", "failed")
+
+    def test_part_of_a_prediction_is_found_as_before(self):
+        stamp = {"model_version": "v2", "model_version_id": "id", "predicted_at": "now"}
+        output = {"prediction": [20], "prediction_details": [{"result": 20, "label": None, **stamp}], **stamp}
+        for expected, verdict in (("[{'result': 20, 'label': None}]", "passed"), ("[{'result': 10", "failed")):
+            assert same("contains", {}, case(expected=expected), trace(output)) == (verdict, verdict)
+
+    @pytest.mark.parametrize("technique", ["exact_match", "contains"])
+    def test_an_output_without_predictions_is_compared_as_it_is(self, technique):
+        output = {"answer": 1, "predicted_at": "tuesday"}
+        expected = str({"answer": 1, "predicted_at": "monday"})
+        assert same(technique, {}, case(expected=expected), trace(output)) == ("failed", "failed")
 
     def test_json_match_tells_true_from_one(self):
         # Python took True for 1; the check does not, which is stricter.

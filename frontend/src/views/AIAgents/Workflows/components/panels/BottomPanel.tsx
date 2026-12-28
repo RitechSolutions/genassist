@@ -15,11 +15,9 @@ import {
   DropdownMenuItem,
   DropdownMenuTrigger,
 } from "@/components/dropdown-menu";
-import { useFeatureFlagVisible } from "@/components/featureFlag";
-import { FeatureFlags } from "@/config/featureFlags";
-import { useAudioProvidersEnabled } from "../../hooks/useAudioProviderConfig";
+import { useHiddenReferenceKinds } from "../../hooks/useHiddenReferenceKinds";
 import { ReferenceCheck, checkReferences } from "../../utils/referenceTargets";
-import { ReferenceKind, replaceReferences } from "../../utils/workflowReferences";
+import { replaceReferences } from "../../utils/workflowReferences";
 import { graphFromWorkflowFile, toWorkflowFile } from "../../utils/workflowFile";
 import { MissingReferencesDialog } from "../MissingReferencesDialog";
 
@@ -58,10 +56,7 @@ const BottomPanel: React.FC<BottomPanelProps> = ({
   workflowRef.current = workflow;
   // Bumped per picked file, so only the newest upload loads.
   const uploadRun = useRef(0);
-  const fallbackChainsEnabled = useFeatureFlagVisible(
-    FeatureFlags.LLM_SETTINGS.SHOW_FALLBACK_CHAINS
-  );
-  const audioProvidersEnabled = useAudioProvidersEnabled();
+  const hiddenKinds = useHiddenReferenceKinds();
 
   const {
     state: executionState,
@@ -195,10 +190,7 @@ const BottomPanel: React.FC<BottomPanelProps> = ({
 
         const uploaded: UploadedGraph = graphFromWorkflowFile(importedWorkflow);
         // Ids from another environment don't resolve here, so offer replacements first.
-        const skipKinds: ReferenceKind[] = [];
-        if (!fallbackChainsEnabled) skipKinds.push("fallbackChain");
-        if (!audioProvidersEnabled) skipKinds.push("audioProvider");
-        const check = await checkReferences(uploaded.nodes ?? [], skipKinds);
+        const check = await checkReferences(uploaded.nodes ?? [], hiddenKinds);
         // A newer upload or another workflow took over meanwhile.
         if (run !== uploadRun.current || workflowRef.current.id !== workflowId) return;
         setIsCheckingUpload(false);

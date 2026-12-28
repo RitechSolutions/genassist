@@ -101,7 +101,7 @@ export const WebScraperDialog: React.FC<
         />
       </div>
 
-      <div className="space-y-2">
+      <div className="space-y-2" data-field="url">
         <Label htmlFor="url">URL</Label>
         <DraggableInput
           id="url"
@@ -115,7 +115,7 @@ export const WebScraperDialog: React.FC<
         </div>
       </div>
 
-      <div className="space-y-2">
+      <div className="space-y-2" data-field="format">
         <Label htmlFor="format">Output Format</Label>
         <Select
           value={values.format}

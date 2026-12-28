@@ -61,10 +61,11 @@ export function lastRunSummary(
   if (score) {
     const baseline = isRecord(output.baseline) ? output.baseline[score.key] : undefined;
     const metric = MAIN_METRICS.find((m) => m.key === score.key);
+    const crossValidated = isRecord(output.scoring) && output.scoring.method === "cross_validation";
     parts.push(
       typeof baseline === "number" && Number.isFinite(baseline)
         ? `${score.label} ${score.text} (baseline ${formatScore(baseline, metric?.percent)})`
-        : `${score.label} ${score.text}`
+        : `${score.label} ${score.text}${crossValidated ? " (by cross-validation)" : ""}`
     );
   }
 

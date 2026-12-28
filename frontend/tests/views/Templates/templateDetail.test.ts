@@ -164,6 +164,48 @@ describe("designGraph", () => {
 
     expect(router.data).toEqual({ handlers: buildSwitchHandlers([]) });
   });
+
+  it("gives a block the handles its connections are missing, so each connection is drawn", () => {
+    const entry = (id: string) => ({ id, type: "target", position: "left", compatibility: "any" });
+    const exit = (id: string) => ({ id, type: "source", position: "right", compatibility: "any" });
+    const own = {
+      oneExitNode: [exit("output")],
+      twoEntriesNode: [entry("input"), entry("input_tools"), exit("output")],
+      lastNode: [entry("input")],
+    };
+    for (const [type, handlers] of Object.entries(own)) {
+      nodeRegistry.register({ type, label: type, defaultData: { handlers } } as unknown as NodeTypeDefinition<NodeData>);
+    }
+    const graph = {
+      nodes: [
+        // Neither saved handle can be drawn, so the block gets its type's own.
+        node("tool", "oneExitNode", { handlers: [{ ...exit("output"), position: "nowhere" }, { id: "x" }, null] }),
+        node("agent", "twoEntriesNode"),
+        node("end", "lastNode"),
+        node("after", "lastNode", { handlers: [{ ...entry("input"), position: "bottom" }] }),
+      ],
+      edges: [
+        { id: "e1", source: "tool", target: "agent", sourceHandle: "output", targetHandle: "input_tools" },
+        { id: "e2", source: "tool", target: "agent", sourceHandle: "renamed", targetHandle: "x_tools" },
+        { id: "e3", source: "tool", target: "agent", targetHandle: 5 },
+        { id: "e4", source: "agent", target: "end", sourceHandle: null, targetHandle: null },
+        { id: "e5", source: "end", target: "after", targetHandle: "input" },
+        { id: "e6", source: "tool", target: "agent", targetHandle: { toString: null } },
+      ],
+    };
+
+    const design = designGraph(graph);
+    const handlers = Object.fromEntries(design.nodes.map((n) => [n.id, n.data.handlers]));
+
+    expect(handlers).toEqual({
+      tool: own.oneExitNode,
+      agent: [...own.twoEntriesNode, entry("x_tools"), entry("5")],
+      end: [...own.lastNode, exit("source")],
+      after: [{ ...entry("input"), position: "bottom" }],
+    });
+    expect(design.edges[2].targetHandle).toBe("5");
+    expect(design.edges[5].targetHandle).toBeUndefined();
+  });
 });
 
 describe("designNodeStyle", () => {

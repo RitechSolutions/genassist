@@ -6,7 +6,7 @@ export const CATEGORY_MAX_LENGTH = 50;
 export const tidyCategory = (text: string): string => text.trim().replace(/\s+/g, " ");
 
 // Letter by letter like the database's lower() (which lowers "İ" to "i"), whatever the browser's language.
-const caseless = (text: string): string =>
+export const caseless = (text: string): string =>
   Array.from(text, (letter) => (letter === "İ" ? "i" : letter.toLowerCase())).join("");
 
 /** What the picker lists for the typed text, matched on the tidied text so extra spaces hide nothing. */

@@ -228,6 +228,16 @@ export const RoutesProvider = () => {
               ),
             },
             {
+              path: "templates/:templateId/review",
+              element: (
+                <FeatureFlagRoute flagKey={FeatureFlagKeys.FEATURE.TEMPLATE_MARKETPLACE}>
+                  <ProtectedRoute requiredPermissions={["approve:template"]}>
+                    <TemplateDetailPage review />
+                  </ProtectedRoute>
+                </FeatureFlagRoute>
+              ),
+            },
+            {
               path: "notifications",
               element: (
                 <ProtectedRoute requiredPermissions={["read:dashboard"]}>

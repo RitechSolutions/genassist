@@ -8,11 +8,11 @@ import {
   initializeAgent,
 } from "@/services/api";
 import { useNavigate } from "react-router-dom";
-import { AlertCircle } from "lucide-react";
 import { toast } from "react-hot-toast";
 import AgentList from "./AgentList";
 import ManageApiKeysModal from "./Keys/ManageApiKeysModal";
 import { ConfirmDialog } from "@/components/ConfirmDialog";
+import { ListErrorState } from "@/components/ListErrorState";
 import { extractErrorMessage } from "@/helpers/apiError";
 
 const DEFAULT_PAGE_SIZE = 20;
@@ -143,7 +143,7 @@ const Dashboard: React.FC = () => {
         setAgents(updatedAgents);
       }
     } catch (err) {
-      setError("Failed to update agent status");
+      toast.error(extractErrorMessage(err, "Failed to update agent status."));
       // Refetch to ensure UI is in sync with backend
       await fetchAgents(page, pageSize, false, activeTab);
     }
@@ -188,27 +188,13 @@ const Dashboard: React.FC = () => {
 
   if (error && !loading) {
     return (
-      <div className="space-y-6">
-        <div className="flex items-center gap-2 p-4 text-destructive bg-destructive/10 rounded-md">
-          <AlertCircle className="h-5 w-5" />
-          <p className="text-sm font-medium">{error}</p>
-        </div>
-
-        <div className="bg-card dark:bg-zinc-900 p-6 rounded-md shadow-sm">
-          <h2 className="text-xl font-semibold mb-4">
-            Server Connection Error
-          </h2>
-          <p className="mb-4">
-            Unable to connect to the AI Agent server. This may be because:
-          </p>
-          <ul className="list-disc pl-6 mb-6 space-y-2">
-            <li>The server is not running</li>
-            <li>There's a network issue</li>
-            <li>The server configuration is incorrect</li>
-          </ul>
-          <p className="mb-6">
-            Please check your server configuration and try again.
-          </p>
+      <div className="flex-1 p-4 sm:p-6 lg:p-8">
+        <div className="max-w-7xl mx-auto rounded-xl border border-border bg-card">
+          <ListErrorState
+            title="Couldn't load your agents"
+            message={`${error}. Check your connection and try again.`}
+            onRetry={() => fetchAgents(1, pageSize, false, activeTab)}
+          />
         </div>
       </div>
     );

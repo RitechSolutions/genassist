@@ -7,7 +7,7 @@ import { differenceInMonths } from "date-fns";
 import { calendarDayNumber, displayTimeZone } from "@/helpers/timeZone";
 import type { MLModelEvaluation } from "@/services/mlModels";
 import { BaselineComparison, compareToBaseline } from "./baselineGrade";
-import { extractStoredMetrics, ModelEvaluationMetrics } from "./mlModelEvaluation";
+import { extractStoredMetrics, isCrossValidated, ModelEvaluationMetrics } from "./mlModelEvaluation";
 
 /** A live version trained this many days ago or more needs a retrain. */
 export const STALE_AFTER_DAYS = 90;
@@ -79,7 +79,8 @@ function scoresWorse(one: Scored, other: Scored, sameTarget: boolean): boolean {
   if (one.comparison && other.comparison && one.baseline?.method === other.baseline?.method) {
     return one.comparison.improvement < other.comparison.improvement;
   }
-  if (!sameTarget) return false;
+  // A cross-validation's scores don't compare with a validation split's.
+  if (!sameTarget || isCrossValidated(one) !== isCrossValidated(other)) return false;
   const [a, b] = [one.metrics, other.metrics];
   if (a.rmse !== undefined && b.rmse !== undefined) return a.rmse > b.rmse;
   return a.accuracy !== undefined && b.accuracy !== undefined && a.accuracy < b.accuracy;
@@ -186,7 +187,7 @@ export function evaluateModel(source: MLModelEvaluation, now: Date = new Date())
         `v${liveVersion} has no baseline score`,
         `v${withBaseline.version_number} has one. Compare them, then make v${withBaseline.version_number} live.`
       );
-    } else if (scores.taskType && !scores.baseline) {
+    } else if (scores.taskType && !scores.baseline && !isCrossValidated(scores)) {
       addWarning(`v${liveVersion} has no baseline score`, "Retrain, then promote the new version.");
     } else {
       addWarning("Can't be compared with a baseline", "Retrain with validation data.");
