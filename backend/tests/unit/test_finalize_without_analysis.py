@@ -30,8 +30,16 @@ def harness(monkeypatch):
     conversation = SimpleNamespace(id=uuid4(), status=ConversationStatus.TAKE_OVER.value,
                                    in_progress_hostility_score=0, operator_id=uuid4(), duration=0,
                                    zendesk_ticket_id=None, updated_at=None, topic=None,
-                                   finalize_llm_analyst_id=None)
+                                   finalize_llm_analyst_id=None, hostility_alerted_at=None,
+                                   hostility_messages_since_check=0)
     conversation_repo = AsyncMock()
+    conversation_repo.db = MagicMock()
+    agent_id = uuid4()
+    conversation_repo.fetch_conversation_by_id_with_operator_agent.return_value = SimpleNamespace(agent_id=agent_id)
+    app_settings_repo = AsyncMock()
+    app_settings_repo.get_by_type.return_value = []
+    queued = []
+    monkeypatch.setattr(conversations_module, "run_after_commit", lambda db, func: queued.append(func))
     conversation_repo.fetch_conversation_by_id.return_value = conversation
     conversation_repo.update_conversation.side_effect = lambda conv: conv
     analysis_service = AsyncMock()
@@ -49,12 +57,26 @@ def harness(monkeypatch):
         gpt_kpi_analyzer_service=MagicMock(),
         conversation_analysis_service=analysis_service,
         llm_analyst_service=AsyncMock(),
+        app_settings_repo=app_settings_repo,
     )
     service._analyze_transcript = AsyncMock(side_effect=_inactive_analyst())
     service._notify_finalized_with_hostility = MagicMock()
     return SimpleNamespace(service=service, conversation=conversation, conversation_repo=conversation_repo,
                            analysis_service=analysis_service, operator_statistics=operator_statistics,
-                           invalidate=invalidate)
+                           invalidate=invalidate, agent_id=agent_id, app_settings_repo=app_settings_repo,
+                           queued=queued)
+
+
+def _alert_on(harness):
+    harness.app_settings_repo.get_by_type.return_value = [SimpleNamespace(
+        is_active=1, updated_at="2026-12-28", values={"agent_id": str(harness.agent_id), "hostility_limit": 50})]
+
+
+@pytest.fixture
+def alert_task(monkeypatch):
+    task = MagicMock()
+    monkeypatch.setattr("app.tasks.conversations_tasks.send_conversation_hostility_alert", task)
+    return task
 
 
 @pytest.mark.asyncio
@@ -159,6 +181,44 @@ async def test_retry_keeps_the_analysis_when_zendesk_fails(harness, monkeypatch)
     await harness.service.re_analyze_conversation(harness.conversation.id)
 
     harness.operator_statistics.update_from_analysis.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("score, unscored, queued_score", [(80, 0, 80), (80, 2, 80), (20, 2, None)],
+                         ids=["stored-score", "stored-score-wins", "asks-for-a-rescore"])
+async def test_finalize_queues_an_alert(harness, alert_task, score, unscored, queued_score):
+    _alert_on(harness)
+    harness.conversation.in_progress_hostility_score = score
+    harness.conversation.hostility_messages_since_check = unscored
+
+    await harness.service.finalize_in_progress_conversation(harness.conversation.id)
+
+    assert len(harness.queued) == 1
+    await harness.queued[0]()
+    alert_task.delay.assert_called_once_with(str(harness.conversation.id), "master", queued_score)
+
+
+@pytest.mark.asyncio
+async def test_finalize_queues_nothing_under_the_limit_with_nothing_new(harness):
+    _alert_on(harness)
+    harness.conversation.in_progress_hostility_score = 20
+
+    await harness.service.finalize_in_progress_conversation(harness.conversation.id)
+
+    harness.app_settings_repo.get_by_type.assert_awaited_once()
+    assert harness.queued == []
+
+
+@pytest.mark.asyncio
+async def test_the_alert_is_queued_before_an_analysis_that_fails(harness):
+    _alert_on(harness)
+    harness.conversation.in_progress_hostility_score = 80
+    harness.service._analyze_transcript.side_effect = AppException(ErrorKey.EMPTY_MESSAGES_FOR_CONVERSATION)
+
+    with pytest.raises(AppException):
+        await harness.service.finalize_in_progress_conversation(harness.conversation.id)
+
+    assert len(harness.queued) == 1
 
 
 def _analysis(conversation_id):

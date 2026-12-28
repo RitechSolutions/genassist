@@ -407,12 +407,12 @@ def extract_sub_messages(transcript: str, num_messages_to_extract: int = 2) -> s
 
 
 async def make_async_web_call(
-    method: str, url: str, headers: dict[str, str], payload: dict[str, Any]
+    method: str, url: str, headers: dict[str, str], payload: dict[str, Any], verify_ssl: bool = False
 ):
     """Make an asynchronous web call to a given URL with a given method, headers, and payload."""
     async with aiohttp.ClientSession(
         connector=aiohttp.TCPConnector(
-            ssl=os.getenv("USE_SSL", "false").lower() == "true"
+            ssl=verify_ssl or os.getenv("USE_SSL", "false").lower() == "true"
         )
     ) as session:
         async with session.request(method, url, headers=headers, json=payload) as resp:

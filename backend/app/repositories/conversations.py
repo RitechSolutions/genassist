@@ -381,14 +381,34 @@ class ConversationRepository(DbRepository[ConversationModel]):
     async def fill_topic_if_missing(self, conversation_id: UUID, topic: str) -> None:
         await self._update_analysis_bookkeeping(conversation_id, ConversationModel.topic.is_(None), topic=topic)
 
-    async def _update_analysis_bookkeeping(self, conversation_id: UUID, *conditions, **values) -> None:
+    async def mark_hostility_alerted(self, conversation_id: UUID) -> bool:
+        updated = await self._update_analysis_bookkeeping(
+            conversation_id,
+            ConversationModel.hostility_alerted_at.is_(None),
+            hostility_alerted_at=datetime.datetime.now(datetime.timezone.utc),
+        )
+        return updated == 1
+
+    async def clear_hostility_alerted(self, conversation_id: UUID) -> None:
+        await self._update_analysis_bookkeeping(conversation_id, hostility_alerted_at=None)
+
+    async def save_hostility_rescore(self, conversation_id: UUID, score: int, negative_reason: Optional[str]) -> None:
+        await self._update_analysis_bookkeeping(
+            conversation_id,
+            in_progress_hostility_score=score,
+            negative_reason=negative_reason,
+            hostility_messages_since_check=0,
+        )
+
+    async def _update_analysis_bookkeeping(self, conversation_id: UUID, *conditions, **values) -> int:
         stmt = (
             update(ConversationModel)
             .where(ConversationModel.id == conversation_id, *conditions)
             .values(updated_at=ConversationModel.updated_at, **values)
         )
-        await self.db.execute(stmt)
+        result = await self.db.execute(stmt)
         await self.db.flush()
+        return result.rowcount
 
     async def conversation_exists(self, conversation_id: UUID, *, bypass_group_scope: bool = False) -> bool:
         query = (

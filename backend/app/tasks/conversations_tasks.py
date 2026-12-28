@@ -4,13 +4,17 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.dependencies.injector import injector
 from datetime import datetime, timedelta, timezone
 import logging
+from typing import Optional
 from uuid import UUID
+from app.core.utils.enums.conversation_status_enum import ConversationStatus
 from app.db.seed.seed_data_config import seed_test_data
 from app.services.conversations import ConversationService
 from app.core.config.settings import settings
 from app.tasks.base import run_async_in_celery
 
 logger = logging.getLogger(__name__)
+
+RETRY = "retry"
 
 
 @shared_task
@@ -129,3 +133,86 @@ async def cleanup_stale_conversations_async():
 
     logger.debug(f"Cleanup of stale conversations completed: {result}")
     return result
+
+
+@shared_task(bind=True, max_retries=3, default_retry_delay=30)
+def send_conversation_hostility_alert(self, conversation_id: str, tenant_id: str, score: Optional[int] = None):
+    outcome = run_async_in_celery(
+        send_conversation_hostility_alert_with_scope(conversation_id, tenant_id, score),
+        task_name="send_conversation_hostility_alert",
+    )
+    if outcome.get("status") == "failed":
+        raise self.retry()
+    result = outcome.get("result")
+    if isinstance(result, dict) and RETRY in result:
+        raise self.retry(args=(conversation_id, tenant_id, result[RETRY]))
+    return outcome
+
+
+async def send_conversation_hostility_alert_with_scope(conversation_id: str, tenant_id: str, score: Optional[int]):
+    from app.tasks.base import run_task_for_tenant
+    return await run_task_for_tenant(
+        send_conversation_hostility_alert_async,
+        "conversation hostility alert",
+        tenant_id,
+        conversation_id=UUID(conversation_id),
+        score=score,
+    )
+
+
+async def send_conversation_hostility_alert_async(conversation_id: UUID, score: Optional[int]):
+    from app.core.utils.db_connection_utils import commit_scope_session
+    from app.repositories.app_settings import AppSettingsRepository
+    from app.repositories.conversations import ConversationRepository
+    from app.schemas.dynamic_form_schemas.app_settings_schemas import CONVERSATION_ALERTS_TYPE
+    from app.services import conversation_alerts as alerts
+    from app.services.email import EmailService
+    from app.services.ml_run_alerts import load_recipients
+
+    conversation_repo = injector.get(ConversationRepository)
+    app_settings_repo = injector.get(AppSettingsRepository)
+
+    conversation = await conversation_repo.fetch_conversation_by_id_with_operator_agent(conversation_id)
+    if conversation is None or conversation.hostility_alerted_at is not None:
+        return None
+    values = alerts.matching_values(
+        await app_settings_repo.get_by_type(CONVERSATION_ALERTS_TYPE), conversation.agent_id
+    )
+    if not values:
+        return None
+
+    reason = conversation.negative_reason
+    if score is None:
+        attempted, rescored = await injector.get(ConversationService).rescore_hostility(conversation_id)
+        if not attempted:
+            return None
+        if rescored is None:
+            return {RETRY: None}
+        score, reason = rescored["hostile_score"], rescored["negative_reason"]
+    if score < alerts.alert_limit(values):
+        return None
+
+    recipients = await load_recipients(app_settings_repo, values)
+    if not recipients.any:
+        logger.warning("Conversation alert: no email recipient and no Slack channel with a bot token is set")
+        return None
+    alert = alerts.ConversationAlert(
+        conversation_id=str(conversation_id),
+        live=conversation.status != ConversationStatus.FINALIZED.value,
+        agent_name=conversation.agent_name,
+        score=score,
+        reason=alerts.reason_label(reason),
+        url=alerts.conversation_url(recipients.app_link, conversation_id),
+    )
+
+    if not await conversation_repo.mark_hostility_alerted(conversation_id):
+        return None
+    await commit_scope_session(context="conversation alert mark")
+
+    outcomes = await alerts.deliver(alert, recipients, injector.get(EmailService))
+    results = set(outcomes.values())
+    if results <= {alerts.FAILED, alerts.OFF}:
+        await conversation_repo.clear_hostility_alerted(conversation_id)
+        if alerts.FAILED in results:
+            return {RETRY: score}
+    return outcomes

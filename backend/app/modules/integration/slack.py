@@ -15,9 +15,10 @@ class SlackApiError(Exception):
 
 class SlackConnector:
 
-    def __init__(self, token: str, channel: str):
+    def __init__(self, token: str, channel: str, verify_ssl: bool = False):
         self.token = token
         self.channel = channel
+        self.verify_ssl = verify_ssl
         self.base_url = "https://slack.com/api"
 
     async def sanitize_channel(self) -> str:
@@ -44,7 +45,7 @@ class SlackConnector:
         payload = {"users": user_id}
 
         response = await make_async_web_call(
-            method="POST", url=url, headers=headers, payload=payload
+            method="POST", url=url, headers=headers, payload=payload, verify_ssl=self.verify_ssl
         )
         data = response.get("data") or {}
         if response["status"] != 200 or not data.get("ok"):
@@ -60,7 +61,7 @@ class SlackConnector:
         headers = {"Authorization": f"Bearer {self.token}"}
 
         response = await make_async_web_call(
-            method="GET", url=url, headers=headers, payload=None
+            method="GET", url=url, headers=headers, payload=None, verify_ssl=self.verify_ssl
         )
         data = response.get("data") or {}
         if response["status"] != 200 or not data.get("ok"):
@@ -82,7 +83,7 @@ class SlackConnector:
         payload = {"channel": self.channel, "text": text}
 
         response = await make_async_web_call(
-            method="POST", url=url, headers=headers, payload=payload
+            method="POST", url=url, headers=headers, payload=payload, verify_ssl=self.verify_ssl
         )
         data = response.get("data") or {}
         if response["status"] != 200 or not data.get("ok"):
