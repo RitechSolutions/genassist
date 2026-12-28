@@ -3,7 +3,12 @@
  * baseline scored on the same validation rows, not by fixed R² bands.
  */
 import { describe, it, expect } from "vitest";
-import { compareToBaseline, describeBaseline, extractBaseline } from "@/views/TestSuites/helpers/baselineGrade";
+import {
+  baselineScoreText,
+  compareToBaseline,
+  describeBaseline,
+  extractBaseline,
+} from "@/views/TestSuites/helpers/baselineGrade";
 
 describe("compareToBaseline", () => {
   it("does not call a model excellent when last week's value does as well", () => {
@@ -84,5 +89,24 @@ describe("describeBaseline", () => {
       "Average of the training rows, because x"
     );
     expect(describeBaseline({})).toBe("Baseline");
+  });
+});
+
+describe("baselineScoreText", () => {
+  it("is the baseline's value for the same score (GEN-99)", () => {
+    const metrics = { rmse: 10, r2_score: 0.92 };
+    const baseline = { rmse: 10.2, r2_score: 0.91 };
+    expect(baselineScoreText(metrics, baseline, "r2_score")).toBe("Baseline 0.9100");
+    expect(baselineScoreText(metrics, baseline, "rmse")).toBe("Baseline 10.2000");
+  });
+
+  it("shows a baseline score of 0", () => {
+    expect(baselineScoreText({ f1_score: 0.8 }, { f1_score: 0 }, "f1_score")).toBe("Baseline 0.0000");
+  });
+
+  it("shows a dash when the baseline lacks the score, and nothing without a baseline or a model score", () => {
+    expect(baselineScoreText({ mae: 2 }, { rmse: 3 }, "mae")).toBe("Baseline —");
+    expect(baselineScoreText({ mae: 2 }, undefined, "mae")).toBeNull();
+    expect(baselineScoreText({ rmse: 2 }, { rmse: 3, mae: 1 }, "mae")).toBeNull();
   });
 });
