@@ -24,10 +24,15 @@ def harness(monkeypatch):
 
     conversation = SimpleNamespace(id=uuid4(), status="in_progress", in_progress_hostility_score=0,
                                    operator_id=uuid4(), duration=0, zendesk_ticket_id=None, updated_at=None,
-                                   topic=None, finalize_llm_analyst_id=None)
+                                   topic=None, finalize_llm_analyst_id=None, hostility_slack_alerted_at=None,
+                                   hostility_email_alerted_at=None,
+                                   hostility_messages_since_check=0)
     conversation_repo = AsyncMock()
     conversation_repo.fetch_conversation_by_id.return_value = conversation
     conversation_repo.update_conversation.side_effect = lambda conv: conv
+    conversation_repo.db = MagicMock()
+    app_settings_repo = AsyncMock()
+    app_settings_repo.get_by_type.return_value = []
     analysis_service = AsyncMock()
     analysis_service.create_conversation_analysis.return_value = _analysis()
 
@@ -43,6 +48,7 @@ def harness(monkeypatch):
         gpt_kpi_analyzer_service=MagicMock(),
         conversation_analysis_service=analysis_service,
         llm_analyst_service=MagicMock(),
+        app_settings_repo=app_settings_repo,
     )
     service._analyze_transcript = AsyncMock(return_value=MagicMock())
     return SimpleNamespace(service=service, conversation=conversation, conversation_repo=conversation_repo,

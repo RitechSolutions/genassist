@@ -16,7 +16,7 @@ class AppSettingsModel(Base):
 
     __table_args__ = (
         CheckConstraint(
-            "type IN ('Zendesk', 'WhatsApp', 'Gmail', 'Microsoft', 'Slack', 'Jira', 'SMTP', 'Salesforce', 'FileManagerSettings', 'Other', 'Security', 'MLRunAlerts')",
+            "type IN ('Zendesk', 'WhatsApp', 'Gmail', 'Microsoft', 'Slack', 'Jira', 'SMTP', 'Salesforce', 'FileManagerSettings', 'Other', 'Security', 'MLRunAlerts', 'ConversationAlerts')",
             name='app_settings_type_check'
         ),
     )

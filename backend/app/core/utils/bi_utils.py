@@ -407,18 +407,20 @@ def extract_sub_messages(transcript: str, num_messages_to_extract: int = 2) -> s
 
 
 async def make_async_web_call(
-    method: str, url: str, headers: dict[str, str], payload: dict[str, Any]
+    method: str, url: str, headers: dict[str, str], payload: dict[str, Any], verify_ssl: bool = False,
+    include_headers: bool = False,
 ):
     """Make an asynchronous web call to a given URL with a given method, headers, and payload."""
     async with aiohttp.ClientSession(
         connector=aiohttp.TCPConnector(
-            ssl=os.getenv("USE_SSL", "false").lower() == "true"
+            ssl=verify_ssl or os.getenv("USE_SSL", "false").lower() == "true"
         )
     ) as session:
         async with session.request(method, url, headers=headers, json=payload) as resp:
             try:
                 resp.raise_for_status()
-                return {"status": resp.status, "data": await resp.json()}
+                result = {"status": resp.status, "data": await resp.json()}
+                return {**result, "headers": resp.headers} if include_headers else result
             except Exception as e:
                 logger.error(f"Web call failed: {e}")
                 return {"status": resp.status, "data": {"error": str(e)}}

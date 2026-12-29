@@ -49,8 +49,10 @@ from app.core.utils.transcript_utils import (
 from app.db.models.conversation import ConversationAnalysisModel, ConversationModel
 from app.db.models.message_model import TranscriptMessageModel
 from app.db.seed.seed_data_config import seed_test_data
+from app.db.transaction_manager import run_after_commit
 from app.db.utils.sql_alchemy_utils import null_unloaded_attributes
 from app.repositories.agent_response_log import AgentResponseLogRepository
+from app.repositories.app_settings import AppSettingsRepository
 from app.repositories.conversations import ConversationRepository
 from app.repositories.conversations_read import ConversationReadRepository
 from app.repositories.audit_logs import AuditLogRepository
@@ -100,7 +102,8 @@ class ConversationService:
             agent_response_log_repo: AgentResponseLogRepository = Injected(AgentResponseLogRepository),
             gpt_kpi_analyzer_service: GptKpiAnalyzer = Depends(),
             conversation_analysis_service: ConversationAnalysisService = Depends(),
-            llm_analyst_service: LlmAnalystService = Injected(LlmAnalystService), ):
+            llm_analyst_service: LlmAnalystService = Injected(LlmAnalystService),
+            app_settings_repo: AppSettingsRepository = Injected(AppSettingsRepository), ):
         self.conversation_repo = conversation_repo
         self.conversation_read_repo = conversation_read_repo
         self.gpt_kpi_analyzer_service = gpt_kpi_analyzer_service
@@ -114,6 +117,7 @@ class ConversationService:
         self.thread_rag = thread_rag
         self.file_manager_service = file_manager_service
         self.agent_response_log_repo = agent_response_log_repo
+        self.app_settings_repo = app_settings_repo
 
     async def _gdpr_purge_supporting_stores(
         self,
@@ -381,6 +385,7 @@ class ConversationService:
         if score_now:
             conversation = await self._analyze_in_progress_tone_and_mark(conversation,
                     llm_analyst_id=in_progress_conv_update.llm_analyst_id, )
+            await self._queue_hostility_alert_if_due(conversation, finalizing=False)
 
         full_conversation = await self.conversation_repo.fetch_conversation_by_id(conversation.id,
                 include_messages=True)
@@ -431,6 +436,7 @@ class ConversationService:
         conversation.status = ConversationStatus.FINALIZED.value
         conversation.finalize_llm_analyst_id = resolved_analyst_id
         saved_conversation = await self.conversation_repo.update_conversation(conversation)
+        await self._queue_hostility_alert_if_due(saved_conversation, finalizing=True)
 
         gpt_analysis = await self._analyze_unless_analyst_inactive(conversation_id, resolved_analyst_id)
         conversation_analysis = None
@@ -536,6 +542,46 @@ class ConversationService:
             )
 
 
+    async def _queue_hostility_alert_if_due(self, conversation: ConversationModel, *, finalizing: bool) -> None:
+        try:
+            from app.core.tenant_scope import get_tenant_context
+            from app.schemas.dynamic_form_schemas.app_settings_schemas import CONVERSATION_ALERTS_TYPE
+            from app.services import conversation_alerts
+
+            if all(getattr(conversation, channel.mark) is not None
+                   for channel in conversation_alerts.CHANNELS.values()):
+                return
+            with_agent = None
+            async with self.conversation_repo.db.begin_nested():
+                rows = await self.app_settings_repo.get_by_type(CONVERSATION_ALERTS_TYPE)
+                if any(row.is_active == 1 for row in rows):
+                    with_agent = await self.conversation_repo.fetch_conversation_by_id_with_operator_agent(
+                        conversation.id)
+            pending = conversation_alerts.pending_channels(
+                rows, with_agent.agent_id if with_agent else None, conversation)
+            if not pending:
+                return
+            score = int(conversation.in_progress_hostility_score or 0)
+            limits = [conversation_alerts.alert_limit(values) for values in pending.values()]
+            queued_scores = [score] if score >= min(limits) else []
+            # No later turn can bring a closing message's score to a channel with a higher limit.
+            if finalizing and conversation.hostility_messages_since_check > 0 and score < max(limits):
+                queued_scores.append(None)
+            if not queued_scores:
+                return
+            conversation_id, tenant_id = str(conversation.id), get_tenant_context()
+
+            async def queue() -> None:
+                from app.tasks.conversations_tasks import send_conversation_hostility_alert
+
+                for queued_score in queued_scores:
+                    send_conversation_hostility_alert.delay(conversation_id, tenant_id, queued_score)
+
+            run_after_commit(self.conversation_repo.db, queue)
+        except Exception:
+            logger.warning("Conversation alert check failed for conversation %s", conversation.id, exc_info=True)
+
+
     async def _analyze_transcript(self, conversation_id: UUID,
                                   resolved_analyst_id: UUID | None | str) -> AnalysisResult:
         messages = await self.transcript_message_repo.get_messages_by_type(conversation_id,
@@ -639,26 +685,25 @@ class ConversationService:
                 await self.conversation_repo.update_conversation(saved_conversation)
 
 
-    async def _analyze_in_progress_tone_and_mark(self, conversation: ConversationModel,
-            llm_analyst_id: Optional[UUID] = None, ) -> ConversationModel:
-
+    async def _score_hostility(self, conversation_id: UUID,
+            llm_analyst_id: Optional[UUID] = None) -> tuple[bool, Optional[dict]]:
         #  Run GPT analysis
         if not llm_analyst_id:
             llm_analyst_id = seed_test_data.llm_analyst_in_progress_hostility_id
 
         llm_analyst = await self.llm_analyst_service.get_by_id(llm_analyst_id, throw_not_found=False)
         if not llm_analyst or not llm_analyst.is_active:
-            return conversation
+            return False, None
 
-        messages = await self.transcript_message_repo.get_latest_messages_by_types(conversation.id,
+        messages = await self.transcript_message_repo.get_latest_messages_by_types(conversation_id,
                 CONVERSATIONAL_MESSAGE_TYPES, settings.HOSTILITY_SCORE_MESSAGE_COUNT)
         transcript = transcript_messages_to_lines(messages)
         if not transcript:
-            return conversation
+            return False, None
 
         # Load the agent id for cost tracking
         conv_with_agent = await self.conversation_repo.fetch_conversation_by_id_with_operator_agent(
-            conversation.id)
+            conversation_id)
         agent_id = conv_with_agent.agent_id if conv_with_agent else None
 
         # Release the pooled connection before the tone-analysis GPT call so it
@@ -669,11 +714,15 @@ class ConversationService:
         # db_connection_utils imports app.dependencies.injector itself, so a
         # top-level import here is circular.
         from app.core.utils.db_connection_utils import release_idle_connection
-        await release_idle_connection(context=f"conversation {conversation.id}")
+        await release_idle_connection(context=f"conversation {conversation_id}")
 
-        analysis_result = (
-            await self.gpt_kpi_analyzer_service.partial_hostility_analysis(transcript, llm_analyst=llm_analyst,
-                    conversation_id=conversation.id, agent_id=agent_id))
+        return True, await self.gpt_kpi_analyzer_service.partial_hostility_analysis(transcript,
+                llm_analyst=llm_analyst, conversation_id=conversation_id, agent_id=agent_id)
+
+
+    async def _analyze_in_progress_tone_and_mark(self, conversation: ConversationModel,
+            llm_analyst_id: Optional[UUID] = None, ) -> ConversationModel:
+        _, analysis_result = await self._score_hostility(conversation.id, llm_analyst_id)
         if analysis_result is None:
             return conversation
 
@@ -683,6 +732,15 @@ class ConversationService:
 
         upd_conversation = await self.conversation_repo.update_conversation(conversation)
         return upd_conversation
+
+
+    async def rescore_hostility(self, conversation_id: UUID) -> tuple[bool, Optional[dict]]:
+        attempted, result = await self._score_hostility(conversation_id)
+        if result is not None:
+            await self.conversation_repo.save_hostility_rescore(
+                conversation_id, result["hostile_score"], result["negative_reason"])
+            await invalidate_conversation_cache(conversation_id)
+        return attempted, result
 
 
     async def supervisor_takeover_conversation(self, conversation_id: UUID):

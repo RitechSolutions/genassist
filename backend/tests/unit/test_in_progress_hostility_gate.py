@@ -10,6 +10,7 @@ from sqlalchemy.dialects import postgresql
 import app.services.conversations as conversations_module
 from app.core.config.settings import settings
 from app.core.utils.transcript_utils import CONVERSATIONAL_MESSAGE_TYPES
+from app.repositories.conversations import ConversationRepository
 from app.repositories.transcript_message import TranscriptMessageRepository
 from app.schemas.conversation_transcript import InProgConvTranscrUpdate, TranscriptSegmentInput
 from app.services.conversations import ConversationService
@@ -26,11 +27,18 @@ def harness(monkeypatch):
 
     conversation = SimpleNamespace(id=uuid4(), status="in_progress", word_count=0, agent_ratio=0,
                                    customer_ratio=0, duration=0, updated_by=None,
-                                   hostility_messages_since_check=0, **STORED)
+                                   hostility_messages_since_check=0, hostility_slack_alerted_at=None,
+                                   hostility_email_alerted_at=None, **STORED)
+    agent_id = uuid4()
     conversation_repo = AsyncMock()
     conversation_repo.fetch_conversation_by_id.return_value = conversation
     conversation_repo.update_conversation.side_effect = lambda conv: conv
-    conversation_repo.fetch_conversation_by_id_with_operator_agent.return_value = SimpleNamespace(agent_id=uuid4())
+    conversation_repo.fetch_conversation_by_id_with_operator_agent.return_value = SimpleNamespace(agent_id=agent_id)
+    conversation_repo.db = MagicMock()
+    app_settings_repo = AsyncMock()
+    app_settings_repo.get_by_type.return_value = []
+    queued = []
+    monkeypatch.setattr(conversations_module, "run_after_commit", lambda db, func: queued.append(func))
 
     message_repo = AsyncMock()
     message_repo.get_message_count.return_value = 2
@@ -57,10 +65,12 @@ def harness(monkeypatch):
         gpt_kpi_analyzer_service=analyzer,
         conversation_analysis_service=MagicMock(),
         llm_analyst_service=analyst_service,
+        app_settings_repo=app_settings_repo,
     )
     return SimpleNamespace(service=service, conversation=conversation, conversation_repo=conversation_repo,
                            message_repo=message_repo, analyst_service=analyst_service,
-                           analyze=analyzer.partial_hostility_analysis)
+                           analyze=analyzer.partial_hostility_analysis, agent_id=agent_id,
+                           app_settings_repo=app_settings_repo, queued=queued)
 
 
 async def _send(h, *segments):
@@ -223,3 +233,121 @@ async def test_window_query_returns_the_latest_rows_oldest_first_without_audio_b
     assert "ORDER BY transcript_messages.sequence_number DESC" in limited
     assert limited.endswith("LIMIT 20")
     assert "LIMIT" not in unlimited
+
+
+def _alert_setting(agent_id, is_active=1, channel="slack", limit=50):
+    return SimpleNamespace(is_active=is_active, updated_at="2026-12-28",
+                           values={"channel": channel, "agent_id": str(agent_id), "hostility_limit": limit})
+
+
+@pytest.mark.asyncio
+async def test_a_hostile_score_queues_one_alert_for_the_chosen_agent(harness, monkeypatch):
+    task = MagicMock()
+    monkeypatch.setattr("app.tasks.conversations_tasks.send_conversation_hostility_alert", task)
+    harness.app_settings_repo.get_by_type.return_value = [_alert_setting(harness.agent_id)]
+
+    await _send(harness, ("customer", "this is ridiculous", "message"))
+
+    assert len(harness.queued) == 1
+    task.delay.assert_not_called()
+    await harness.queued[0]()
+    task.delay.assert_called_once_with(str(harness.conversation.id), "master", 72)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("case", ["no setting", "inactive", "other agent", "under the limit", "already alerted"])
+async def test_nothing_is_queued(harness, case):
+    settings_rows = {
+        "no setting": [],
+        "inactive": [_alert_setting(harness.agent_id, is_active=0)],
+        "other agent": [_alert_setting(uuid4())],
+    }
+    harness.app_settings_repo.get_by_type.return_value = settings_rows.get(case, [_alert_setting(harness.agent_id)])
+    if case == "under the limit":
+        harness.analyze.return_value = {"hostile_score": 49, "topic": "Complaints", "negative_reason": "Other"}
+    if case == "already alerted":
+        harness.conversation.hostility_slack_alerted_at = "2026-12-28"
+        harness.conversation.hostility_email_alerted_at = "2026-12-28"
+
+    await _send(harness, ("customer", "hi", "message"))
+
+    harness.analyze.assert_awaited_once()
+    assert harness.queued == []
+    if case in ("no setting", "inactive"):
+        harness.app_settings_repo.get_by_type.assert_awaited_once()
+        harness.conversation_repo.fetch_conversation_by_id_with_operator_agent.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("email_limit, queued", [(80, 0), (50, 1)])
+async def test_after_slack_alerted_only_the_email_limit_counts(harness, email_limit, queued):
+    harness.conversation.hostility_slack_alerted_at = "2026-12-28"
+    harness.app_settings_repo.get_by_type.return_value = [
+        _alert_setting(harness.agent_id), _alert_setting(harness.agent_id, channel="email", limit=email_limit)]
+
+    await _send(harness, ("customer", "hi", "message"))
+
+    assert harness.conversation.in_progress_hostility_score == 72
+    assert len(harness.queued) == queued
+
+
+@pytest.mark.asyncio
+async def test_a_live_score_between_the_limits_queues_one_job_with_it(harness, monkeypatch):
+    task = MagicMock()
+    monkeypatch.setattr("app.tasks.conversations_tasks.send_conversation_hostility_alert", task)
+    harness.app_settings_repo.get_by_type.return_value = [
+        _alert_setting(harness.agent_id), _alert_setting(harness.agent_id, channel="email", limit=80)]
+
+    await _send(harness, ("customer", "this is ridiculous", "message"))
+
+    for run in harness.queued:
+        await run()
+    task.delay.assert_called_once_with(str(harness.conversation.id), "master", 72)
+
+
+@pytest.mark.asyncio
+async def test_a_failing_alert_check_never_fails_the_turn(harness):
+    harness.app_settings_repo.get_by_type.side_effect = RuntimeError("settings are down")
+
+    await _send(harness, ("customer", "hi", "message"))
+
+    harness.app_settings_repo.get_by_type.assert_awaited_once()
+    assert harness.queued == []
+    assert _stored(harness.conversation)["in_progress_hostility_score"] == 72
+
+
+@pytest.mark.asyncio
+async def test_a_rescore_saves_score_and_reason_but_not_the_topic(harness, monkeypatch):
+    monkeypatch.setattr(conversations_module, "invalidate_conversation_cache", AsyncMock())
+
+    attempted, result = await harness.service.rescore_hostility(harness.conversation.id)
+
+    assert attempted is True and result["hostile_score"] == 72
+    harness.conversation_repo.save_hostility_rescore.assert_awaited_once_with(
+        harness.conversation.id, 72, "Bad Communication")
+    assert harness.conversation.topic == "Billing Questions"
+
+    harness.analyze.return_value = None
+    assert await harness.service.rescore_hostility(harness.conversation.id) == (True, None)
+    harness.analyst_service.get_by_id.return_value = None
+    assert await harness.service.rescore_hostility(harness.conversation.id) == (False, None)
+    harness.conversation_repo.save_hostility_rescore.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("matched, marked", [(1, True), (0, False)])
+async def test_the_mark_is_a_compare_and_set_that_leaves_updated_at(matched, marked):
+    db = MagicMock()
+    db.execute = AsyncMock(return_value=SimpleNamespace(rowcount=matched))
+    db.flush = AsyncMock()
+    repo = ConversationRepository(db)
+
+    assert await repo.mark_hostility_alerted(uuid4(), "hostility_email_alerted_at") is marked
+    await repo.save_hostility_rescore(uuid4(), 72, "Bad Communication")
+
+    mark, rescore = (_sql(call.args[0]) for call in db.execute.await_args_list)
+    assert "conversations.hostility_email_alerted_at IS NULL" in mark and "hostility_email_alerted_at=" in mark
+    assert "hostility_slack_alerted_at" not in mark
+    assert "updated_at=conversations.updated_at" in mark and "updated_at=conversations.updated_at" in rescore
+    assert "in_progress_hostility_score=72" in rescore and "hostility_messages_since_check=0" in rescore
+    assert "topic" not in rescore

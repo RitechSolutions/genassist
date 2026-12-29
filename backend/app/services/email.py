@@ -35,6 +35,8 @@ from app.services.app_settings import AppSettingsService
 logger = logging.getLogger(__name__)
 
 SMTP_SETTINGS_TYPE = "SMTP"
+EMAIL_OFF = "EMAIL_ENABLED is False"
+NO_SMTP = "no SMTP config"
 
 # Templates live in app/templates/emails/. email.py is app/services/email.py,
 # so parents[1] == app/.
@@ -168,6 +170,27 @@ class EmailService:
         )
         return _WS_RE.sub("\n\n", text).strip()
 
+    @staticmethod
+    def _connection(cfg: SmtpConfig) -> Dict[str, Any]:
+        return {
+            "hostname": cfg.host,
+            "port": cfg.port,
+            "username": cfg.user or None,
+            "password": cfg.password or None,
+            "use_tls": cfg.implicit_tls,
+            "start_tls": cfg.use_tls if not cfg.implicit_tls else False,
+            "timeout": cfg.timeout,
+        }
+
+    async def check_connection(self) -> Optional[str]:
+        if not settings.EMAIL_ENABLED:
+            return EMAIL_OFF
+        cfg = await self._resolve_config()
+        if cfg is None:
+            return NO_SMTP
+        async with aiosmtplib.SMTP(**self._connection(cfg)):
+            return None
+
     # ----------------------------------------------------------------- sending
 
     async def send_template(
@@ -209,7 +232,7 @@ class EmailService:
         cfg = await self._resolve_config()
 
         if not settings.EMAIL_ENABLED or cfg is None:
-            reason = "EMAIL_ENABLED is False" if not settings.EMAIL_ENABLED else "no SMTP config"
+            reason = EMAIL_OFF if not settings.EMAIL_ENABLED else NO_SMTP
             logger.info(
                 "[email suppressed: %s] to=%s subject=%r\n%s",
                 reason,
@@ -231,13 +254,7 @@ class EmailService:
         await aiosmtplib.send(
             message,
             recipients=to_list + cc_list + bcc_list,
-            hostname=cfg.host,
-            port=cfg.port,
-            username=cfg.user or None,
-            password=cfg.password or None,
-            use_tls=cfg.implicit_tls,
-            start_tls=cfg.use_tls if not cfg.implicit_tls else False,
-            timeout=cfg.timeout,
+            **self._connection(cfg),
         )
 
         logger.info("Email sent to %s (subject=%r) via %s", to_list, subject, cfg.host)

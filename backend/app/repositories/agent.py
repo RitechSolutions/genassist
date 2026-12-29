@@ -1,7 +1,7 @@
 from typing import List, Optional, Sequence, Tuple
 from uuid import UUID
 from injector import inject
-from sqlalchemy import select, func, asc, desc
+from sqlalchemy import String, cast, select, func, asc, desc
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import joinedload, selectinload
 from app.db.events.group_scope import GROUP_SCOPE_BYPASS_FLAG, get_group_scope_clause
@@ -120,6 +120,23 @@ class AgentRepository(DbRepository[AgentModel]):
         )
         result = await self.db.execute(stmt)
         return result.first() is not None
+
+    async def get_names(self) -> list[tuple[UUID, str]]:
+        result = await self.db.execute(
+            select(AgentModel.id, AgentModel.name).where(AgentModel.is_deleted == 0).order_by(AgentModel.name)
+        )
+        return [tuple(row) for row in result.all()]
+
+    async def get_existing_ids(self, agent_ids: set[str]) -> list[str]:
+        if not agent_ids:
+            return []
+        agent_id = cast(AgentModel.id, String)
+        result = await self.db.execute(
+            select(agent_id)
+            .where(agent_id.in_(agent_ids), AgentModel.is_deleted == 0)
+            .execution_options(**{GROUP_SCOPE_BYPASS_FLAG: True})
+        )
+        return sorted(result.scalars().all())
 
     async def get_list_paginated(
         self, filter_obj: BaseFilterModel, is_system: bool | None = None

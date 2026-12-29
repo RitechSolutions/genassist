@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { getAllAppSettings, deleteAppSetting } from "@/services/appSettings";
+import { CONVERSATION_ALERTS_TYPE, getAllAppSettings, deleteAppSetting } from "@/services/appSettings";
 import { PageLayout } from "@/components/PageLayout";
 import { PageHeader } from "@/components/PageHeader";
 import { AppSettingsCard } from "@/views/AppSettings/components/AppSettingsCard";
@@ -26,7 +26,7 @@ export default function AppSettings() {
         setIsLoading(true);
         setError(null);
         const data = await getAllAppSettings();
-        setAppSettings(data);
+        setAppSettings(data.filter((setting) => setting.type !== CONVERSATION_ALERTS_TYPE));
       } catch (error) {
         setError(
           "We couldn't load your configuration variables. Please try again."

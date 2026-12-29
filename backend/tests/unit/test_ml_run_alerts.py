@@ -105,8 +105,8 @@ def test_the_email_subject_is_one_line():
 def test_the_newest_active_setting_is_used():
     old = SimpleNamespace(values={"slack_channel": "#old"}, is_active=1, updated_at="2026-01-01")
     new = SimpleNamespace(values={"slack_channel": "#new"}, is_active=1, updated_at="2026-06-01")
-    assert alerts._active_values([new, old]) == {"slack_channel": "#new"}
-    assert alerts._active_values([old, new]) == {"slack_channel": "#new"}
+    assert alerts.active_values([new, old]) == {"slack_channel": "#new"}
+    assert alerts.active_values([old, new]) == {"slack_channel": "#new"}
 
 
 def test_the_model_link_needs_a_web_address():

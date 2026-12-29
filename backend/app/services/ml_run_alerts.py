@@ -115,8 +115,7 @@ class RunAlert:
 
     @property
     def html(self) -> str:
-        rows = "".join(f"<p>{html.escape(line)}</p>" for line in self.text.splitlines())
-        return f"<div>{rows}</div>"
+        return text_to_html(self.text)
 
 
 def _output(execution_output: Any) -> dict:
@@ -186,6 +185,11 @@ def kept_scores(candidates: Any, live: Any) -> tuple[str, ...]:
     return tuple(lines)
 
 
+def text_to_html(text: str) -> str:
+    rows = "".join(f"<p>{html.escape(line)}</p>" for line in text.splitlines())
+    return f"<div>{rows}</div>"
+
+
 def slack_escape(text: str) -> str:
     return text.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
 
@@ -211,12 +215,15 @@ def run_reason(outcome: str, error_message: Optional[str], execution_output: Any
     return safe_reason(error_message)
 
 
+def web_app_base(app_link: Optional[str]) -> Optional[str]:
+    base = (app_link or "").strip().rstrip("/")
+    return base if base.lower().startswith(("http://", "https://")) else None
+
+
 def model_page_url(app_link: Optional[str], model_id: Any) -> Optional[str]:
     """The model's page in the web app, if its address is set (http or https only)."""
-    base = (app_link or "").strip().rstrip("/")
-    if not base.lower().startswith(("http://", "https://")):
-        return None
-    return f"{base}/ml-models/{model_id}"
+    base = web_app_base(app_link)
+    return f"{base}/ml-models/{model_id}" if base else None
 
 
 def parse_emails(raw: Any) -> list[str]:
@@ -226,7 +233,7 @@ def parse_emails(raw: Any) -> list[str]:
     return sorted({p.strip() for p in parts if "@" in p.strip()})
 
 
-def _active_values(rows: Any) -> dict:
+def active_values(rows: Any) -> dict:
     """The values of the most recently changed active setting."""
     active = [r for r in (rows or []) if getattr(r, "is_active", 0) == 1]
     if not active:
@@ -238,7 +245,7 @@ def _active_values(rows: Any) -> dict:
 async def _slack_token(app_settings_repo: Any) -> Optional[str]:
     """The active Slack setting's bot token; a problem here never stops email."""
     try:
-        slack = _active_values(await app_settings_repo.get_by_type(SLACK_SETTINGS_TYPE))
+        slack = active_values(await app_settings_repo.get_by_type(SLACK_SETTINGS_TYPE))
         token = str(slack.get("slack_bot_token") or "").strip() or None
         if token and "slack_bot_token" in get_encrypted_fields_for_type(SLACK_SETTINGS_TYPE):
             token = decrypt_key(token)
@@ -248,8 +255,9 @@ async def _slack_token(app_settings_repo: Any) -> Optional[str]:
         return None
 
 
-async def load_recipients(app_settings_repo: Any) -> AlertRecipients:
-    values = _active_values(await app_settings_repo.get_by_type(ALERT_SETTINGS_TYPE))
+async def load_recipients(app_settings_repo: Any, values: Optional[dict] = None) -> AlertRecipients:
+    if values is None:
+        values = active_values(await app_settings_repo.get_by_type(ALERT_SETTINGS_TYPE))
     channel = str(values.get("slack_channel") or "").strip() or None
     token = await _slack_token(app_settings_repo) if channel else None
     return AlertRecipients(
@@ -260,15 +268,26 @@ async def load_recipients(app_settings_repo: Any) -> AlertRecipients:
     )
 
 
+async def send_email(alert: Any, recipients: AlertRecipients, email_service: Any) -> bool:
+    result = await email_service.send(
+        to=recipients.emails, subject=alert.subject, html_body=alert.html, text_body=alert.text
+    )
+    return bool((result or {}).get("sent"))
+
+
+async def send_slack(alert: Any, recipients: AlertRecipients, slack_factory: Any) -> bool:
+    connector = slack_factory(recipients.slack_token, recipients.slack_channel)
+    await connector.sanitize_channel()
+    await connector.send_slack_message(alert.slack_text)
+    return True
+
+
 async def send_alert(alert: RunAlert, recipients: AlertRecipients, email_service: Any, slack_factory: Any) -> dict:
     """Send by every configured channel; one failing doesn't stop the other."""
     sent = {"email": False, "slack": False}
     if recipients.emails:
         try:
-            result = await email_service.send(
-                to=recipients.emails, subject=alert.subject, html_body=alert.html, text_body=alert.text
-            )
-            sent["email"] = bool((result or {}).get("sent"))
+            sent["email"] = await send_email(alert, recipients, email_service)
         except Exception:
             logger.warning("Scheduled run alert: email to %d recipient(s) failed", len(recipients.emails), exc_info=True)
     if recipients.slack_channel:
@@ -276,10 +295,7 @@ async def send_alert(alert: RunAlert, recipients: AlertRecipients, email_service
             logger.warning("Scheduled run alert: a Slack channel is set but no active Slack App Setting has a bot token")
         else:
             try:
-                connector = slack_factory(recipients.slack_token, recipients.slack_channel)
-                await connector.sanitize_channel()
-                await connector.send_slack_message(alert.slack_text)
-                sent["slack"] = True
+                sent["slack"] = await send_slack(alert, recipients, slack_factory)
             except Exception:
                 logger.warning("Scheduled run alert: Slack message failed", exc_info=True)
     return sent

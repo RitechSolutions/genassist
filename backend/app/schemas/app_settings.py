@@ -5,7 +5,7 @@ from datetime import datetime
 
 AppSettingsType = Literal["Zendesk", "WhatsApp",
                           "Gmail", "Microsoft", "Slack", "Jira", "Salesforce", "FileManagerSettings", "Security",
-                          "MLRunAlerts", "Other"]
+                          "MLRunAlerts", "ConversationAlerts", "Other"]
 
 
 class AppSettingsBase(BaseModel):
@@ -44,6 +44,11 @@ class AppSettingsTestConnection(BaseModel):
 
     type: AppSettingsType
     values: Dict[str, Any]
+
+
+class ConversationAlertTestConnection(BaseModel):
+    channel: Literal["slack", "email"]
+    target: str = ""
 
 
 class AppSettingsUpdate(BaseModel):

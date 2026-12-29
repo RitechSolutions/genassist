@@ -8,6 +8,7 @@ from uuid import UUID
 
 from ..base_node import BaseNode
 from ..node_result import node_failure
+from app.core.utils.encryption_utils import decrypt_key
 from app.modules.integration.slack import SlackConnector
 from app.services.app_settings import AppSettingsService
 from app.dependencies.injector import injector
@@ -79,7 +80,7 @@ class SlackToolNode(BaseNode):
             message_text: str = cast(str, message)
 
             # Send the Slack message
-            slack_connector = SlackConnector(token=token, channel=slack_channel)
+            slack_connector = SlackConnector(token=decrypt_key(token), channel=slack_channel)
             await slack_connector.sanitize_channel()
             result = await slack_connector.send_slack_message(text=message_text)
             return result
