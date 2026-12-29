@@ -3,8 +3,8 @@
 Slack settings stored their bot token and signing secret unencrypted, and
 every edit copied both into the audit log. Encrypts each one still stored as
 plain text and replaces both in past app_settings Update audit entries of
-Slack settings with "[REDACTED]". Safe to run again: a second run finds
-nothing to change.
+Slack settings, deleted ones included, with "[REDACTED]". Safe to run again:
+a second run finds nothing to change.
 
 Revision ID: c9e5a1b47f36
 Revises: a41c7e92d5b0
@@ -51,13 +51,14 @@ _SET_SECRET = sa.text(
 _AUDIT_ROWS = sa.text(
     """
     SELECT audit.id, audit.json_changes
-    FROM app_settings AS setting
-    JOIN audit_log AS audit
-      ON audit.record_id = setting.id
-     AND audit.table_name = 'app_settings'
-    WHERE setting.type = 'Slack'
+    FROM audit_log AS audit
+    WHERE audit.table_name = 'app_settings'
       AND audit.action_name = 'Update'
       AND audit.json_changes LIKE '%slack_%'
+      AND NOT EXISTS (
+          SELECT 1 FROM app_settings AS setting
+          WHERE setting.id = audit.record_id AND setting.type <> 'Slack'
+      )
     ORDER BY audit.id
     """
 )

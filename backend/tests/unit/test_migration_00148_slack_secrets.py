@@ -125,6 +125,7 @@ def test_audit_copies_of_slack_secrets_are_redacted(engine, upgrade):
         "name": {"old": "A", "new": "B"},
     }
     ours = _audit(engine, slack, change)
+    deleted_setting = _audit(engine, uuid.uuid4(), change)
     left = {
         _audit(engine, slack, "slack_ is not json"): "slack_ is not json",
         _audit(engine, jira, change): json.dumps(change),
@@ -134,11 +135,13 @@ def test_audit_copies_of_slack_secrets_are_redacted(engine, upgrade):
     upgrade()
 
     after = _changes(engine)
-    assert json.loads(after.pop(ours)) == {
+    redacted = {
         "values": {"old": {"slack_bot_token": "[REDACTED]", "slack_signing_secret": "[REDACTED]", "note": "a"},
                    "new": {"slack_bot_token": "[REDACTED]"}},
         "name": {"old": "A", "new": "B"},
     }
+    assert json.loads(after.pop(ours)) == redacted
+    assert json.loads(after.pop(deleted_setting)) == redacted
     assert after == left
 
     first = _changes(engine)
