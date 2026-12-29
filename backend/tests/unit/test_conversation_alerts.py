@@ -6,11 +6,15 @@ from uuid import uuid4
 
 import aiohttp
 import pytest
+from aiohttp import web
+from aiohttp.test_utils import TestServer
 from aiosmtplib import SMTPAuthenticationError, SMTPConnectError, SMTPServerDisconnected
+from multidict import CIMultiDict
 
 from app.api.v1.routes import app_settings as app_settings_routes
 from app.core.exceptions.exception_classes import AppException
 from app.core.permissions.constants import Permissions as P
+from app.core.utils.bi_utils import make_async_web_call
 from app.db.models.app_settings import AppSettingsModel
 from app.modules.integration.slack import SlackApiError
 from app.schemas.app_settings import AppSettingsCreate, AppSettingsType
@@ -164,6 +168,8 @@ FIRST_CHANNELS_URL = SLACK_API + "users.conversations?types=public_channel%2Cpri
 PASSED = {"success": True, "message": "Connection successful."}
 TOKEN_REJECTED = "Slack didn't accept the bot token. Check it in Configuration Vars."
 SLACK_SILENT = "Slack didn't answer. Try again in a moment."
+NO_DIRECT_MESSAGES = (
+    "The Slack bot can't message people. Use a channel, or add users:read.email and im:write to the bot.")
 
 
 def _failed(message):
@@ -179,19 +185,23 @@ def _refusal(error):
     return {"ok": False, "error": error}
 
 
+PERSON = {"ok": True, "user": {"id": "U1"}}
+
+
 @pytest.fixture
 def slack(monkeypatch):
-    answers, urls = [], []
+    answers, urls, response_headers = [], [], CIMultiDict()
 
-    async def web_call(method, url, headers, payload, verify_ssl=False):
+    async def web_call(method, url, headers, payload, verify_ssl=False, include_headers=False):
         urls.append(url)
         answer = answers.pop(0)
         if isinstance(answer, Exception):
             raise answer
-        return {"status": 200, "data": answer}
+        response = {"status": 200, "data": answer}
+        return {**response, "headers": response_headers} if include_headers else response
 
     monkeypatch.setattr("app.modules.integration.slack.make_async_web_call", web_call)
-    return SimpleNamespace(answers=answers, urls=urls)
+    return SimpleNamespace(answers=answers, urls=urls, response_headers=response_headers)
 
 
 def _slack_settings(*tokens):
@@ -233,20 +243,40 @@ async def test_a_channel_on_a_later_page_is_found(slack):
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("answer, result", [
-    ({"ok": True, "user": {"id": "U1"}}, PASSED),
-    (_refusal("users_not_found"),
+@pytest.mark.parametrize("answer, scopes, result", [
+    (PERSON, "users:read.email,im:write", PASSED),
+    (PERSON, "im:write , users:read.email", PASSED),
+    (PERSON, "users:read.email,mpim:write", _failed(NO_DIRECT_MESSAGES)),
+    (PERSON, None, PASSED),
+    (_refusal("users_not_found"), "users:read.email",
      _failed("Slack can't find lead@example.com. Check the address, then test again.")),
-    (_refusal("missing_scope"), _failed(
-        "The Slack bot can't look people up by email. Use a channel, or add users:read.email to the bot.")),
-    (_refusal("invalid_auth"), _failed(TOKEN_REJECTED)),
+    (_refusal("missing_scope"), "im:write", _failed(NO_DIRECT_MESSAGES)),
+    (_refusal("invalid_auth"), None, _failed(TOKEN_REJECTED)),
 ])
-async def test_a_slack_person_check_only_looks_the_person_up(slack, answer, result):
+async def test_a_slack_person_check_only_looks_the_person_up(slack, answer, scopes, result):
     slack.answers.append(answer)
+    if scopes is not None:
+        slack.response_headers["X-OAuth-Scopes"] = scopes
 
     assert await alerts.check_connection("slack", "lead@example.com", _slack_settings("xoxb-t"), None) == result
 
     assert slack.urls == [SLACK_API + "users.lookupByEmail?email=lead@example.com"]
+
+
+@pytest.mark.asyncio
+async def test_a_web_call_hands_out_response_headers_only_when_asked():
+    async def answer(_):
+        return web.json_response({"ok": True}, headers={"X-OAuth-Scopes": "im:write"})
+
+    app = web.Application()
+    app.router.add_get("/", answer)
+    async with TestServer(app) as server:
+        url = str(server.make_url("/"))
+        plain = await make_async_web_call("GET", url, {}, None)
+        detailed = await make_async_web_call("GET", url, {}, None, include_headers=True)
+
+    assert plain == {"status": 200, "data": {"ok": True}}
+    assert detailed["headers"]["x-oauth-scopes"] == "im:write"
 
 
 @pytest.mark.asyncio

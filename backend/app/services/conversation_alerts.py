@@ -180,7 +180,7 @@ async def _check_slack(target: str, app_settings_repo: Any) -> dict:
         return _failed("No Slack bot token is saved. Add one in Configuration Vars.")
     connector = SlackConnector(token, target, verify_ssl=True)
     person = connector.targets_person
-    lookup = connector.lookup_user_by_email(target) if person else connector.is_in_channel()
+    lookup = connector.lookup_user_by_email(target, also_needs="im:write") if person else connector.is_in_channel()
     try:
         found = await asyncio.wait_for(lookup, SLACK_TIMEOUT_SECONDS)
     except Exception as exc:
@@ -192,7 +192,7 @@ async def _check_slack(target: str, app_settings_repo: Any) -> dict:
             return CONNECTED
         if error == "missing_scope":
             return _failed(
-                "The Slack bot can't look people up by email. Use a channel, or add users:read.email to the bot."
+                "The Slack bot can't message people. Use a channel, or add users:read.email and im:write to the bot."
             )
         if error == "users_not_found":
             return _failed(f"Slack can't find {target}. Check the address, then test again.")

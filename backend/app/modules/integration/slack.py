@@ -60,13 +60,14 @@ class SlackConnector:
             raise SlackApiError(message, slack_error)
         return data["channel"]["id"]
 
-    async def lookup_user_by_email(self, email: str) -> str:
+    async def lookup_user_by_email(self, email: str, also_needs: Optional[str] = None) -> str:
         """Look up a Slack user by email address."""
         url = f"{self.base_url}/users.lookupByEmail?email={email}"
         headers = {"Authorization": f"Bearer {self.token}"}
 
         response = await make_async_web_call(
-            method="GET", url=url, headers=headers, payload=None, verify_ssl=self.verify_ssl
+            method="GET", url=url, headers=headers, payload=None, verify_ssl=self.verify_ssl,
+            include_headers=bool(also_needs),
         )
         data = response.get("data") or {}
         if response["status"] != 200 or not data.get("ok"):
@@ -76,6 +77,11 @@ class SlackConnector:
                 message += "; bot token needs the 'users:read.email' scope"
             logger.error(message)
             raise SlackApiError(message, slack_error)
+        granted = response["headers"].get("x-oauth-scopes") if also_needs else None
+        if granted and also_needs not in [scope.strip() for scope in granted.split(",")]:
+            message = f"Slack: bot token needs the '{also_needs}' scope"
+            logger.error(message)
+            raise SlackApiError(message, "missing_scope")
         return data["user"]["id"]
 
     async def is_in_channel(self) -> bool:
