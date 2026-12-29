@@ -143,17 +143,53 @@ def _agent_options(schemas):
 @pytest.mark.asyncio
 async def test_schemas_list_this_workspaces_agents_only():
     billing, returns = uuid4(), uuid4()
-    service = AppSettingsService(SimpleNamespace(db=object()))
+    service = AppSettingsService(SimpleNamespace(db=object(), get_by_type=AsyncMock(return_value=[])))
     with patch("app.services.app_settings.AgentRepository") as agent_repository:
         agent_repository.return_value.get_names = AsyncMock(
             side_effect=[[(billing, "Billing Assistant")], [(returns, "Returns Helper")]]
         )
+        agent_repository.return_value.get_existing_ids = AsyncMock(return_value=[])
         first = await service.get_schemas()
         second = await service.get_schemas()
 
     assert _agent_options(first) == [{"label": "Billing Assistant", "value": str(billing)}]
     assert _agent_options(second) == [{"label": "Returns Helper", "value": str(returns)}]
     assert _agent_options(APP_SETTINGS_SCHEMAS_DICT) == []
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("saved, extra", [
+    (["hidden"], [{"label": "", "value": "hidden"}]),
+    (["deleted"], []),
+    (["visible"], []),
+    (["visible", "hidden", "deleted"], [{"label": "", "value": "hidden"}]),
+])
+async def test_schemas_name_no_hidden_agent_but_tell_it_from_a_deleted_one(saved, extra):
+    rows = [SimpleNamespace(values={"agent_id": agent_id}) for agent_id in saved]
+    service = AppSettingsService(SimpleNamespace(db=object(), get_by_type=AsyncMock(return_value=rows)))
+
+    async def existing(agent_ids):
+        return sorted(agent_ids & {"visible", "hidden"})
+
+    with patch("app.services.app_settings.AgentRepository") as agent_repository:
+        agent_repository.return_value.get_names = AsyncMock(return_value=[("visible", "Billing Assistant")])
+        agent_repository.return_value.get_existing_ids = existing
+        schemas = await service.get_schemas()
+
+    assert _agent_options(schemas) == [{"label": "Billing Assistant", "value": "visible"}, *extra]
+
+
+@pytest.mark.asyncio
+async def test_a_chat_alert_needs_the_target_of_its_own_channel(app_settings_service):
+    alert = {"agent_id": "a1", "app_link": "https://ga.example.com"}
+
+    with pytest.raises(AppException) as refused:
+        await app_settings_service.validate_and_encrypt_values("ConversationAlerts", {**alert, "channel": "slack"})
+    assert refused.value.status_code == 400
+    assert "slack_channel" in refused.value.error_detail
+
+    email = {**alert, "channel": "email", "email_recipients": "lead@example.com"}
+    assert await app_settings_service.validate_and_encrypt_values("ConversationAlerts", email) == email
 
 
 def _slack_row(**fields):

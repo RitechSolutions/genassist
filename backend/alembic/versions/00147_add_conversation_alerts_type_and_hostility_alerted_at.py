@@ -2,7 +2,8 @@
 
 Adds 'ConversationAlerts' to the allowed values of the app_settings.type check
 constraint, so an admin can save who is alerted about hostile chats, and
-conversations.hostility_alerted_at, which records that a chat's alert went out.
+conversations.hostility_slack_alerted_at and hostility_email_alerted_at, which
+record that a chat's alert went out on that channel.
 
 The check goes back NOT VALID and is validated after the settings change
 commits, an exception to alembic/README section 6: VALIDATE takes SHARE UPDATE
@@ -46,10 +47,12 @@ def _allow_types(types: str) -> None:
 
 def upgrade() -> None:
     _allow_types(_NEW_TYPES)
-    op.add_column("conversations", sa.Column("hostility_alerted_at", sa.DateTime(timezone=True), nullable=True))
+    op.add_column("conversations", sa.Column("hostility_slack_alerted_at", sa.DateTime(timezone=True), nullable=True))
+    op.add_column("conversations", sa.Column("hostility_email_alerted_at", sa.DateTime(timezone=True), nullable=True))
 
 
 def downgrade() -> None:
     op.execute(f"DELETE FROM {_TABLE} WHERE type = 'ConversationAlerts'")
     _allow_types(_OLD_TYPES)
-    op.drop_column("conversations", "hostility_alerted_at")
+    op.drop_column("conversations", "hostility_email_alerted_at")
+    op.drop_column("conversations", "hostility_slack_alerted_at")

@@ -30,7 +30,8 @@ def harness(monkeypatch):
     conversation = SimpleNamespace(id=uuid4(), status=ConversationStatus.TAKE_OVER.value,
                                    in_progress_hostility_score=0, operator_id=uuid4(), duration=0,
                                    zendesk_ticket_id=None, updated_at=None, topic=None,
-                                   finalize_llm_analyst_id=None, hostility_alerted_at=None,
+                                   finalize_llm_analyst_id=None, hostility_slack_alerted_at=None,
+                                   hostility_email_alerted_at=None,
                                    hostility_messages_since_check=0)
     conversation_repo = AsyncMock()
     conversation_repo.db = MagicMock()
@@ -69,7 +70,8 @@ def harness(monkeypatch):
 
 def _alert_on(harness):
     harness.app_settings_repo.get_by_type.return_value = [SimpleNamespace(
-        is_active=1, updated_at="2026-12-28", values={"agent_id": str(harness.agent_id), "hostility_limit": 50})]
+        is_active=1, updated_at="2026-12-28",
+        values={"channel": "slack", "agent_id": str(harness.agent_id), "hostility_limit": 50})]
 
 
 @pytest.fixture
@@ -196,6 +198,28 @@ async def test_finalize_queues_an_alert(harness, alert_task, score, unscored, qu
     assert len(harness.queued) == 1
     await harness.queued[0]()
     alert_task.delay.assert_called_once_with(str(harness.conversation.id), "master", queued_score)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("score, unscored, queued_scores", [
+    (60, 2, {60, None}), (60, 0, {60}), (85, 2, {85}), (20, 2, {None}),
+], ids=["between-the-limits", "nothing-new", "over-both-limits", "under-both-limits"])
+async def test_finalize_also_rescores_for_a_limit_above_the_stored_score(harness, alert_task, score, unscored,
+                                                                         queued_scores):
+    _alert_on(harness)
+    harness.app_settings_repo.get_by_type.return_value.append(SimpleNamespace(
+        is_active=1, updated_at="2026-12-28",
+        values={"channel": "email", "agent_id": str(harness.agent_id), "hostility_limit": 80}))
+    harness.conversation.in_progress_hostility_score = score
+    harness.conversation.hostility_messages_since_check = unscored
+
+    await harness.service.finalize_in_progress_conversation(harness.conversation.id)
+
+    for run in harness.queued:
+        await run()
+    assert alert_task.delay.call_count == len(queued_scores)
+    assert {call.args for call in alert_task.delay.call_args_list} == {
+        (str(harness.conversation.id), "master", queued) for queued in queued_scores}
 
 
 @pytest.mark.asyncio

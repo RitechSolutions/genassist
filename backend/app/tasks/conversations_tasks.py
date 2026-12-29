@@ -173,12 +173,12 @@ async def send_conversation_hostility_alert_async(conversation_id: UUID, score: 
     app_settings_repo = injector.get(AppSettingsRepository)
 
     conversation = await conversation_repo.fetch_conversation_by_id_with_operator_agent(conversation_id)
-    if conversation is None or conversation.hostility_alerted_at is not None:
+    if conversation is None:
         return None
-    values = alerts.matching_values(
-        await app_settings_repo.get_by_type(CONVERSATION_ALERTS_TYPE), conversation.agent_id
+    pending = alerts.pending_channels(
+        await app_settings_repo.get_by_type(CONVERSATION_ALERTS_TYPE), conversation.agent_id, conversation
     )
-    if not values:
+    if not pending:
         return None
 
     reason = conversation.negative_reason
@@ -189,30 +189,32 @@ async def send_conversation_hostility_alert_async(conversation_id: UUID, score: 
         if rescored is None:
             return {RETRY: None}
         score, reason = rescored["hostile_score"], rescored["negative_reason"]
-    if score < alerts.alert_limit(values):
-        return None
 
-    recipients = await load_recipients(app_settings_repo, values)
-    if not recipients.any:
-        logger.warning("Conversation alert: no email recipient and no Slack channel with a bot token is set")
-        return None
-    alert = alerts.ConversationAlert(
-        conversation_id=str(conversation_id),
-        live=conversation.status != ConversationStatus.FINALIZED.value,
-        agent_name=conversation.agent_name,
-        score=score,
-        reason=alerts.reason_label(reason),
-        url=alerts.conversation_url(recipients.app_link, conversation_id),
-    )
+    outcomes: dict[str, str] = {}
+    for name, values in pending.items():
+        if score < alerts.alert_limit(values):
+            continue
+        recipients = await load_recipients(app_settings_repo, values)
+        if not recipients.any:
+            logger.warning("Conversation alert: %s has nobody to tell or no Slack bot token", name)
+            continue
+        alert = alerts.ConversationAlert(
+            conversation_id=str(conversation_id),
+            live=conversation.status != ConversationStatus.FINALIZED.value,
+            agent_name=conversation.agent_name,
+            score=score,
+            reason=alerts.reason_label(reason),
+            url=alerts.conversation_url(recipients.app_link, conversation_id),
+        )
 
-    if not await conversation_repo.mark_hostility_alerted(conversation_id):
-        return None
-    await commit_scope_session(context="conversation alert mark")
+        mark = alerts.CHANNELS[name].mark
+        if not await conversation_repo.mark_hostility_alerted(conversation_id, mark):
+            continue
+        await commit_scope_session(context="conversation alert mark")
 
-    outcomes = await alerts.deliver(alert, recipients, injector.get(EmailService))
-    results = set(outcomes.values())
-    if results <= {alerts.FAILED, alerts.OFF}:
-        await conversation_repo.clear_hostility_alerted(conversation_id)
-        if alerts.FAILED in results:
-            return {RETRY: score}
-    return outcomes
+        outcomes[name] = (await alerts.deliver(alert, recipients, injector.get(EmailService)))[name]
+        if outcomes[name] in (alerts.FAILED, alerts.OFF):
+            await conversation_repo.clear_hostility_alerted(conversation_id, mark)
+    if alerts.FAILED in outcomes.values():
+        return {RETRY: score}
+    return outcomes or None

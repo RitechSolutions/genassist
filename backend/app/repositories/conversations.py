@@ -381,16 +381,16 @@ class ConversationRepository(DbRepository[ConversationModel]):
     async def fill_topic_if_missing(self, conversation_id: UUID, topic: str) -> None:
         await self._update_analysis_bookkeeping(conversation_id, ConversationModel.topic.is_(None), topic=topic)
 
-    async def mark_hostility_alerted(self, conversation_id: UUID) -> bool:
+    async def mark_hostility_alerted(self, conversation_id: UUID, mark: str) -> bool:
         updated = await self._update_analysis_bookkeeping(
             conversation_id,
-            ConversationModel.hostility_alerted_at.is_(None),
-            hostility_alerted_at=datetime.datetime.now(datetime.timezone.utc),
+            getattr(ConversationModel, mark).is_(None),
+            **{mark: datetime.datetime.now(datetime.timezone.utc)},
         )
         return updated == 1
 
-    async def clear_hostility_alerted(self, conversation_id: UUID) -> None:
-        await self._update_analysis_bookkeeping(conversation_id, hostility_alerted_at=None)
+    async def clear_hostility_alerted(self, conversation_id: UUID, mark: str) -> None:
+        await self._update_analysis_bookkeeping(conversation_id, **{mark: None})
 
     async def save_hostility_rescore(self, conversation_id: UUID, score: int, negative_reason: Optional[str]) -> None:
         await self._update_analysis_bookkeeping(

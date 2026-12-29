@@ -49,12 +49,29 @@ _REASON_LABELS = {
 }
 
 
-def matching_values(rows: Any, agent_id: Any) -> dict:
-    if agent_id is None:
-        return {}
-    return active_values(
-        [r for r in rows or [] if isinstance(r.values, dict) and r.values.get("agent_id") == str(agent_id)]
-    )
+@dataclass(frozen=True)
+class Channel:
+    target: str
+    mark: str
+
+
+CHANNELS = {
+    "slack": Channel("slack_channel", "hostility_slack_alerted_at"),
+    "email": Channel("email_recipients", "hostility_email_alerted_at"),
+}
+
+
+def pending_channels(rows: Any, agent_id: Any, conversation: Any) -> dict[str, dict]:
+    pending: dict[str, dict] = {}
+    for name, channel in CHANNELS.items():
+        if agent_id is None or getattr(conversation, channel.mark) is not None:
+            continue
+        values = active_values(
+            [r for r in rows or [] if isinstance(r.values, dict) and r.values.get("channel") == name]
+        )
+        if values.get("agent_id") == str(agent_id):
+            pending[name] = {key: values.get(key) for key in (channel.target, "hostility_limit", "app_link")}
+    return pending
 
 
 def alert_limit(values: dict) -> int:

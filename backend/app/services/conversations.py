@@ -548,7 +548,8 @@ class ConversationService:
             from app.schemas.dynamic_form_schemas.app_settings_schemas import CONVERSATION_ALERTS_TYPE
             from app.services import conversation_alerts
 
-            if conversation.hostility_alerted_at is not None:
+            if all(getattr(conversation, channel.mark) is not None
+                   for channel in conversation_alerts.CHANNELS.values()):
                 return
             with_agent = None
             async with self.conversation_repo.db.begin_nested():
@@ -556,22 +557,25 @@ class ConversationService:
                 if any(row.is_active == 1 for row in rows):
                     with_agent = await self.conversation_repo.fetch_conversation_by_id_with_operator_agent(
                         conversation.id)
-            values = conversation_alerts.matching_values(rows, with_agent.agent_id if with_agent else None)
-            if not values:
+            pending = conversation_alerts.pending_channels(
+                rows, with_agent.agent_id if with_agent else None, conversation)
+            if not pending:
                 return
             score = int(conversation.in_progress_hostility_score or 0)
-            if score >= conversation_alerts.alert_limit(values):
-                queued_score = score
-            elif finalizing and conversation.hostility_messages_since_check > 0:
-                queued_score = None
-            else:
+            limits = [conversation_alerts.alert_limit(values) for values in pending.values()]
+            queued_scores = [score] if score >= min(limits) else []
+            # No later turn can bring a closing message's score to a channel with a higher limit.
+            if finalizing and conversation.hostility_messages_since_check > 0 and score < max(limits):
+                queued_scores.append(None)
+            if not queued_scores:
                 return
             conversation_id, tenant_id = str(conversation.id), get_tenant_context()
 
             async def queue() -> None:
                 from app.tasks.conversations_tasks import send_conversation_hostility_alert
 
-                send_conversation_hostility_alert.delay(conversation_id, tenant_id, queued_score)
+                for queued_score in queued_scores:
+                    send_conversation_hostility_alert.delay(conversation_id, tenant_id, queued_score)
 
             run_after_commit(self.conversation_repo.db, queue)
         except Exception:

@@ -9,7 +9,7 @@ import { useNotificationAdminTargeting } from "@/hooks/useNotificationAdminTarge
 import { useNotificationUserSettings } from "@/hooks/useNotificationUserSettings"
 import { currentUserIsAdmin, hasPermission } from "@/services/auth"
 import type { NotificationTypeTargeting } from "@/services/notificationAdminTargeting"
-import { HostileChatAlertsCard } from "@/views/Settings/components/HostileChatAlertsCard"
+import { ChatAlertsSection } from "@/views/Settings/components/ChatAlertsSection"
 import {
   NotificationAudienceDialog,
   type NotificationAudienceTypeKey,
@@ -242,7 +242,7 @@ export function NotificationsPanel({ variant = "page" }: { variant?: PanelVarian
         </div>
       </Card>
 
-      {canManageAppSettings ? <HostileChatAlertsCard /> : null}
+      {canManageAppSettings ? <ChatAlertsSection /> : null}
 
       <NotificationAudienceDialog
         isOpen={audienceTypeKey !== null}

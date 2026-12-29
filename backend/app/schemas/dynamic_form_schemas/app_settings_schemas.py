@@ -371,6 +371,13 @@ APP_SETTINGS_SCHEMAS: Dict[str, TypeSchema] = {
         name="Conversation Alerts",
         fields=[
             FieldSchema(
+                name="channel",
+                label="Channel",
+                type="text",
+                required=True,
+                encrypted=False,
+            ),
+            FieldSchema(
                 name="agent_id",
                 label="Agent",
                 type="select",
@@ -395,19 +402,21 @@ APP_SETTINGS_SCHEMAS: Dict[str, TypeSchema] = {
                 name="slack_channel",
                 label="Slack channel",
                 type="text",
-                required=False,
+                required=True,
                 placeholder="#support-alerts or C0123456789",
                 description="Channel (or a person's email for a direct message) posted to by the active Slack setting's bot. Invite the bot to the channel.",
                 encrypted=False,
+                conditional=ConditionalField(field="channel", value="slack"),
             ),
             FieldSchema(
                 name="email_recipients",
                 label="Email recipients",
                 type="text",
-                required=False,
+                required=True,
                 placeholder="lead@example.com, support@example.com",
                 description="Addresses emailed for each alert, separated by commas. Needs SMTP set up and email sending switched on for this installation.",
                 encrypted=False,
+                conditional=ConditionalField(field="channel", value="email"),
             ),
             FieldSchema(
                 name="app_link",

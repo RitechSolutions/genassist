@@ -142,16 +142,21 @@ export const updateSecuritySettings = async (settings: SecuritySettings): Promis
 
 export const CONVERSATION_ALERTS_TYPE = "ConversationAlerts";
 
-export interface ConversationAlertsSettings {
-  id?: string;
+export type AlertChannel = "slack" | "email";
+
+export interface ConversationAlertSetting {
+  id: string;
   is_active: number;
   values: {
+    channel: AlertChannel;
     agent_id: string;
     hostility_limit?: number;
-    slack_channel: string;
-    email_recipients: string;
+    slack_channel?: string;
+    email_recipients?: string;
   };
 }
+
+export type ConversationAlertSettings = Partial<Record<AlertChannel, ConversationAlertSetting>>;
 
 const newestSetting = (rows: AppSetting[]): AppSetting | undefined =>
   rows.reduce<AppSetting | undefined>(
@@ -159,27 +164,42 @@ const newestSetting = (rows: AppSetting[]): AppSetting | undefined =>
     undefined,
   );
 
-export const getConversationAlertsSettings = async (): Promise<ConversationAlertsSettings | null> => {
-  const rows = (await getAllAppSettings()).filter((s) => s.type === CONVERSATION_ALERTS_TYPE);
-  const row = newestSetting(rows.filter((s) => s.is_active === 1)) ?? newestSetting(rows);
-  return row ? (row as unknown as ConversationAlertsSettings) : null;
+export const getConversationAlertSettings = async (): Promise<ConversationAlertSettings> => {
+  const alerts = (await getAllAppSettings()).filter((s) => s.type === CONVERSATION_ALERTS_TYPE);
+  const savedFor = (channel: AlertChannel) => {
+    const rows = alerts.filter((s) => s.values.channel === channel);
+    const row = newestSetting(rows.filter((s) => s.is_active === 1)) ?? newestSetting(rows);
+    return row as unknown as ConversationAlertSetting | undefined;
+  };
+  return { slack: savedFor("slack"), email: savedFor("email") };
 };
 
-export const saveConversationAlertsSettings = async (
-  settings: ConversationAlertsSettings,
-): Promise<ConversationAlertsSettings> => {
-  const values = { ...settings.values, app_link: window.location.origin };
-  const saved = settings.id
-    ? await updateAppSetting(settings.id, { values, is_active: settings.is_active })
+export const saveConversationAlertSetting = async (
+  channel: AlertChannel,
+  id: string | undefined,
+  alert: Omit<ConversationAlertSetting["values"], "channel">,
+): Promise<ConversationAlertSetting> => {
+  const values = { ...alert, channel, app_link: window.location.origin };
+  const saved = id
+    ? await updateAppSetting(id, { values, is_active: 1 })
     : await createAppSetting({
-        name: "Hostile chat alerts",
+        name: `Hostile chat alerts: ${channel === "slack" ? "Slack" : "Email"}`,
         type: CONVERSATION_ALERTS_TYPE,
         values,
-        description: "Slack and email alerts for hostile chats",
-        is_active: settings.is_active,
+        description: "Alerts for hostile chats",
+        is_active: 1,
       });
-  return saved as unknown as ConversationAlertsSettings;
+  return saved as unknown as ConversationAlertSetting;
 };
+
+export const disconnectConversationAlert = async (id: string): Promise<ConversationAlertSetting> =>
+  (await updateAppSetting(id, { is_active: 0 })) as unknown as ConversationAlertSetting;
+
+export const testConversationAlertConnection = async (
+  channel: AlertChannel,
+  target: string,
+): Promise<TestConnectionResult | null> =>
+  apiRequest<TestConnectionResult>("POST", "app-settings/conversation-alerts/test-connection", { channel, target });
 
 export const updateFileManagerSettings = async (settings: FileManagerSettings): Promise<void> => {
   const requestData = {

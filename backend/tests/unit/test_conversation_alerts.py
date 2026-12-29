@@ -14,7 +14,6 @@ from app.core.permissions.constants import Permissions as P
 from app.db.models.app_settings import AppSettingsModel
 from app.modules.integration.slack import SlackApiError
 from app.schemas.app_settings import AppSettingsCreate, AppSettingsType
-from app.schemas.dynamic_form_schemas.app_settings_schemas import get_schema_for_type
 from app.services import conversation_alerts as alerts
 from app.services.ml_run_alerts import AlertRecipients
 
@@ -27,18 +26,6 @@ def test_conversation_alerts_is_an_app_setting_type_the_api_and_database_accept(
     assert created.type == "ConversationAlerts"
     constraint = next(c for c in AppSettingsModel.__table_args__ if getattr(c, "name", "") == "app_settings_type_check")
     assert "'ConversationAlerts'" in str(constraint.sqltext)
-
-
-def test_the_setting_offers_its_fields():
-    schema = get_schema_for_type("ConversationAlerts")
-    assert schema is not None
-    assert {f.name: f.required for f in schema.fields} == {
-        "agent_id": True,
-        "hostility_limit": False,
-        "slack_channel": False,
-        "email_recipients": False,
-        "app_link": True,
-    }
 
 
 def _alert(**changes):
@@ -97,18 +84,38 @@ def test_the_link_needs_a_web_address():
     assert alerts.conversation_url("", chat) is None
 
 
-def test_the_newest_active_setting_for_the_agent_decides():
-    agent = uuid4()
+AGENT = uuid4()
 
-    def row(channel, updated_at, is_active=1, agent_id=agent):
-        return SimpleNamespace(is_active=is_active, updated_at=updated_at,
-                               values={"agent_id": str(agent_id), "slack_channel": channel})
 
-    rows = [row("#new", "2026-06-01"), row("#old", "2026-01-01"), row("#off", "2026-07-01", is_active=0),
-            row("#other", "2026-08-01", agent_id=uuid4())]
-    assert alerts.matching_values(rows, agent)["slack_channel"] == "#new"
-    assert alerts.matching_values(rows, uuid4()) == {}
-    assert alerts.matching_values(rows, None) == {}
+def _alert_row(channel, updated_at="2026-06-01", is_active=1, agent_id=AGENT):
+    values = {"agent_id": str(agent_id), "hostility_limit": 70, "slack_channel": "#alerts",
+              "email_recipients": "lead@example.com", "app_link": "https://ga.example.com"}
+    return SimpleNamespace(is_active=is_active, updated_at=updated_at,
+                           values={**values, "channel": channel} if channel else values)
+
+
+def _chat(slack=None, email=None):
+    return SimpleNamespace(hostility_slack_alerted_at=slack, hostility_email_alerted_at=email)
+
+
+def test_each_channel_alerts_only_its_own_target():
+    rows = [_alert_row("slack"), _alert_row("email")]
+    shared = {"hostility_limit": 70, "app_link": "https://ga.example.com"}
+
+    assert alerts.pending_channels(rows, AGENT, _chat()) == {
+        "slack": {"slack_channel": "#alerts", **shared}, "email": {"email_recipients": "lead@example.com", **shared}}
+
+
+@pytest.mark.parametrize("rows, agent_id, chat, pending", [
+    ([_alert_row("slack"), _alert_row("email")], AGENT, _chat(slack="2026-12-28"), ["email"]),
+    ([_alert_row("slack"), _alert_row("email")], AGENT, _chat(slack="2026-12-28", email="2026-12-28"), []),
+    ([_alert_row(None)], AGENT, _chat(), []),
+    ([_alert_row("slack", "2026-07-01", agent_id=uuid4()), _alert_row("slack")], AGENT, _chat(), []),
+    ([_alert_row("slack", "2026-07-01", agent_id=uuid4(), is_active=0), _alert_row("slack")], AGENT, _chat(), ["slack"]),
+    ([_alert_row("slack")], None, _chat(), []),
+], ids=["slack alerted", "both alerted", "no channel saved", "newest is another agent's", "newest is off", "no agent"])
+def test_only_channels_still_to_alert_this_agents_chat_are_pending(rows, agent_id, chat, pending):
+    assert list(alerts.pending_channels(rows, agent_id, chat)) == pending
 
 
 def _recipients(**changes):

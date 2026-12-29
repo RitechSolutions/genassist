@@ -24,7 +24,8 @@ def harness(monkeypatch):
 
     conversation = SimpleNamespace(id=uuid4(), status="in_progress", in_progress_hostility_score=0,
                                    operator_id=uuid4(), duration=0, zendesk_ticket_id=None, updated_at=None,
-                                   topic=None, finalize_llm_analyst_id=None, hostility_alerted_at=None,
+                                   topic=None, finalize_llm_analyst_id=None, hostility_slack_alerted_at=None,
+                                   hostility_email_alerted_at=None,
                                    hostility_messages_since_check=0)
     conversation_repo = AsyncMock()
     conversation_repo.fetch_conversation_by_id.return_value = conversation

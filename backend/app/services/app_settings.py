@@ -283,8 +283,13 @@ class AppSettingsService:
     async def get_schemas(self) -> Dict[str, Any]:
         """Get all field schemas for frontend."""
         schemas = copy.deepcopy(APP_SETTINGS_SCHEMAS_DICT)
-        agents = await AgentRepository(self.repo.db).get_names()
+        agent_repo = AgentRepository(self.repo.db)
+        options = [{"label": name, "value": str(agent_id)} for agent_id, name in await agent_repo.get_names()]
+        alerts = await self.repo.get_by_type(CONVERSATION_ALERTS_TYPE)
+        saved = {str(row.values.get("agent_id") or "") for row in alerts if isinstance(row.values, dict)}
+        hidden = await agent_repo.get_existing_ids(saved - {option["value"] for option in options})
+        options += [{"label": "", "value": agent_id} for agent_id in hidden]
         for field in schemas[CONVERSATION_ALERTS_TYPE]["fields"]:
             if field["name"] == "agent_id":
-                field["options"] = [{"label": name, "value": str(agent_id)} for agent_id, name in agents]
+                field["options"] = options
         return schemas
