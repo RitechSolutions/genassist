@@ -682,6 +682,6 @@ export const RoutesProvider = () => {
   const router = registrationStatus === "new" ? organizationRouter : mainRouter;
 
   return <RoutesContext.Provider value={{ registrationStatus, skipOnboarding }}>
-    <RouterProvider router={router} />
+    <RouterProvider router={router} useTransitions={false} />
   </RoutesContext.Provider>;
 };
