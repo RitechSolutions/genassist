@@ -4,9 +4,13 @@ from typing import get_args
 from unittest.mock import AsyncMock, MagicMock
 from uuid import uuid4
 
+import aiohttp
 import pytest
-from aiosmtplib import SMTPConnectError, SMTPServerDisconnected
+from aiosmtplib import SMTPAuthenticationError, SMTPConnectError, SMTPServerDisconnected
 
+from app.api.v1.routes import app_settings as app_settings_routes
+from app.core.exceptions.exception_classes import AppException
+from app.core.permissions.constants import Permissions as P
 from app.db.models.app_settings import AppSettingsModel
 from app.modules.integration.slack import SlackApiError
 from app.schemas.app_settings import AppSettingsCreate, AppSettingsType
@@ -146,3 +150,148 @@ async def test_email_is_failed_only_when_nothing_went_out(send, outcome):
     assert result == {"email": outcome}
     assert email.send.await_args.kwargs["to"] == ["lead@example.com"]
     assert email.send.await_args.kwargs["subject"] == "Hostile chat, still live: Billing Assistant"
+
+
+SLACK_API = "https://slack.com/api/"
+FIRST_CHANNELS_URL = SLACK_API + "users.conversations?types=public_channel%2Cprivate_channel&exclude_archived=true&limit=200"
+PASSED = {"success": True, "message": "Connection successful."}
+TOKEN_REJECTED = "Slack didn't accept the bot token. Check it in Configuration Vars."
+SLACK_SILENT = "Slack didn't answer. Try again in a moment."
+
+
+def _failed(message):
+    return {"success": False, "message": message}
+
+
+def _channels(*channels, cursor=""):
+    return {"ok": True, "channels": [{"id": channel_id, "name": name} for channel_id, name in channels],
+            "response_metadata": {"next_cursor": cursor}}
+
+
+def _refusal(error):
+    return {"ok": False, "error": error}
+
+
+@pytest.fixture
+def slack(monkeypatch):
+    answers, urls = [], []
+
+    async def web_call(method, url, headers, payload, verify_ssl=False):
+        urls.append(url)
+        answer = answers.pop(0)
+        if isinstance(answer, Exception):
+            raise answer
+        return {"status": 200, "data": answer}
+
+    monkeypatch.setattr("app.modules.integration.slack.make_async_web_call", web_call)
+    return SimpleNamespace(answers=answers, urls=urls)
+
+
+def _slack_settings(*tokens):
+    rows = [SimpleNamespace(is_active=1, updated_at="2026-12-28", values={"slack_bot_token": t}) for t in tokens]
+    return SimpleNamespace(get_by_type=AsyncMock(return_value=rows))
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("target, answer, result", [
+    ("#support-alerts", _channels(("C1", "support-alerts")), PASSED),
+    (" Support-Alerts ", _channels(("C1", "support-alerts")), PASSED),
+    ("C1", _channels(("C1", "support-alerts")), PASSED),
+    ("#support-alerts", _refusal("missing_scope"), PASSED),
+    ("#private", _channels(("C1", "support-alerts")),
+     _failed("The bot is not in #private. Invite it to the channel, then test again.")),
+    ("#support-alerts", _refusal("invalid_auth"), _failed(TOKEN_REJECTED)),
+    ("#support-alerts", _refusal("not_authed"), _failed(TOKEN_REJECTED)),
+    ("#support-alerts", _refusal("account_inactive"), _failed(TOKEN_REJECTED)),
+    ("#support-alerts", _refusal("token_revoked"), _failed(TOKEN_REJECTED)),
+    ("#support-alerts", _refusal("token_expired"), _failed(TOKEN_REJECTED)),
+    ("#support-alerts", _refusal("ratelimited"), _failed(SLACK_SILENT)),
+    ("#support-alerts", aiohttp.ClientConnectionError("no route"), _failed(SLACK_SILENT)),
+])
+async def test_a_slack_channel_check_only_lists_the_bots_channels(slack, target, answer, result):
+    slack.answers.append(answer)
+
+    assert await alerts.check_connection("slack", target, _slack_settings("xoxb-t"), None) == result
+
+    assert slack.urls == [FIRST_CHANNELS_URL]
+
+
+@pytest.mark.asyncio
+async def test_a_channel_on_a_later_page_is_found(slack):
+    slack.answers += [_channels(("C1", "general"), cursor="p2="), _channels(("C2", "support-alerts"))]
+
+    assert await alerts.check_connection("slack", "#support-alerts", _slack_settings("xoxb-t"), None) == PASSED
+
+    assert slack.urls == [FIRST_CHANNELS_URL, FIRST_CHANNELS_URL + "&cursor=p2%3D"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("answer, result", [
+    ({"ok": True, "user": {"id": "U1"}}, PASSED),
+    (_refusal("users_not_found"),
+     _failed("Slack can't find lead@example.com. Check the address, then test again.")),
+    (_refusal("missing_scope"), _failed(
+        "The Slack bot can't look people up by email. Use a channel, or add users:read.email to the bot.")),
+    (_refusal("invalid_auth"), _failed(TOKEN_REJECTED)),
+])
+async def test_a_slack_person_check_only_looks_the_person_up(slack, answer, result):
+    slack.answers.append(answer)
+
+    assert await alerts.check_connection("slack", "lead@example.com", _slack_settings("xoxb-t"), None) == result
+
+    assert slack.urls == [SLACK_API + "users.lookupByEmail?email=lead@example.com"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("target, settings, message", [
+    ("#support-alerts", _slack_settings(), "No Slack bot token is saved. Add one in Configuration Vars."),
+    ("  ", _slack_settings("xoxb-t"), "Slack channel is required."),
+])
+async def test_slack_is_not_asked_without_a_token_or_a_channel(slack, target, settings, message):
+    assert await alerts.check_connection("slack", target, settings, None) == _failed(message)
+
+    assert slack.urls == []
+
+
+@pytest.mark.asyncio
+async def test_a_slack_that_never_answers_ends_the_check(monkeypatch):
+    async def silent(**_):
+        await asyncio.sleep(5)
+
+    monkeypatch.setattr("app.modules.integration.slack.make_async_web_call", silent)
+    monkeypatch.setattr(alerts, "SLACK_TIMEOUT_SECONDS", 0.01)
+
+    assert await alerts.check_connection(
+        "slack", "#support-alerts", _slack_settings("xoxb-t"), None) == _failed(SLACK_SILENT)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("answer, result", [
+    ({"return_value": None}, PASSED),
+    ({"return_value": "EMAIL_ENABLED is False"}, _failed("Email sending is switched off on the server.")),
+    ({"return_value": "no SMTP config"}, _failed("No mail server is set up on the server.")),
+    ({"side_effect": SMTPAuthenticationError(535, "bad password for bot@example.com")},
+     _failed("The mail server didn't accept the sign-in. Check the mail settings in Configuration Vars.")),
+    ({"side_effect": SMTPConnectError("mail.internal refused")},
+     _failed("The mail server didn't answer. Try again in a moment.")),
+])
+async def test_an_email_check_answers_in_plain_words(answer, result):
+    email = SimpleNamespace(check_connection=AsyncMock(**answer))
+
+    assert await alerts.check_connection("email", "lead@example.com", None, email) == result
+
+
+def _request(granted):
+    return SimpleNamespace(state=SimpleNamespace(user=SimpleNamespace(permissions=granted)))
+
+
+@pytest.mark.asyncio
+async def test_only_a_user_who_may_manage_app_settings_can_run_the_check():
+    route = next(r for r in app_settings_routes.router.routes if r.path == "/conversation-alerts/test-connection")
+    calls = [dependency.dependency for dependency in route.dependencies]
+    assert app_settings_routes.auth in calls
+    [check_permissions] = [call for call in calls if call is not app_settings_routes.auth]
+
+    with pytest.raises(AppException):
+        await check_permissions(_request([P.AppSettings.READ]))
+    await check_permissions(_request([P.AppSettings.READ, P.AppSettings.CREATE, P.AppSettings.UPDATE]))

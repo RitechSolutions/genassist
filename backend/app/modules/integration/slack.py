@@ -3,6 +3,7 @@ import hmac
 import time
 from typing import Dict, Any, Optional
 import logging
+from urllib.parse import urlencode
 
 from app.core.utils.bi_utils import make_async_web_call
 
@@ -11,6 +12,10 @@ logger = logging.getLogger(__name__)
 
 class SlackApiError(Exception):
     """Raised when the Slack API returns a logical error (``ok: false``)."""
+
+    def __init__(self, message: str, error: str = "unknown_error"):
+        super().__init__(message)
+        self.error = error
 
 
 class SlackConnector:
@@ -21,13 +26,13 @@ class SlackConnector:
         self.verify_ssl = verify_ssl
         self.base_url = "https://slack.com/api"
 
+    @property
+    def targets_person(self) -> bool:
+        return isinstance(self.channel, str) and "@" in self.channel and "." in self.channel
+
     async def sanitize_channel(self) -> str:
         """Sanitize the channel name."""
-        if (
-            isinstance(self.channel, str)
-            and "@" in self.channel
-            and "." in self.channel
-        ):
+        if self.targets_person:
             user_id = await self.lookup_user_by_email(self.channel)
             if user_id:
                 channel_id = await self.open_conversation(user_id)
@@ -52,7 +57,7 @@ class SlackConnector:
             slack_error = data.get("error", "unknown_error")
             message = f"Slack: can't open DM with user '{user_id}' ({slack_error})"
             logger.error(message)
-            raise SlackApiError(message)
+            raise SlackApiError(message, slack_error)
         return data["channel"]["id"]
 
     async def lookup_user_by_email(self, email: str) -> str:
@@ -70,8 +75,33 @@ class SlackConnector:
             if slack_error == "missing_scope":
                 message += "; bot token needs the 'users:read.email' scope"
             logger.error(message)
-            raise SlackApiError(message)
+            raise SlackApiError(message, slack_error)
         return data["user"]["id"]
+
+    async def is_in_channel(self) -> bool:
+        name = self.channel.lstrip("#").lower()
+        headers = {"Authorization": f"Bearer {self.token}"}
+        params = {"types": "public_channel,private_channel", "exclude_archived": "true", "limit": 200}
+        while True:
+            response = await make_async_web_call(
+                method="GET",
+                url=f"{self.base_url}/users.conversations?{urlencode(params)}",
+                headers=headers,
+                payload=None,
+                verify_ssl=self.verify_ssl,
+            )
+            data = response.get("data") or {}
+            if response["status"] != 200 or not data.get("ok"):
+                slack_error = data.get("error", "unknown_error")
+                message = f"Slack: can't list the bot's channels ({slack_error})"
+                logger.error(message)
+                raise SlackApiError(message, slack_error)
+            if any(c.get("id") == self.channel or c.get("name") == name for c in data.get("channels") or []):
+                return True
+            cursor = (data.get("response_metadata") or {}).get("next_cursor")
+            if not cursor:
+                return False
+            params["cursor"] = cursor
 
     async def send_slack_message(self, text: str) -> Dict[str, Any]:
         """Send a Slack message to a channel or user."""
@@ -92,7 +122,7 @@ class SlackConnector:
                 f"Slack: can't send to channel '{self.channel}' ({slack_error})"
             )
             logger.error(message)
-            raise SlackApiError(message)
+            raise SlackApiError(message, slack_error)
         return response
 
 def verify_slack_request(

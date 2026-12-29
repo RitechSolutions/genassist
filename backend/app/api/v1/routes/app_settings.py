@@ -5,9 +5,12 @@ from uuid import UUID
 from fastapi_injector import Injected
 
 from app.schemas.app_settings import (
-    AppSettingsCreate, AppSettingsUpdate, AppSettingsRead, AppSettingsTestConnection
+    AppSettingsCreate, AppSettingsUpdate, AppSettingsRead, AppSettingsTestConnection,
+    ConversationAlertTestConnection,
 )
+from app.services import conversation_alerts
 from app.services.app_settings import AppSettingsService
+from app.services.email import EmailService
 from app.auth.dependencies import auth, permissions
 from app.core.permissions.constants import Permissions as P
 
@@ -32,6 +35,21 @@ async def test_connection(
 ):
     """Test a Configuration Vars connection for the given type + values."""
     return await svc.test_connection(dto.type, dto.values)
+
+@router.post(
+    "/conversation-alerts/test-connection",
+    response_model=Dict[str, Any],
+    dependencies=[
+        Depends(auth),
+        Depends(permissions(P.AppSettings.READ, P.AppSettings.CREATE, P.AppSettings.UPDATE)),
+    ],
+)
+async def test_conversation_alert_connection(
+    dto: ConversationAlertTestConnection,
+    svc: AppSettingsService = Injected(AppSettingsService),
+    email_service: EmailService = Injected(EmailService),
+):
+    return await conversation_alerts.check_connection(dto.channel, dto.target, svc.repo, email_service)
 
 @router.get("/{setting_id}", response_model=AppSettingsRead,
             dependencies=[Depends(auth), Depends(permissions(P.AppSettings.READ))])

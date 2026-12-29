@@ -46,6 +46,11 @@ class AppSettingsTestConnection(BaseModel):
     values: Dict[str, Any]
 
 
+class ConversationAlertTestConnection(BaseModel):
+    channel: Literal["slack", "email"]
+    target: str = ""
+
+
 class AppSettingsUpdate(BaseModel):
     name: Optional[str] = None
     type: Optional[AppSettingsType] = None
