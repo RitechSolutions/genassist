@@ -18,6 +18,7 @@ Fetches training data from databases or uploaded files.
 - `dataSourceId`: Database connection ID
 - `query`: SQL query with bound variables in value positions; table and column names must be fixed
 - `csvFilePath`: Server path to the uploaded file
+- `csvEncoding`, `csvDateOrder`, `csvDecimalSign`: How a CSV is read, once for the whole file ("auto" detects). Unset keeps UTF-8 only, with dates and decimal commas left as text
 
 ### 2. PreprocessingNode
 Transforms and cleans training data using Python.

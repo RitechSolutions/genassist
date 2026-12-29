@@ -1,6 +1,7 @@
 import type { ProfileDataRequest } from '@/services/mlModels';
+import { csvReadingRequest, type CsvReadingSettings } from '../../utils/csvReading';
 
-export interface TrainDataSourceProfileValues {
+export interface TrainDataSourceProfileValues extends Partial<CsvReadingSettings> {
   sourceType: '' | 'datasource' | 'csv';
   dataSourceId?: string | null;
   query?: string | null;
@@ -91,5 +92,6 @@ export function buildProfileDataRequest(values: TrainDataSourceProfileValues): P
     file_url: values.csvFilePath || values.csvFileUrl || undefined,
     file_name: values.csvFileName || undefined,
     sheet_name: (isExcelFile(values.csvFileName) && values.sheetName) || undefined,
+    ...csvReadingRequest(values.csvFileName, values),
   };
 }

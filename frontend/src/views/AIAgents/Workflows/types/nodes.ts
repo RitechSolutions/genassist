@@ -557,6 +557,10 @@ export interface TrainDataSourceNodeData extends BaseNodeData {
   csvFileId?: string; // ID of the uploaded training file
   csvFileUrl?: string; // URL of the uploaded training file
   sheetName?: string; // Excel uploads: the sheet to read (default: the first)
+  // CSV uploads: how the file is read (see utils/csvReading.ts); unset keeps the earlier reading
+  csvEncoding?: string;
+  csvDateOrder?: string;
+  csvDecimalSign?: string;
   analysisResult?: CSVAnalysisResult; // Preview/analysis of the uploaded file
 }
 

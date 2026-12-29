@@ -1,10 +1,12 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { Button } from '@/components/button';
+import { useFeatureFlagVisible } from '@/components/featureFlag';
 import { FileUploader } from '@/components/FileUploader';
 import { Label } from '@/components/label';
 import { RichInput } from '@/components/richInput';
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/select';
 import { useToast } from '@/components/use-toast';
+import { FeatureFlags } from '@/config/featureFlags';
 import { formatBytes } from '@/helpers/formatters';
 import { DataSource } from '@/interfaces/dataSource.interface';
 import { getAllDataSources } from '@/services/dataSources';
@@ -22,6 +24,15 @@ import { NodeConfigPanel } from '../../components/NodeConfigPanel';
 import { DraggableTextArea } from '../../components/custom/DraggableTextArea';
 import { TrainDataSourceNodeData } from '../../types/nodes';
 import {
+  csvReadingForUpload,
+  csvReadingRequest,
+  type CsvReadingSettings,
+  currentCsvReading,
+  hasCsvReading,
+  isCsvFile,
+  NO_CSV_READING,
+} from '../../utils/csvReading';
+import {
   applyTrainDataSourceType,
   getTrainDataSourceSelection,
   getTrainDataSourceVisibleFields,
@@ -34,6 +45,7 @@ import {
 import { BaseNodeDialogProps } from '../base';
 import { useNodeDialogState } from '../useNodeDialogState';
 import { CSVAnalysisDisplay } from './components/CSVAnalysisDisplay';
+import { CsvReadingFields } from './components/CsvReadingFields';
 import {
   createDialogUploads,
   isCurrentUpload,
@@ -54,6 +66,7 @@ const EMPTY_TRAINING_FILE = {
   csvFileId: null,
   csvFileUrl: null,
   sheetName: null,
+  ...NO_CSV_READING,
   analysisResult: null,
 } satisfies Partial<TrainDataSourceDialogValues>;
 
@@ -61,6 +74,7 @@ type TrainDataSourceDialogProps = BaseNodeDialogProps<TrainDataSourceNodeData, T
 
 export const TrainDataSourceDialog: React.FC<TrainDataSourceDialogProps> = (props) => {
   const { isOpen, onClose, data, onUpdate } = props;
+  const mlRedesign = useFeatureFlagVisible(FeatureFlags.WORKFLOW.ML_REDESIGN);
 
   const { values, setField, setValues, merged } = useNodeDialogState(
     props,
@@ -74,6 +88,9 @@ export const TrainDataSourceDialog: React.FC<TrainDataSourceDialogProps> = (prop
       csvFileId: data.csvFileId ?? null,
       csvFileUrl: data.csvFileUrl ?? null,
       sheetName: data.sheetName ?? null,
+      csvEncoding: data.csvEncoding ?? null,
+      csvDateOrder: data.csvDateOrder ?? null,
+      csvDecimalSign: data.csvDecimalSign ?? null,
       analysisResult: data.analysisResult ?? null,
     }),
     (v) => ({
@@ -86,6 +103,9 @@ export const TrainDataSourceDialog: React.FC<TrainDataSourceDialogProps> = (prop
       csvFileId: v.csvFileId ?? undefined,
       csvFileUrl: v.csvFileUrl ?? undefined,
       sheetName: v.sheetName ?? undefined,
+      csvEncoding: v.csvEncoding ?? undefined,
+      csvDateOrder: v.csvDateOrder ?? undefined,
+      csvDecimalSign: v.csvDecimalSign ?? undefined,
       analysisResult: v.analysisResult ?? undefined,
     })
   );
@@ -108,6 +128,13 @@ export const TrainDataSourceDialog: React.FC<TrainDataSourceDialogProps> = (prop
   isOpenRef.current = isOpen;
   useEffect(() => {
     if (isOpen) setUploaderKey((key) => key + 1);
+  }, [isOpen]);
+  // The reading of the node's CSV, kept while that file is removed or replaced.
+  const csvReadingToKeep = useRef<CsvReadingSettings | null>(null);
+  const savedData = useRef(data);
+  savedData.current = data;
+  useEffect(() => {
+    if (isOpen) csvReadingToKeep.current = currentCsvReading(savedData.current);
   }, [isOpen]);
   // Leaving without Save or Cancel (node deleted, page left) keeps none of its uploads.
   useEffect(
@@ -165,7 +192,8 @@ export const TrainDataSourceDialog: React.FC<TrainDataSourceDialogProps> = (prop
   // (S3 and other non-local storage) by File Manager id.
   const handleAnalyzeFile = async (
     file: { fileId?: string | null; filePath?: string | null; fileName: string },
-    sheetName?: string | null
+    sheetName: string | null,
+    csvReading: CsvReadingSettings
   ) => {
     const requestId = previewRequests.start();
     if (!isSupportedTrainingFile(file.fileName)) {
@@ -181,6 +209,7 @@ export const TrainDataSourceDialog: React.FC<TrainDataSourceDialogProps> = (prop
         file_url: file.filePath || undefined,
         file_name: file.fileName,
         sheet_name: sheetName || undefined,
+        ...csvReadingRequest(file.fileName, csvReading),
       });
       if (!previewRequests.isLatest(requestId)) return;
       setValues((v) => ({
@@ -264,7 +293,8 @@ export const TrainDataSourceDialog: React.FC<TrainDataSourceDialogProps> = (prop
           filePath: values.csvFilePath,
           fileName: values.csvFileName,
         },
-        values.sheetName
+        values.sheetName,
+        values
       );
     }
   };
@@ -430,8 +460,11 @@ export const TrainDataSourceDialog: React.FC<TrainDataSourceDialogProps> = (prop
                 // Replacing a file picked in this dialog removes that earlier upload.
                 dialogUploads.discard(values.csvFileId, discardTrainingUpload);
                 dialogUploads.add(result.file_id);
+                const csvReading = csvReadingForUpload(result.original_filename, mlRedesign, csvReadingToKeep.current);
+                if (isCsvFile(result.original_filename)) csvReadingToKeep.current = csvReading;
                 setValues((v) => ({
                   ...v,
+                  ...csvReading,
                   csvFileName: result.original_filename,
                   csvFilePath: result.file_path,
                   csvFileId: result.file_id,
@@ -440,11 +473,15 @@ export const TrainDataSourceDialog: React.FC<TrainDataSourceDialogProps> = (prop
                   analysisResult: null,
                 }));
                 if (result.file_id || result.file_path) {
-                  handleAnalyzeFile({
-                    fileId: result.file_id,
-                    filePath: result.file_path,
-                    fileName: result.original_filename,
-                  });
+                  handleAnalyzeFile(
+                    {
+                      fileId: result.file_id,
+                      filePath: result.file_path,
+                      fileName: result.original_filename,
+                    },
+                    null,
+                    csvReading
+                  );
                 }
               }}
               onRemove={() => {
@@ -481,7 +518,8 @@ export const TrainDataSourceDialog: React.FC<TrainDataSourceDialogProps> = (prop
                       filePath: values.csvFilePath,
                       fileName: values.csvFileName ?? '',
                     },
-                    sheet
+                    sheet,
+                    values
                   );
                 }}
               >
@@ -498,6 +536,31 @@ export const TrainDataSourceDialog: React.FC<TrainDataSourceDialogProps> = (prop
               </Select>
             </div>
           )}
+        {/* A node that has the settings always shows them, so they can be changed with the switch off. */}
+        {visibleFields.trainingFile && isCsvFile(values.csvFileName) && (mlRedesign || hasCsvReading(values)) && (
+          <CsvReadingFields
+            settings={{
+              csvEncoding: values.csvEncoding,
+              csvDateOrder: values.csvDateOrder,
+              csvDecimalSign: values.csvDecimalSign,
+            }}
+            analysisResult={values.analysisResult}
+            onChange={(csvReading) => {
+              csvReadingToKeep.current = csvReading;
+              // The old preview describes the old reading.
+              setValues((v) => ({ ...v, ...csvReading, analysisResult: null }));
+              handleAnalyzeFile(
+                {
+                  fileId: values.csvFileId,
+                  filePath: values.csvFilePath,
+                  fileName: values.csvFileName ?? '',
+                },
+                null,
+                csvReading
+              );
+            }}
+          />
+        )}
         {visibleFields.trainingFile && isAnalyzing && (
           <p className="text-xs text-muted-foreground">Generating data preview...</p>
         )}

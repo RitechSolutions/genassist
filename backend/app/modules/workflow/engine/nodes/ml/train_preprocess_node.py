@@ -65,8 +65,12 @@ class TrainPreprocessNode(BaseNode):
 
             # Load data from file if fileUrl is provided
             df = None
+            source_columns: list = []
+            date_orders: dict[str, str] = {}
             if file_url:
                 df = await training_data_storage.load_training_csv(file_url, self.state.thread_id)
+                source_columns = list(df.columns)
+                date_orders = ml_utils.date_orders(df)
                 logger.info(
                     f"Loaded data from file: {file_url} ({len(df) if df is not None else 0} rows)"
                 )
@@ -107,8 +111,9 @@ class TrainPreprocessNode(BaseNode):
                     suffix="_preprocess",
                     file_description="preprocessed CSV",
                     # Keep the column types the preprocessing code produced
-                    # (e.g. a Change Column Data Type step) for the next node.
-                    dtypes={str(c): str(t) for c, t in processed_df.dtypes.items()},
+                    # (e.g. a Change Column Data Type step) for the next node,
+                    # and how the source wrote its dates.
+                    dtypes=ml_utils.dtypes_keeping_date_order(processed_df, date_orders, source_columns),
                 )
                 await training_data_storage.save_training_data(csv_file_path)
 

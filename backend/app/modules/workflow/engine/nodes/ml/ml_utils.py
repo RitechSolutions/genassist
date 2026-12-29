@@ -18,7 +18,7 @@ import warnings
 import tokenize
 import uuid
 from collections import deque
-from collections.abc import AsyncIterable, Sequence
+from collections.abc import AsyncIterable, Collection, Mapping, Sequence
 from datetime import datetime
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple, Union
@@ -354,6 +354,47 @@ def get_sample_data(data: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
 # datetimes come back as text, Int64 with missing values comes back as float.
 _DTYPES_SIDECAR_SUFFIX = ".dtypes.json"
 
+# How a converted date column was written at the source, saved after its type.
+# The dates themselves are year first by then, but prediction is still given the
+# source's text, so training has to know the order: it is saved with the model
+# (day or month first), or training refuses to guess it (unclear). No mark: the
+# source had no day/month order to get wrong.
+DAY_FIRST_DATES = "day_first"
+MONTH_FIRST_DATES = "month_first"
+UNCLEAR_DATES = "unclear_order"
+_DATE_ORDERS_ATTR = "date_orders"
+
+
+def date_dtype(dtype: str, order: Optional[str]) -> str:
+    """A date column's type as saved next to a CSV, with its written order."""
+    return f"{dtype}; {order}" if order else dtype
+
+
+def date_orders(df: pd.DataFrame) -> Dict[str, str]:
+    """The saved order of a loaded frame's date columns, where it matters."""
+    return dict(df.attrs.get(_DATE_ORDERS_ATTR, {}))
+
+
+def dtypes_keeping_date_order(
+    df: pd.DataFrame, orders: Mapping[str, str], source_columns: Collection[str]
+) -> Dict[str, str]:
+    """df's column types to save, with the order kept on columns that can hold dates.
+
+    Those are dates and text, since a step may write a date back as text. A
+    column that wasn't in the source is a renamed or derived one: it takes the
+    order of the source's dates, and counts as unclear when they have several.
+    The order is only read when the column is used as a date.
+    """
+    found = set(orders.values())
+    derived = (found.pop() if len(found) == 1 else UNCLEAR_DATES) if found else None
+    dtypes = {}
+    for column, dtype in df.dtypes.items():
+        order = orders.get(str(column)) if column in source_columns else derived
+        can_hold_dates = pd.api.types.is_datetime64_any_dtype(dtype) or str(dtype) in ("object", "string")
+        dtypes[str(column)] = date_dtype(str(dtype), order if can_hold_dates else None)
+    return dtypes
+
+
 # Dtypes read_csv can apply directly from their saved name.
 _READ_CSV_DTYPES = {
     "int8", "int16", "int32", "int64", "uint8", "uint16", "uint32", "uint64",
@@ -399,7 +440,7 @@ _CODE_VALUE = r"^\d+$"
 _LEADING_ZERO_SCAN_CHUNK_ROWS = 50_000
 
 
-class _CodeColumnScan:
+class CodeColumnScan:
     """Per-column state while scanning a file as text, chunk by chunk."""
 
     def __init__(self) -> None:
@@ -437,7 +478,7 @@ class _CodeColumnScan:
 
 def leading_zero_columns(text_df: pd.DataFrame) -> List[str]:
     """Columns of an all-text frame that look like zero-padded codes (see _CODE_VALUE)."""
-    scan = _CodeColumnScan()
+    scan = CodeColumnScan()
     scan.add(text_df)
     return scan.columns()
 
@@ -450,7 +491,7 @@ def read_csv_keeping_leading_zeros(source: Any, **read_csv_kwargs: Any) -> pd.Da
     as text, in chunks, to find those columns, then once with types.
     """
     start = source.tell() if hasattr(source, "seek") else None
-    scan = _CodeColumnScan()
+    scan = CodeColumnScan()
     with pd.read_csv(
         source, dtype=str, chunksize=_LEADING_ZERO_SCAN_CHUNK_ROWS, **read_csv_kwargs
     ) as chunks:
@@ -484,9 +525,13 @@ def read_csv_with_dtypes(file_path: Any, **read_csv_kwargs: Any) -> pd.DataFrame
         header = set(pd.read_csv(file_path, nrows=0, **header_kwargs).columns)
         dtype_arg: Dict[str, Any] = {}
         parse_dates: List[str] = []
-        for column, dtype_name in saved_dtypes.items():
+        orders: Dict[str, str] = {}
+        for column, saved in saved_dtypes.items():
             if column not in header:
                 continue
+            dtype_name, _, order = saved.partition("; ")  # see date_dtype
+            if order:
+                orders[column] = order
             if dtype_name.startswith("datetime64"):
                 parse_dates.append(column)
             elif dtype_name == "object":
@@ -494,12 +539,15 @@ def read_csv_with_dtypes(file_path: Any, **read_csv_kwargs: Any) -> pd.DataFrame
                 dtype_arg[column] = str
             elif dtype_name in _READ_CSV_DTYPES:
                 dtype_arg[column] = dtype_name
-        return pd.read_csv(
+        df = pd.read_csv(
             file_path,
             dtype=dtype_arg or None,
             parse_dates=parse_dates or False,
             **read_csv_kwargs,
         )
+        if orders:
+            df.attrs[_DATE_ORDERS_ATTR] = orders
+        return df
     except (ValueError, TypeError, OSError) as e:
         logger.warning(
             f"Could not apply saved column types from {sidecar} ({e}); "
@@ -1210,22 +1258,29 @@ def _enforce_stream_byte_limit(
 
 
 async def iter_csv_chunks(
-    file_path: str, chunk_size: int
+    file_path: str,
+    chunk_size: int,
+    encoding: str = "utf-8-sig",
+    delimiter: Optional[str] = None,
 ) -> AsyncIterable[Tuple[List[str], List[Tuple[Any, ...]]]]:
-    """Yield CSV columns and rows while keeping only one chunk in memory."""
+    """Yield CSV columns and rows while keeping only one chunk in memory.
+
+    Without a delimiter it is guessed from the first 1024 characters.
+    """
     try:
         with open(
             file_path,
             "r",
-            encoding="utf-8-sig",
+            encoding=encoding,
             newline="",
         ) as handle:
-            sample = handle.read(1024)
-            handle.seek(0)
-            try:
-                delimiter = csv.Sniffer().sniff(sample).delimiter
-            except Exception:
-                delimiter = ","
+            if delimiter is None:
+                sample = handle.read(1024)
+                handle.seek(0)
+                try:
+                    delimiter = csv.Sniffer().sniff(sample).delimiter
+                except Exception:
+                    delimiter = ","
 
             reader = csv.reader(handle, delimiter=delimiter)
             header = next(reader, [])
