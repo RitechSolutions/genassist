@@ -100,6 +100,7 @@ import {
   promoteAccess,
   runModelFilePath,
   runStatusMeta,
+  shownWorkflow,
 } from "../helpers/pipelineRuns";
 import { modelUserLabel } from "../helpers/createdBy";
 
@@ -326,16 +327,22 @@ const MLModelDetail: React.FC = () => {
     () => new Map((workflowsQuery.data ?? []).map((workflow) => [workflow.id, workflow])),
     [workflowsQuery.data]
   );
-  const workflowName = (workflowId: string) =>
-    workflowById.get(workflowId)?.name ?? "Unknown workflow";
+  const workflowName = (item: TrainingPipelineConfig | PipelineRun) =>
+    shownWorkflow(item, workflowById).name;
 
   const activeRunCount = runs.filter((run) => isRunActive(run.status)).length;
   const defaultConfigId = configs.find((config) => config.is_default)?.id ?? null;
 
   // The first configuration is always the default, so the toggle is forced on.
   const isFirstConfig = configs.length === 0;
+  // A hidden workflow isn't marked in the picker: the mark would say which one it is.
   const configuredWorkflowIds = useMemo(
-    () => new Set((configsQuery.data ?? []).map((config) => config.workflow_id)),
+    () =>
+      new Set(
+        (configsQuery.data ?? [])
+          .filter((config) => !config.workflow_hidden)
+          .map((config) => config.workflow_id)
+      ),
     [configsQuery.data]
   );
 
@@ -762,7 +769,7 @@ const MLModelDetail: React.FC = () => {
         ) : (
           <div className="space-y-3">
             {configs.map((config) => {
-              const workflow = workflowById.get(config.workflow_id);
+              const { name, workflow } = shownWorkflow(config, workflowById);
               return (
                 <div
                   key={config.id}
@@ -771,7 +778,7 @@ const MLModelDetail: React.FC = () => {
                   <div className="min-w-0 flex-1">
                     <div className="flex flex-wrap items-center gap-2">
                       <h3 className="truncate font-medium">
-                        {workflow?.name ?? "Unknown workflow"}
+                        {name}
                       </h3>
                       {config.is_default && (
                         <Badge className="gap-1">
@@ -918,7 +925,7 @@ const MLModelDetail: React.FC = () => {
                         {isWaiting(run) && <WaitingForPromoteBadge />}
                         {isDefaultPipeline && <DefaultPipelineBadge />}
                         <span className="truncate text-sm text-muted-foreground">
-                          {workflowName(run.workflow_id)}
+                          {workflowName(run)}
                         </span>
                       </div>
                       <div className="mt-1 flex flex-wrap gap-x-4 gap-y-1 text-xs text-muted-foreground">
@@ -1284,7 +1291,7 @@ const MLModelDetail: React.FC = () => {
               {openRun && <RunStatusBadge status={openRun.status} />}
             </div>
             <DialogDescription className="text-xs">
-              {openRun ? workflowName(openRun.workflow_id) : ""}
+              {openRun ? workflowName(openRun) : ""}
               {openRun?.started_at
                 ? ` · ${formatDateTime(openRun.started_at)}`
                 : ""}
@@ -1307,7 +1314,7 @@ const MLModelDetail: React.FC = () => {
                   <div className="min-h-0 flex-1 space-y-4 overflow-y-auto p-4">
                     {openRun && (
                       <>
-                        <Field label="Workflow">{workflowName(openRun.workflow_id)}</Field>
+                        <Field label="Workflow">{workflowName(openRun)}</Field>
                         <Field label="Started">
                           <span className="text-muted-foreground">
                             {formatDateTime(openRun.started_at)}
@@ -1436,7 +1443,9 @@ const MLModelDetail: React.FC = () => {
                       <div className="flex h-full flex-col items-center justify-center p-6 text-center">
                         <AlertCircle className="mb-3 h-10 w-10 text-muted-foreground/30" />
                         <p className="text-sm text-muted-foreground">
-                          This run recorded no execution output.
+                          {openRun?.workflow_hidden
+                            ? "This run's steps are only shown to people who can open its workflow."
+                            : "This run recorded no execution output."}
                         </p>
                       </div>
                     )}
@@ -1454,7 +1463,7 @@ const MLModelDetail: React.FC = () => {
         onConfirm={handleDeleteConfig}
         isInProgress={isDeleting}
         itemName={
-          configToDelete ? workflowName(configToDelete.workflow_id) : "configuration"
+          configToDelete ? workflowName(configToDelete) : "configuration"
         }
         description="This action cannot be undone. This will permanently delete the pipeline configuration. Existing run history is kept."
       />

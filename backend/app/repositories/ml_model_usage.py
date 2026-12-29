@@ -1,4 +1,4 @@
-from typing import List
+from typing import Iterable, List, Optional
 from uuid import UUID
 
 from injector import inject
@@ -6,10 +6,11 @@ from sqlalchemy import Text, and_, cast, or_, select, true
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.db.events.group_scope import GROUP_SCOPE_BYPASS_FLAG, get_group_scope_clause
+from app.db.events.soft_delete import SOFT_DELETE_FLAG
 from app.db.models.agent import AgentModel
 from app.db.models.mcp_server import MCPServerModel, MCPServerWorkflowModel
 from app.db.models.ml_model import MLModel
-from app.db.models.ml_model_pipeline import MLModelPipelineConfig
+from app.db.models.ml_model_pipeline import MLModelPipelineConfig, MLModelPipelineRun
 from app.db.models.workflow import WorkflowModel
 
 WORKFLOW_EXECUTOR_NODE_TYPE = "workflowExecutorNode"
@@ -32,6 +33,21 @@ class MLModelUsageRepository:
             and_(AgentModel.id.is_not(None), true() if agent_scope is None else agent_scope),
             and_(AgentModel.id.is_(None), true() if creator_scope is None else creator_scope),
         ).label("visible")
+
+    async def visible_workflow_ids(self, workflow_ids: Iterable[UUID]) -> set[UUID]:
+        """Those of the workflows the caller may be told about. A deleted workflow counts
+        too: its pipeline runs stay, and who may see them doesn't change."""
+        result = await self.db.execute(
+            select(WorkflowModel.id)
+            .outerjoin(AgentModel, and_(AgentModel.id == WorkflowModel.agent_id, AgentModel.is_deleted == 0))
+            .where(WorkflowModel.id.in_(list(workflow_ids)), self._visible())
+            .execution_options(**{GROUP_SCOPE_BYPASS_FLAG: True, SOFT_DELETE_FLAG: True})
+        )
+        return set(result.scalars().all())
+
+    async def run_workflow_id(self, run_id: UUID) -> Optional[UUID]:
+        result = await self.db.execute(select(MLModelPipelineRun.workflow_id).where(MLModelPipelineRun.id == run_id))
+        return result.scalar_one_or_none()
 
     async def workflows_mentioning(self, model_id: UUID) -> List:
         """Live workflow versions with the model's id in their nodes. The caller reads

@@ -4,7 +4,9 @@ export interface TrainingPipelineConfig {
   id: string;
   model_id: string;
   workflow_id: string;
-  workflow?: Workflow;
+  workflow?: Workflow | null;
+  /** The caller may not see the workflow: it and what it did are left out. */
+  workflow_hidden?: boolean;
   is_default: boolean;
   cron_schedule?: string | null;
   created_at?: string;
@@ -16,7 +18,9 @@ export interface PipelineRun {
   model_id: string;
   pipeline_config_id: string;
   workflow_id: string;
-  workflow?: Workflow;
+  workflow?: Workflow | null;
+  /** The caller may not see the workflow: it and what it did are left out. */
+  workflow_hidden?: boolean;
   status: 'pending' | 'running' | 'completed' | 'failed' | 'cancelled';
   started_at?: string;
   completed_at?: string;

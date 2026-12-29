@@ -16,6 +16,7 @@ import {
   runStatusMeta,
   isForbidden,
   promoteAccess,
+  shownWorkflow,
 } from "@/views/MLModels/helpers/pipelineRuns";
 import { PipelineRun } from "@/interfaces/ml-model-pipeline.interface";
 
@@ -310,5 +311,27 @@ describe("isRunWaitingForPromote", () => {
 
   it("is false while the versions aren't loaded", () => {
     expect(isRunWaitingForPromote(run("completed"), undefined)).toBe(false);
+  });
+});
+
+describe("shownWorkflow", () => {
+  const workflows = new Map([["w", { name: "Nightly training", version: "3" }]]);
+
+  it("names the workflow the user may see", () => {
+    expect(shownWorkflow({ workflow_id: "w" }, workflows)).toEqual({
+      name: "Nightly training",
+      workflow: { name: "Nightly training", version: "3" },
+    });
+    expect(shownWorkflow({ workflow_id: "w", workflow_hidden: false }, workflows).name).toBe("Nightly training");
+  });
+
+  it("never names a hidden one, even when the workflows list has it", () => {
+    expect(shownWorkflow({ workflow_id: "w", workflow_hidden: true }, workflows)).toEqual({
+      name: "A workflow you don't have access to",
+    });
+  });
+
+  it("says so when the workflow isn't in the list", () => {
+    expect(shownWorkflow({ workflow_id: "gone" }, workflows).name).toBe("Unknown workflow");
   });
 });

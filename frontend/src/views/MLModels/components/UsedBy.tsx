@@ -4,6 +4,7 @@ import { Link } from "react-router-dom";
 import { Badge } from "@/components/badge";
 import { Skeleton } from "@/components/skeleton";
 import { MLModelUsedBy, MLModelVersion } from "@/services/mlModels";
+import { HIDDEN_WORKFLOW } from "../helpers/pipelineRuns";
 import { activeChangeImpact, hiddenLabel, isUsed, usageWorkflowLabel, usedByQuery } from "../helpers/usedBy";
 
 /** The workflows of a usage, each with its Inference nodes; hidden ones are only counted. */
@@ -55,7 +56,7 @@ export const UsedByList: React.FC<{
           <span className="font-medium">
             {pipeline.workflow_name
               ? `${pipeline.workflow_name} (version ${pipeline.workflow_version})`
-              : "A workflow you don't have access to"}
+              : HIDDEN_WORKFLOW}
           </span>
           <Badge variant="outline">Trains this model</Badge>
           {pipeline.scheduled && <span className="text-muted-foreground">on a schedule</span>}

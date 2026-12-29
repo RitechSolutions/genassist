@@ -1,4 +1,4 @@
-import { PipelineRun } from "@/interfaces/ml-model-pipeline.interface";
+import { PipelineRun, TrainingPipelineConfig } from "@/interfaces/ml-model-pipeline.interface";
 import type { MLModelVersion } from "@/services/mlModels";
 
 export type PipelineRunStatus = PipelineRun["status"];
@@ -327,4 +327,17 @@ export function isRunFullyPromoted(
   if (!isDefault) return false;
   const producedFile = runModelFileId(run) || runModelFilePath(run);
   return producedFile ? isRunPromoted(run, model) : true;
+}
+
+export const HIDDEN_WORKFLOW = "A workflow you don't have access to";
+
+/** The workflow to show for a pipeline or run: none when the server hides it from the
+ * user, even if the workflows list still has it. */
+export function shownWorkflow<T extends { name: string }>(
+  item: Pick<TrainingPipelineConfig, "workflow_id" | "workflow_hidden">,
+  workflows: Map<string, T>
+): { name: string; workflow?: T } {
+  if (item.workflow_hidden) return { name: HIDDEN_WORKFLOW };
+  const workflow = workflows.get(item.workflow_id);
+  return { name: workflow?.name ?? "Unknown workflow", workflow };
 }

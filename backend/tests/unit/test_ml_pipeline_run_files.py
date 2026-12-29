@@ -20,6 +20,11 @@ from app.services import ml_pipeline_run_files as run_files
 from app.services.ml_model_pipeline import MLModelPipelineArtifactService
 
 
+def _sees_every_file():
+    """A caller who may see the run's workflow."""
+    return SimpleNamespace(limit_files=AsyncMock(side_effect=lambda run_id, files: files))
+
+
 @pytest.fixture
 def volume(tmp_path, monkeypatch):
     monkeypatch.setattr(run_files, "DATA_VOLUME", tmp_path)
@@ -499,7 +504,7 @@ async def test_a_runs_file_downloads_when_train_is_a_linked_volume(volume, tmp_p
     )
     service = MagicMock()
     service.get_by_id = AsyncMock(return_value=artifact)
-    response = await routes.download_artifact(model_id, run_id, uuid4(), service=service)
+    response = await routes.download_artifact(model_id, run_id, uuid4(), service=service, access=_sees_every_file())
     assert response.status_code == 200
     assert os.path.realpath(response.path) == os.path.realpath(csv)
 
@@ -512,7 +517,7 @@ async def test_a_runs_file_downloads_when_train_is_a_linked_volume(volume, tmp_p
     from fastapi import HTTPException
 
     with pytest.raises(HTTPException) as exc_info:
-        await routes.download_artifact(model_id, run_id, uuid4(), service=service)
+        await routes.download_artifact(model_id, run_id, uuid4(), service=service, access=_sees_every_file())
     assert exc_info.value.status_code == 404
 
 
@@ -577,11 +582,11 @@ class TestBehindTheMlSwitch:
         service = MLModelPipelineArtifactService(artifacts, runs, _flags(switch_on))
 
         if switch_on:
-            response = await routes.download_artifact(model_id, run_id, record.id, service=service)
+            response = await routes.download_artifact(model_id, run_id, record.id, service=service, access=_sees_every_file())
             assert response.status_code == 200
             assert os.path.realpath(response.path) == os.path.realpath(csv)
         else:
             with pytest.raises(HTTPException) as exc_info:
-                await routes.download_artifact(model_id, run_id, record.id, service=service)
+                await routes.download_artifact(model_id, run_id, record.id, service=service, access=_sees_every_file())
             assert exc_info.value.status_code == 404
             artifacts.get_by_id.assert_not_awaited()

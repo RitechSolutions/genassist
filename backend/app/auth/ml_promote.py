@@ -48,6 +48,10 @@ def caller_permissions(request: Request) -> list[str]:
     return []
 
 
+def may_read_workflows(request: Request) -> bool:
+    return has_permission(caller_permissions(request), P.Workflow.READ)
+
+
 async def may_promote(request: Request, flags: FeatureFlagService) -> bool:
     return has_permission(caller_permissions(request), await promote_permission(flags))
 
