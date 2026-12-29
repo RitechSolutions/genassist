@@ -30,6 +30,7 @@ from app.services.ml_model_pipeline import (
     MLModelPipelineConfigService,
     MLModelPipelineRunService,
 )
+from app.services.ml_pipeline_access import MLPipelineAccess, pipeline_access
 
 logger = logging.getLogger(__name__)
 
@@ -45,11 +46,13 @@ router = APIRouter()
 )
 async def get_pipeline_configs(
     model_id: UUID,
-    service: MLModelPipelineConfigService = Injected(MLModelPipelineConfigService)
+    service: MLModelPipelineConfigService = Injected(MLModelPipelineConfigService),
+    access: MLPipelineAccess = Depends(pipeline_access),
 ):
     """Get all pipeline configurations for a model."""
     try:
-        return await service.get_by_model_id(model_id)
+        configs = await service.get_by_model_id(model_id)
+        return await access.limit(configs)
     except AppException as e:
         if e.error_key == ErrorKey.ML_MODEL_NOT_FOUND:
             raise HTTPException(status_code=404, detail=str(e))
@@ -64,11 +67,13 @@ async def get_pipeline_configs(
 async def get_pipeline_config(
     model_id: UUID,
     config_id: UUID,
-    service: MLModelPipelineConfigService = Injected(MLModelPipelineConfigService)
+    service: MLModelPipelineConfigService = Injected(MLModelPipelineConfigService),
+    access: MLPipelineAccess = Depends(pipeline_access),
 ):
     """Get a single pipeline configuration."""
     try:
-        return await service.get_by_id(config_id)
+        config = await service.get_by_id(config_id)
+        return await access.limit_one(config)
     except AppException as e:
         if e.error_key == ErrorKey.NOT_FOUND:
             raise HTTPException(status_code=404, detail=str(e))
@@ -84,14 +89,16 @@ async def get_pipeline_config(
 async def create_pipeline_config(
     model_id: UUID,
     config_data: MLModelPipelineConfigCreate,
-    service: MLModelPipelineConfigService = Injected(MLModelPipelineConfigService)
+    service: MLModelPipelineConfigService = Injected(MLModelPipelineConfigService),
+    access: MLPipelineAccess = Depends(pipeline_access),
 ):
     """Create a new pipeline configuration."""
     # Ensure model_id matches
     config_data.model_id = model_id
 
     try:
-        return await service.create(config_data)
+        config = await service.create(config_data)
+        return await access.limit_one(config)
     except AppException as e:
         if e.error_key in (ErrorKey.ML_MODEL_NOT_FOUND, ErrorKey.WORKFLOW_NOT_FOUND):
             raise HTTPException(status_code=404, detail=str(e))
@@ -109,11 +116,13 @@ async def update_pipeline_config(
     model_id: UUID,
     config_id: UUID,
     config_update: MLModelPipelineConfigUpdate,
-    service: MLModelPipelineConfigService = Injected(MLModelPipelineConfigService)
+    service: MLModelPipelineConfigService = Injected(MLModelPipelineConfigService),
+    access: MLPipelineAccess = Depends(pipeline_access),
 ):
     """Update a pipeline configuration."""
     try:
-        return await service.update(model_id, config_id, config_update)
+        config = await service.update(model_id, config_id, config_update)
+        return await access.limit_one(config)
     except AppException as e:
         if e.error_key in (ErrorKey.NOT_FOUND, ErrorKey.WORKFLOW_NOT_FOUND):
             raise HTTPException(status_code=404, detail=str(e))
@@ -154,11 +163,13 @@ async def get_pipeline_runs(
     status: Optional[PipelineRunStatus] = Query(None, description="Filter by status"),
     limit: int = Query(50, ge=1, le=100, description="Number of results"),
     offset: int = Query(0, ge=0, description="Pagination offset"),
-    service: MLModelPipelineRunService = Injected(MLModelPipelineRunService)
+    service: MLModelPipelineRunService = Injected(MLModelPipelineRunService),
+    access: MLPipelineAccess = Depends(pipeline_access),
 ):
     """Get all pipeline runs for a model."""
     try:
-        return await service.get_by_model_id(model_id, status=status, limit=limit, offset=offset)
+        runs = await service.get_by_model_id(model_id, status=status, limit=limit, offset=offset)
+        return await access.limit(runs)
     except AppException as e:
         if e.error_key == ErrorKey.ML_MODEL_NOT_FOUND:
             raise HTTPException(status_code=404, detail=str(e))
@@ -173,11 +184,13 @@ async def get_pipeline_runs(
 async def get_pipeline_run(
     model_id: UUID,
     run_id: UUID,
-    service: MLModelPipelineRunService = Injected(MLModelPipelineRunService)
+    service: MLModelPipelineRunService = Injected(MLModelPipelineRunService),
+    access: MLPipelineAccess = Depends(pipeline_access),
 ):
     """Get a single pipeline run."""
     try:
-        return await service.get_by_id(model_id, run_id)
+        run = await service.get_by_id(model_id, run_id)
+        return await access.limit_one(run)
     except AppException as e:
         if e.error_key == ErrorKey.NOT_FOUND:
             raise HTTPException(status_code=404, detail=str(e))
@@ -194,7 +207,8 @@ async def create_pipeline_run(
     model_id: UUID,
     run_data: MLModelPipelineRunCreate,
     request: Request,
-    service: MLModelPipelineRunService = Injected(MLModelPipelineRunService)
+    service: MLModelPipelineRunService = Injected(MLModelPipelineRunService),
+    access: MLPipelineAccess = Depends(pipeline_access),
 ):
     """Create and execute a new pipeline run."""
     try:
@@ -222,7 +236,7 @@ async def create_pipeline_run(
                 # Don't fail the request, but log the error
                 # The run is created, it just won't execute automatically
 
-        return run
+        return await access.limit_one(run)
     except AppException as e:
         if e.error_key == ErrorKey.ML_MODEL_NOT_FOUND:
             raise HTTPException(status_code=404, detail=str(e))
@@ -269,11 +283,13 @@ async def get_pipeline_artifacts(
             "(runs from before the run files fix, GEN-88)."
         ),
     ),
-    service: MLModelPipelineArtifactService = Injected(MLModelPipelineArtifactService)
+    service: MLModelPipelineArtifactService = Injected(MLModelPipelineArtifactService),
+    access: MLPipelineAccess = Depends(pipeline_access),
 ):
     """Get all artifacts for a pipeline run."""
     try:
-        return await service.get_by_run_id(model_id, run_id, scan_missing=scan_missing)
+        files = await service.get_by_run_id(model_id, run_id, scan_missing=scan_missing)
+        return await access.limit_files(run_id, files)
     except AppException as e:
         if e.error_key == ErrorKey.NOT_FOUND:
             raise HTTPException(status_code=404, detail=str(e))
@@ -288,11 +304,15 @@ async def download_artifact(
     model_id: UUID,
     run_id: UUID,
     artifact_id: UUID,
-    service: MLModelPipelineArtifactService = Injected(MLModelPipelineArtifactService)
+    service: MLModelPipelineArtifactService = Injected(MLModelPipelineArtifactService),
+    access: MLPipelineAccess = Depends(pipeline_access),
 ):
     """Download an artifact file."""
     try:
         artifact = await service.get_by_id(model_id, run_id, artifact_id)
+        shown = await access.limit_files(run_id, [artifact])
+        if not shown:
+            raise AppException(error_key=ErrorKey.NOT_FOUND)
 
         # Only a file inside the run's own folders (GEN-88). That check follows
         # the run's folders wherever they are, so a run's file downloads when
@@ -322,7 +342,7 @@ async def download_artifact(
 
         response = FileResponse(
             path=safe_serving_path,
-            filename=artifact.artifact_name,
+            filename=shown[0].artifact_name,
             media_type=media_type,
             headers=no_store_headers(),
         )

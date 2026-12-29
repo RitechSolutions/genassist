@@ -65,6 +65,10 @@ class MLModelPipelineConfigRead(MLModelPipelineConfigBase):
     id: UUID
     model_id: UUID
     workflow: Optional[Workflow] = None
+    workflow_hidden: bool = Field(
+        default=False,
+        description="The caller may not see the workflow, so it and what it did are left out",
+    )
     created_at: datetime
     updated_at: datetime
 
@@ -95,6 +99,10 @@ class MLModelPipelineRunRead(MLModelPipelineRunBase):
     execution_output: Optional[Dict[str, Any]] = None
     execution_id: Optional[UUID] = None
     workflow: Optional[Workflow] = None
+    workflow_hidden: bool = Field(
+        default=False,
+        description="The caller may not see the workflow, so it and what it did are left out",
+    )
     created_at: datetime
     updated_at: datetime
 
