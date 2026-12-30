@@ -4,7 +4,9 @@ Streaming readers for uploaded training files (Train Data Source).
 Every supported format is read in chunks of rows, so a large file is never
 held in memory in one piece:
 
-- .csv              - ml_utils.iter_csv_chunks (text, types inferred downstream)
+- .csv              - ml_utils.iter_csv_chunks (text, types inferred downstream).
+                      With a CsvReading, the file's encoding, dates and decimal
+                      commas are read first - see csv_reading
 - .parquet          - pyarrow row-group batches; the row count is read from the
                       file's metadata first, so an over-limit file fails at once
 - .xlsx / .xlsm     - openpyxl read-only mode, one sheet (sheetName or the first)
@@ -42,6 +44,8 @@ import pandas as pd
 
 from app.core.exceptions.error_messages import ErrorKey
 from app.core.exceptions.exception_classes import AppException
+from app.modules.workflow.engine.nodes.ml import csv_reading
+from app.modules.workflow.engine.nodes.ml.csv_reading import CsvReading, CsvScan
 
 RowChunk = Tuple[List[str], List[Tuple[Any, ...]]]
 
@@ -244,6 +248,29 @@ def csv_cell(value: Any) -> Any:
     return str(value)
 
 
+# Kinds the types saved next to a CSV don't tell apart; Parquet's do.
+_COARSE_KINDS = {
+    "negative_int": "int",
+    "unsigned_int": "int",
+    "big_int": "int",
+    "decimal": "other",
+    **{f"{kind}_decimal": "other" for kind in ("int", "negative_int", "unsigned_int", "big_int")},
+    "utc_datetime": "datetime",
+    "offset_datetime": "datetime",
+    "wide_datetime": "datetime",
+}
+_NS_MIN, _NS_MAX = pd.Timestamp.min.year + 1, pd.Timestamp.max.year - 1
+_WHOLE_KINDS = {"int", "negative_int", "unsigned_int", "big_int"}
+_NUMBER_KINDS = {*_WHOLE_KINDS, "float", "decimal", *(f"{kind}_decimal" for kind in _WHOLE_KINDS)}
+
+
+def _whole_kind(value: Any) -> str:
+    """How many bits a whole number needs: a long id must not lose its last digits."""
+    if -(2**63) <= value < 2**63:
+        return "int" if value >= 0 else "negative_int"
+    return "unsigned_int" if 0 <= value < 2**64 else "big_int"
+
+
 class ColumnTypeTracker:
     """Records which kinds of value each column held, for the saved dtypes."""
 
@@ -262,7 +289,7 @@ class ColumnTypeTracker:
         for column, value in zip(columns, row):
             kind = self._kind(value)
             if kind:
-                self._kinds[column].add(kind)
+                self._kinds.setdefault(column, set()).add(kind)
 
     @staticmethod
     def _kind(value: Any) -> Optional[str]:
@@ -273,16 +300,57 @@ class ColumnTypeTracker:
         if isinstance(value, bool):
             return "bool"
         if isinstance(value, int):
-            return "int"
+            return _whole_kind(value)
         if isinstance(value, float):
             return None if math.isnan(value) else "float"
+        if isinstance(value, decimal.Decimal):
+            if value.is_nan():
+                return None
+            # 5 is a whole number and 5.00 is not: the source gave it decimals.
+            whole = value.is_finite() and value.as_tuple().exponent == 0
+            return f"{_whole_kind(value)}_decimal" if whole else "decimal"
         if isinstance(value, (dt.datetime, dt.date)):
-            return "datetime"
+            offset = value.utcoffset() if isinstance(value, dt.datetime) else None
+            fits = _NS_MIN <= value.year <= _NS_MAX  # in nanoseconds
+            if offset is not None:
+                return "utc_datetime" if fits and not offset else "offset_datetime"
+            return "datetime" if fits else "wide_datetime"
         return "other"
+
+    def parquet_dtypes(self) -> Dict[str, str]:
+        """Every column's type for a Parquet output (see training_parquet).
+
+        Unlike a CSV's saved types, exact database numbers are numbers. A date
+        with an offset other than UTC stays text, which keeps its local time.
+        """
+        dtypes: Dict[str, str] = {}
+        for column, found in self._kinds.items():
+            whole = {kind.removesuffix("_decimal") for kind in found}
+            kinds = whole if whole <= _WHOLE_KINDS else found
+            if column in self._overrides:
+                dtypes[column] = self._overrides[column]
+            elif kinds == {"bool"}:
+                dtypes[column] = "boolean"
+            elif kinds and kinds <= {"int", "negative_int"}:
+                dtypes[column] = "Int64"
+            elif kinds and kinds <= {"int", "unsigned_int"}:
+                dtypes[column] = "UInt64"
+            elif kinds and kinds <= _NUMBER_KINDS:
+                dtypes[column] = "float64"
+            elif kinds == {"datetime"}:
+                dtypes[column] = "datetime64[ns]"
+            elif kinds == {"utc_datetime"}:
+                dtypes[column] = "datetime64[ns, UTC]"
+            elif kinds and kinds <= {"datetime", "wide_datetime"}:
+                dtypes[column] = "datetime64[us]"
+            else:
+                dtypes[column] = "object"
+        return dtypes
 
     def column_dtypes(self) -> Dict[str, str]:
         dtypes: Dict[str, str] = {}
-        for column, kinds in self._kinds.items():
+        for column, found in self._kinds.items():
+            kinds = {_COARSE_KINDS.get(kind, kind) for kind in found}
             if column in self._overrides:
                 dtypes[column] = self._overrides[column]
             elif kinds == {"bool"}:
@@ -310,6 +378,7 @@ class TrainingFileReader:
         sheet_name: Optional[str] = None,
         json_max_bytes: int = DEFAULT_JSON_MAX_BYTES,
         scan_rows: Optional[int] = None,
+        csv_reading: Optional[CsvReading] = None,
     ) -> None:
         if chunk_rows <= 0:
             raise ValueError("chunk_rows must be a positive integer")
@@ -322,6 +391,11 @@ class TrainingFileReader:
         # JSON Lines: stop the key pass after this many records (a preview
         # needs only the first rows, not the whole file's keys and count).
         self.scan_rows = scan_rows
+        # CSV only: how its encoding, dates and decimal commas are read.
+        self.csv_reading = csv_reading or CsvReading()
+        self.csv_report: Optional[Dict[str, Any]] = None
+        self._csv_scan: Optional[CsvScan] = None
+        self._csv_codes: List[str] = []
         self.types = ColumnTypeTracker()
         # Known up front for Parquet (from metadata); None otherwise.
         self.total_rows: Optional[int] = None
@@ -331,14 +405,70 @@ class TrainingFileReader:
         return self.suffix in CSV_SUFFIXES
 
     def column_dtypes(self) -> Dict[str, str]:
+        """Types to save next to the output; for a CSV only its converted dates
+        (and then its zero-padded codes, which would lose their zeros)."""
+        if self.is_csv:
+            dates = self._csv_scan.date_dtypes() if self._csv_scan else {}
+            return {**{column: "object" for column in self._csv_codes}, **dates} if dates else {}
         return self.types.column_dtypes()
+
+    async def _read_csv(self) -> AsyncIterator[RowChunk]:
+        from app.modules.workflow.engine.nodes.ml import ml_utils
+
+        reading = self.csv_reading
+        path = str(self.path)
+        if not reading.is_set:
+            async for chunk in ml_utils.iter_csv_chunks(path, self.chunk_rows):
+                yield chunk
+            return
+
+        name, codec = await asyncio.to_thread(csv_reading.resolve_encoding, path, reading)
+        self.csv_report = {"encoding": name, "encoding_detected": reading.encoding == csv_reading.AUTO}
+        try:
+            delimiter = await asyncio.to_thread(csv_reading.header_delimiter, path, codec)
+            scan = await self._scan_csv(path, codec, delimiter) if reading.converts_values else None
+            async for columns, rows in ml_utils.iter_csv_chunks(path, self.chunk_rows, codec, delimiter):
+                yield columns, await asyncio.to_thread(scan.convert, rows) if scan else rows
+        except AppException as exc:
+            if exc.error_key == ErrorKey.ML_EXTRACT_FILE_ENCODING_INVALID and reading.encoding:
+                raise csv_reading.wrong_encoding(name) from None
+            raise
+
+    async def _scan_csv(self, path: str, codec: str, delimiter: Optional[str]) -> CsvScan:
+        """First pass over the rows: which columns hold dates or comma numbers."""
+        from app.modules.workflow.engine.nodes.ml import ml_utils
+
+        scan = CsvScan(self.csv_reading)
+        codes = ml_utils.CodeColumnScan()
+        limit = self.scan_rows or self.max_rows
+        seen = 0
+        chunks = ml_utils.iter_csv_chunks(path, self.chunk_rows, codec, delimiter)
+        try:
+            async for columns, rows in chunks:
+                if not scan.columns:
+                    scan.set_columns(columns)
+                if limit is not None:
+                    # A preview decides from the rows it shows; a file over the
+                    # row limit is refused by the second pass.
+                    rows = rows[: limit - seen]
+                seen += len(rows)
+                await asyncio.to_thread(scan.add, rows)
+                if rows:
+                    await asyncio.to_thread(codes.add, csv_reading.without_missing(rows, columns))
+                if limit is not None and seen >= limit:
+                    break
+        finally:
+            await chunks.aclose()
+        scan.finish()
+        self._csv_scan = scan
+        self._csv_codes = codes.columns()
+        self.csv_report.update(scan.report())
+        return scan
 
     async def chunks(self) -> AsyncIterator[RowChunk]:
         """Yield (columns, []) once, then (columns, rows) chunks."""
         if self.is_csv:
-            from app.modules.workflow.engine.nodes.ml import ml_utils
-
-            async for chunk in ml_utils.iter_csv_chunks(str(self.path), self.chunk_rows):
+            async for chunk in self._read_csv():
                 yield chunk
             return
 
@@ -683,11 +813,13 @@ async def read_training_file_preview(
     sheet_name: Optional[str] = None,
     chunk_rows: int = 5_000,
     json_max_bytes: int = DEFAULT_JSON_MAX_BYTES,
+    csv_reading: Optional[CsvReading] = None,
 ) -> Tuple[pd.DataFrame, Optional[int], bool]:
     """The first max_rows rows of a training file as a typed DataFrame.
 
     Returns (frame, total_rows, truncated). total_rows is exact when known
     (Parquet metadata, or the whole file fit in max_rows), otherwise None.
+    With a csv_reading, what it did to a CSV is in frame.attrs["csv_report"].
     """
     reader = TrainingFileReader(
         path,
@@ -695,6 +827,7 @@ async def read_training_file_preview(
         sheet_name=sheet_name,
         json_max_bytes=json_max_bytes,
         scan_rows=max_rows,
+        csv_reading=csv_reading,
     )
     columns: List[str] = []
     rows: List[Tuple[Any, ...]] = []
@@ -717,7 +850,9 @@ async def read_training_file_preview(
         await chunks.aclose()
 
     if reader.is_csv:
-        frame = _csv_rows_frame(columns, rows)
+        frame = apply_column_dtypes(_csv_rows_frame(columns, rows), reader.column_dtypes())
+        if reader.csv_report is not None:
+            frame.attrs["csv_report"] = reader.csv_report
     else:
         frame = apply_column_dtypes(pd.DataFrame(rows, columns=columns), reader.column_dtypes())
     total = reader.total_rows if reader.total_rows is not None else (None if truncated else len(rows))

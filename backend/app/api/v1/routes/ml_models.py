@@ -42,10 +42,12 @@ from app.modules.integration.database.read_only_sql import (
     read_only_sql_blocked_message,
     validate_read_only_sql,
 )
-from app.modules.workflow.engine.nodes.ml import ml_utils, training_data_storage
+from app.modules.workflow.engine.nodes.ml import ml_utils, training_data_storage, training_parquet
+from app.modules.workflow.engine.nodes.ml.csv_reading import CsvReading
 from app.modules.workflow.engine.nodes.ml.training_file_readers import (
     CSV_SUFFIXES,
     EXCEL_SUFFIXES,
+    PARQUET_SUFFIXES,
     SUPPORTED_TRAINING_FILE_LABEL,
     SUPPORTED_TRAINING_FILE_SUFFIXES,
     duplicate_column_name,
@@ -100,6 +102,9 @@ class ProfileDataRequest(BaseModel):
     data_source_id: Optional[UUID] = None
     query: Optional[str] = None
     sheet_name: Optional[str] = None
+    csv_encoding: Optional[str] = None
+    csv_date_order: Optional[str] = None
+    csv_decimal_sign: Optional[str] = None
 
 
 class AnalyzeFileRequest(BaseModel):
@@ -111,6 +116,11 @@ class AnalyzeFileRequest(BaseModel):
     # The original upload name - its extension picks the reader.
     file_name: Optional[str] = None
     sheet_name: Optional[str] = None
+    # CSV only, as on the Train Data Source node (see csv_reading). Missing
+    # ones preview the file the way a node without them reads it.
+    csv_encoding: Optional[str] = None
+    csv_date_order: Optional[str] = None
+    csv_decimal_sign: Optional[str] = None
 
 
 class QueryPreviewRequest(BaseModel):
@@ -731,6 +741,9 @@ async def validate_model_file(
         )
     }
 
+# What the training nodes write: CSV, or Parquet with the ML redesign switch on.
+NODE_OUTPUT_SUFFIXES = CSV_SUFFIXES | PARQUET_SUFFIXES
+
 _UNFILLED_PLACEHOLDER = re.compile(r"{{[^}]*}}")
 UNFILLED_FILE_PATH_DETAIL = (
     "The file path still has an unfilled {{...}} placeholder. Run the node "
@@ -795,6 +808,7 @@ async def analyze_csv(
             file_name=file_name,
             request=request,
             file_manager_service=file_manager_service,
+            allowed_suffixes=NODE_OUTPUT_SUFFIXES,
         )
 
         logger.info(f"Analyzing CSV file: {file_path}")
@@ -825,16 +839,23 @@ async def analyze_csv(
                 # How much data each removing step dropped, shown under the step
                 step_reports, _ = ml_utils.collect_step_reports((response or {}).get("output"))
 
-                # Save processed data to a temporary CSV file. Keep the column
+                # Save processed data to a temporary file. Keep the column
                 # types the preprocessing code produced, so the analysis reports
                 # them the way the next node will see them. The thread owns its
                 # files and removes them itself, so a cancelled request can't
                 # leave them behind.
+                as_parquet = await training_parquet.writes_parquet()
+
                 def _analyze_processed() -> dict:
-                    path = _temporary_csv_path(".csv")
+                    path = _temporary_csv_path(training_parquet.PARQUET_SUFFIX if as_parquet else ".csv")
                     try:
-                        processed_df.to_csv(path, index=False, encoding="utf-8")
-                        ml_utils.write_dtypes_sidecar(str(path), processed_df)
+                        if as_parquet:
+                            training_parquet.write_frame(
+                                processed_df, path, {}, file_path
+                            )
+                        else:
+                            processed_df.to_csv(path, index=False, encoding="utf-8")
+                            ml_utils.write_dtypes_sidecar(str(path), processed_df)
                         return ml_utils.analyze_csv_data(str(path))
                     finally:
                         for leftover in (path, ml_utils.dtypes_sidecar_path(path)):
@@ -919,7 +940,7 @@ def _build_profile_report_html(
     try:
         # Same column types the workflow nodes see: saved types reapplied,
         # leading-zero columns ("001") kept as text.
-        df = ml_utils.read_csv_with_dtypes(
+        df = ml_utils.read_node_output(
             path,
             encoding="utf-8",
             on_bad_lines="skip",
@@ -1123,6 +1144,10 @@ async def get_search_plan(plan_request: SearchPlanRequest = Body(...)) -> dict:
     }
 
 
+def _csv_reading(options: AnalyzeFileRequest | ProfileDataRequest) -> CsvReading:
+    return CsvReading.from_values(options.csv_encoding, options.csv_date_order, options.csv_decimal_sign)
+
+
 @router.post("/analyze-file", dependencies=[
     Depends(auth),
     Depends(permissions(P.MlModel.READ))
@@ -1141,6 +1166,8 @@ async def analyze_training_file(
         - row_count: the file's total rows when known (Parquet metadata, or the
           whole file was read), otherwise rows_analyzed
         - sheet_names / sheet_name: for Excel workbooks
+        - csv_reading: for a CSV with reading settings, the encoding used and
+          the columns read as dates or numbers, unclear, or left as text
     """
     temporary_path: Optional[Path] = None
     try:
@@ -1164,6 +1191,7 @@ async def analyze_training_file(
             settings.ML_PROFILE_MAX_ROWS,
             sheet_name=sheet_name,
             json_max_bytes=settings.ML_EXTRACT_JSON_MAX_BYTES,
+            csv_reading=_csv_reading(analyze_request),
         )
         analysis = await asyncio.to_thread(ml_utils.analyze_dataframe, frame)
         analysis["rows_analyzed"] = len(frame)
@@ -1172,6 +1200,8 @@ async def analyze_training_file(
         if sheet_names is not None:
             analysis["sheet_names"] = sheet_names
             analysis["sheet_name"] = sheet_name
+        if "csv_report" in frame.attrs:
+            analysis["csv_reading"] = frame.attrs["csv_report"]
         return analysis
     except HTTPException:
         raise
@@ -1279,7 +1309,7 @@ async def _resolve_csv_input(
     if file_url and not file_url.startswith(("http://", "https://")):
         # Only files inside the data volume, or the configured storage folder, can be read
         extra_directories = await ml_utils.extra_csv_directories()
-        if candidate_suffix in ("", ".csv"):
+        if candidate_suffix in ("", *NODE_OUTPUT_SUFFIXES):
             await training_data_storage.fetch_training_data(file_url, allowed_directories=extra_directories)
             try:
                 local_path = ml_utils.resolve_csv_file_path(
@@ -1354,6 +1384,11 @@ def _unsupported_file_type_error(
         return HTTPException(
             status_code=400,
             detail="Only CSV files can be previewed or profiled.",
+        )
+    if set(allowed_suffixes) == NODE_OUTPUT_SUFFIXES:
+        return HTTPException(
+            status_code=400,
+            detail="Only CSV and Parquet files can be previewed here.",
         )
     try:
         ensure_supported_training_file(f"file{suffix}")
@@ -1594,7 +1629,8 @@ async def profile_data(
             display_name = profile_request.file_name
             if display_name is None and temporary_path is not None:
                 display_name = "data.csv"
-            if training_file_suffix(file_path) in CSV_SUFFIXES:
+            csv_reading = _csv_reading(profile_request)
+            if training_file_suffix(file_path) in CSV_SUFFIXES and not csv_reading.is_set:
                 await _ensure_unique_csv_header(Path(file_path))
                 html = await asyncio.to_thread(
                     _build_profile_report_html,
@@ -1602,13 +1638,14 @@ async def profile_data(
                     display_name,
                 )
             else:
-                # Parquet / Excel / JSON: the first rows through the streaming
-                # readers, so profiling never loads a large file whole.
+                # Parquet / Excel / JSON, or a CSV with reading settings: the first
+                # rows through the streaming readers, so profiling never loads a large file whole.
                 frame, _, _ = await read_training_file_preview(
                     file_path,
                     settings.ML_PROFILE_MAX_ROWS,
                     sheet_name=profile_request.sheet_name,
                     json_max_bytes=settings.ML_EXTRACT_JSON_MAX_BYTES,
+                    csv_reading=csv_reading,
                 )
                 html = await asyncio.to_thread(
                     _build_dataframe_profile_report_html,

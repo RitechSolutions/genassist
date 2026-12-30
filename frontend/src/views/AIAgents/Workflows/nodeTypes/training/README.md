@@ -18,6 +18,7 @@ Fetches training data from databases or uploaded files.
 - `dataSourceId`: Database connection ID
 - `query`: SQL query with bound variables in value positions; table and column names must be fixed
 - `csvFilePath`: Server path to the uploaded file
+- `csvEncoding`, `csvDateOrder`, `csvDecimalSign`: How a CSV is read, once for the whole file ("auto" detects). Unset keeps UTF-8 only, with dates and decimal commas left as text
 
 ### 2. PreprocessingNode
 Transforms and cleans training data using Python.
@@ -89,3 +90,13 @@ TrainDataSource → PreprocessingNode → TrainModelNode
 - **AutoML**: Automated model selection and training
 - **Model Versioning**: Track and manage model versions
 - **Deployment**: Direct model deployment to inference endpoints
+
+## Data Between Nodes
+
+Each node writes its rows to a file and passes its path on as `data_path`.
+
+- With the `workflow.mlRedesign` switch on, the file is Parquet, which keeps the column types: a database's dates stay dates and a text code such as `7` stays text. An uploaded CSV has no types, so they are worked out from it
+- With the switch off, the file is a CSV, as before
+- Both kinds can always be read, so a CSV from an earlier run still works
+- Python code that opens the file itself has to use `pd.read_parquet` for a Parquet file. `params["df"]` in Data Preprocessing works with both
+- A pipeline run's Parquet files can be downloaded as CSV from the run's files

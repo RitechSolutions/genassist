@@ -73,6 +73,24 @@ describe("resolveTrainingInputFile - DP-15: never send an unfilled placeholder",
     expect(result).toEqual({ ok: true, fileUrl: "/data/train/sales.csv" });
   });
 
+  it("uses a CSV with reading settings only when nothing in it is converted", () => {
+    const report = { encoding: "utf-8", encoding_detected: true, dates: [], numbers: [] };
+    const csv = (analysisResult?: unknown) =>
+      sourceNode({
+        sourceType: "csv",
+        csvFilePath: "/data/train/sales.csv",
+        csvFileName: "sales.csv",
+        csvEncoding: "auto",
+        analysisResult,
+      });
+    expect(resolve(csv({ csv_reading: report })).ok).toBe(true);
+    expect(resolve(csv()).ok).toBe(false);
+    expect(resolve(csv({ csv_reading: { ...report, encoding: "utf-16" } })).ok).toBe(false);
+    expect(resolve(csv({ csv_reading: report, rows_truncated: true })).ok).toBe(false);
+    const numbers = [{ name: "price", sign: "comma", example: "1,5" }];
+    expect(resolve(csv({ csv_reading: { ...report, numbers } })).ok).toBe(false);
+  });
+
   it("asks to run the source first when only a run knows the file", () => {
     const result = resolve(dbSource);
     expect(result).toEqual({

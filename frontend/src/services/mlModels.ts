@@ -358,9 +358,32 @@ export interface CSVAnalysisResult {
   // Excel workbooks: every sheet, and the one previewed.
   sheet_names?: string[];
   sheet_name?: string;
+  // A CSV previewed with reading settings: what they did to its columns.
+  csv_reading?: CsvReadingReport;
 }
 
-export interface AnalyzeTrainingFileRequest {
+export interface CsvReadingReport {
+  encoding: string;
+  encoding_detected: boolean;
+  dates?: Array<{
+    name: string;
+    order: "day_first" | "month_first" | null;
+    example: string | null;
+    unclear: boolean;
+  }>;
+  numbers?: Array<{ name: string; sign: "comma" | "point"; example: string }>;
+  unclear_numbers?: Array<{ name: string; example: string }>;
+  left_as_text?: Array<{ name: string; kind: "date" | "number"; example: string }>;
+}
+
+/** How a CSV is read; missing ones keep the earlier reading (see csvReading.ts). */
+export type CsvReadingRequest = {
+  csv_encoding?: string;
+  csv_date_order?: string;
+  csv_decimal_sign?: string;
+};
+
+export interface AnalyzeTrainingFileRequest extends CsvReadingRequest {
   file_id?: string;
   file_url?: string;
   file_name?: string;
@@ -541,13 +564,13 @@ export const previewQuery = async (
 };
 
 export type ProfileDataRequest =
-  | {
+  | (CsvReadingRequest & {
       source_type: "csv";
       file_id?: string;
       file_url?: string;
       file_name?: string;
       sheet_name?: string;
-    }
+    })
   | {
       source_type: "datasource";
       data_source_id: string;

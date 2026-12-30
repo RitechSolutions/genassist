@@ -38,6 +38,9 @@ function dialogValues(
     csvFileId: null,
     csvFileUrl: null,
     sheetName: null,
+    csvEncoding: null,
+    csvDateOrder: null,
+    csvDecimalSign: null,
     analysisResult: null,
     ...overrides,
   };

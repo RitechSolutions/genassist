@@ -4,14 +4,17 @@ Train Preprocess node implementation using the BaseNode class.
 This node performs data preprocessing using Python code on training data.
 """
 
-from typing import Dict, Any, Optional
+import asyncio
 import logging
+from typing import Any, Dict, Optional
+
+import pandas as pd
 
 from app.modules.workflow.engine.base_node import BaseNode
 from app.modules.workflow.engine.node_result import node_failure
 from app.core.exceptions.error_messages import ErrorKey
 from app.core.exceptions.exception_classes import AppException
-from app.modules.workflow.engine.nodes.ml import ml_utils, training_data_storage
+from app.modules.workflow.engine.nodes.ml import ml_utils, training_data_storage, training_parquet
 
 logger = logging.getLogger(__name__)
 
@@ -65,8 +68,12 @@ class TrainPreprocessNode(BaseNode):
 
             # Load data from file if fileUrl is provided
             df = None
+            source_columns: list = []
+            date_orders: dict[str, str] = {}
             if file_url:
                 df = await training_data_storage.load_training_csv(file_url, self.state.thread_id)
+                source_columns = list(df.columns)
+                date_orders = ml_utils.date_orders(df)
                 logger.info(
                     f"Loaded data from file: {file_url} ({len(df) if df is not None else 0} rows)"
                 )
@@ -99,18 +106,22 @@ class TrainPreprocessNode(BaseNode):
                     f"Preprocessing completed: {row_count} rows, {len(columns)} columns"
                 )
 
-                # Save processed data to CSV using thread_id and timestamp with _preprocess suffix
-                csv_file_path = await ml_utils.save_data_to_csv(
-                    processed_data,
-                    columns,
-                    self.state.thread_id,
-                    suffix="_preprocess",
-                    file_description="preprocessed CSV",
-                    # Keep the column types the preprocessing code produced
-                    # (e.g. a Change Column Data Type step) for the next node.
-                    dtypes={str(c): str(t) for c, t in processed_df.dtypes.items()},
-                )
-                await training_data_storage.save_training_data(csv_file_path)
+                # Save the processed data for the next node, with the column
+                # types the preprocessing code produced (e.g. a Change Column
+                # Data Type step) and how the source wrote its dates.
+                dtypes = ml_utils.dtypes_keeping_date_order(processed_df, date_orders, source_columns)
+                if await training_parquet.writes_parquet():
+                    output_path = await self._save_parquet(processed_df, dtypes, file_url)
+                else:
+                    output_path = await ml_utils.save_data_to_csv(
+                        processed_data,
+                        columns,
+                        self.state.thread_id,
+                        suffix="_preprocess",
+                        file_description="preprocessed CSV",
+                        dtypes=dtypes,
+                    )
+                await training_data_storage.save_training_data(output_path)
 
                 # Get first 3 and last 3 records for response
                 sample_data = ml_utils.get_sample_data(processed_data)
@@ -126,7 +137,7 @@ class TrainPreprocessNode(BaseNode):
                 return {
                     "success": True,
                     "data": sample_data,
-                    "data_path": ml_utils.data_volume_reference(csv_file_path),
+                    "data_path": ml_utils.data_volume_reference(output_path),
                     "messages": [report["message"] for report in step_reports],
                     "metadata": {
                         "rowCount": row_count,
@@ -156,6 +167,24 @@ class TrainPreprocessNode(BaseNode):
                 error_key=ErrorKey.INTERNAL_ERROR,
                 error_detail=f"Train preprocess processing failed: {str(e)}",
             ) from e
+
+    async def _save_parquet(self, frame: pd.DataFrame, dtypes: Dict[str, str], file_url: Optional[str]) -> str:
+        path = ml_utils.new_training_output_path(
+            self.state.thread_id, "_preprocess", training_parquet.PARQUET_SUFFIX
+        )
+        orders = {column: dtype.partition("; ")[2] for column, dtype in dtypes.items() if "; " in dtype}
+        source = None
+        if training_parquet.is_parquet(file_url):
+            directories = await ml_utils.extra_csv_directories()
+            source = ml_utils.resolve_csv_file_path(file_url, self.state.thread_id, directories)
+        try:
+            return await asyncio.to_thread(training_parquet.write_frame, frame, path, orders, source)
+        except OSError as exc:
+            logger.error("Could not save the preprocessed data: %s", exc, exc_info=True)
+            raise AppException(
+                error_key=ErrorKey.INTERNAL_ERROR,
+                error_detail=f"Failed to save the preprocessed data: {exc.strerror or type(exc).__name__}",
+            ) from exc
 
     def _missing_input_reason(self, file_url: Optional[str]) -> Optional[str]:
         """Why there is no file to preprocess, or None when the File URL names one."""

@@ -1,4 +1,4 @@
-"""Copies ML node output CSVs to File Manager storage, so any server can read them, even after a restart."""
+"""Copies ML node output files to File Manager storage, so any server can read them, even after a restart."""
 
 import logging
 import os
@@ -14,7 +14,7 @@ from app.core.exceptions.exception_classes import AppException
 from app.core.tenant_scope import TenantContextError
 from app.core.utils.storage_path import tenant_scoped_storage_prefix
 from app.modules.filemanager.providers.base import BaseStorageProvider
-from app.modules.workflow.engine.nodes.ml import ml_utils
+from app.modules.workflow.engine.nodes.ml import ml_utils, training_parquet
 
 logger = logging.getLogger(__name__)
 
@@ -88,7 +88,7 @@ async def _download(provider: BaseStorageProvider, key: str, destination: Path) 
 
 
 async def save_training_data(csv_path: Any) -> None:
-    """Copy an output CSV under DATA_VOLUME/train and its column types to storage; raise when that fails."""
+    """Copy an output file under DATA_VOLUME/train and its column types to storage; raise when that fails."""
     path = Path(csv_path)
     if _train_relative_path(path) is None:
         return
@@ -138,7 +138,7 @@ async def _find_in_storage(candidates: list) -> Optional[tuple[BaseStorageProvid
 async def fetch_training_data(
     file_url: Optional[str], thread_id: Optional[str] = None, allowed_directories: Optional[list] = None
 ) -> None:
-    """Download an output CSV from storage when this server doesn't have it; other references are left as they are."""
+    """Download an output file from storage when this server doesn't have it; other references are left as they are."""
     reference = (file_url or "").strip()
     if not reference or reference.startswith(("http://", "https://")) or ml_utils.starts_like_json_rows(reference):
         return  # data, not a file ("[Q1] sales.csv" is a file and may need fetching)
@@ -146,7 +146,7 @@ async def fetch_training_data(
     directories = [ml_utils.DATA_VOLUME, *(allowed_directories or [])]
     if any(ml_utils._csv_path_inside(candidate, directories) for candidate in candidates):
         return  # resolve_csv_file_path can read it here
-    # Only node outputs: CSVs under DATA_VOLUME/train (their column types come with them)
+    # Only node outputs under DATA_VOLUME/train (a CSV's column types come with it)
     # A run's data restored from storage is that run's own stored copy (only
     # the run writes there), so it may land back in the run's folder (GEN-88):
     # for a request such as Analyze (no thread), or the run itself. Another
@@ -156,7 +156,7 @@ async def fetch_training_data(
     missing = [
         candidate
         for candidate in candidates
-        if str(candidate).lower().endswith(".csv")
+        if str(candidate).lower().endswith((".csv", training_parquet.PARQUET_SUFFIX))
         and _train_relative_path(candidate) is not None
         and not (thread_id is not None and is_other_runs_folder(_train_relative_path(candidate), thread_id))
     ]
