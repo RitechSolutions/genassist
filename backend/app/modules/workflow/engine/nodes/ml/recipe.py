@@ -15,15 +15,16 @@ import json
 import platform
 from datetime import datetime, timezone
 from importlib import metadata as importlib_metadata
-from typing import Any, Dict, Iterable, Optional
+from typing import Any, Dict, Iterable, List, Optional
 
 import numpy as np
 import pandas as pd
 
 from app.modules.workflow.engine.nodes.ml.ml_utils import COLUMN_TRANSFORM_STRATEGY_LABELS
 
+# 3 (GEN-169): data.upstream names the source and each Data Preprocessing step.
 # 2 (GEN-171): steps keep every setting, data values as a keyed hash; 1 kept only type and columns.
-RECIPE_SCHEMA_VERSION = 2
+RECIPE_SCHEMA_VERSION = 3
 
 # The libraries a trained model's result depends on.
 RECIPE_LIBRARIES = (
@@ -248,6 +249,18 @@ def parameters_used(model: Any) -> Dict[str, Any]:
         return {}
 
 
+def recipe_for_model_file(recipe: Dict[str, Any]) -> Dict[str, Any]:
+    """The recipe kept in the model file: exact library versions (the version's
+    recipe has major.minor only) and, as the file can be downloaded and passed
+    on, no File Manager IDs or storage keys."""
+    data = recipe["data"]
+    upstream = [
+        {key: value for key, value in node.items() if key not in ("file_id", "storage_key")}
+        for node in data["upstream"]
+    ]
+    return {**recipe, "data": {**data, "upstream": upstream}, "libraries": library_versions()}
+
+
 def build_recipe(
     *,
     source: Optional[str],
@@ -266,6 +279,7 @@ def build_recipe(
     random_seed: Optional[int],
     run: Dict[str, Optional[str]],
     trained_at: Optional[datetime] = None,
+    upstream: Optional[List[Dict[str, Any]]] = None,
 ) -> Dict[str, Any]:
     """The recipe of one training run."""
     used = parameters_used(model)
@@ -281,7 +295,11 @@ def build_recipe(
         "trained_at": (trained_at or datetime.now(timezone.utc)).isoformat(),
         "run": json_safe(run),
         "data": {
+            # The file Train Model read; where its data came from is in upstream.
             "source": source,
+            # The nodes the data went through before Train Model, the source
+            # first (see lineage.py); empty when that is not known.
+            "upstream": upstream or [],
             "rows": json_safe(rows),
             "columns": [str(c) for c in columns],
             "date_column": date_column,

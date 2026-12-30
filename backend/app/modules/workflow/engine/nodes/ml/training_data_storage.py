@@ -4,7 +4,7 @@ import logging
 import os
 import tempfile
 from pathlib import Path
-from typing import Any, Optional
+from typing import Any, Dict, List, Optional
 
 import pandas as pd
 from botocore.exceptions import ClientError
@@ -15,6 +15,7 @@ from app.core.tenant_scope import TenantContextError
 from app.core.utils.storage_path import tenant_scoped_storage_prefix
 from app.modules.filemanager.providers.base import BaseStorageProvider
 from app.modules.workflow.engine.nodes.ml import ml_utils
+from app.modules.workflow.engine.nodes.ml.lineage import lineage_path, read_lineage
 
 logger = logging.getLogger(__name__)
 
@@ -102,12 +103,35 @@ async def save_training_data(csv_path: Any) -> None:
             key = _storage_key(local_file)
             if not await provider.upload_file_from_local_path(str(local_file), key):
                 raise OSError(f"the storage provider did not store {key}")
+        await _save_lineage(provider, path)
     except Exception as exc:
         # The next step may run on another server, which can only read the output from storage
         logger.error("Could not save training data %s to file storage: %s", path.name, exc)
         raise AppException(
             error_key=ErrorKey.ML_TRAINING_DATA_STORAGE_FAILED, error_detail=SAVE_FAILED_DETAIL
         ) from None
+
+
+async def _save_lineage(provider: BaseStorageProvider, csv_path: Path) -> None:
+    """Copy where the CSV came from (GEN-169) too. Only the recipe needs it, so the run goes on without it."""
+    lineage = lineage_path(csv_path)
+    if not lineage.exists():
+        return
+    try:
+        if not await provider.upload_file_from_local_path(str(lineage), _storage_key(lineage)):
+            raise OSError("the storage provider did not store it")
+    except Exception as exc:
+        logger.warning("Could not save where %s came from to file storage: %s", csv_path.name, exc)
+
+
+async def _fetch_lineage(provider: BaseStorageProvider, csv_path: Path) -> None:
+    lineage = lineage_path(csv_path)
+    try:
+        key = _storage_key(lineage)
+        if await _exists(provider, key):
+            await _download(provider, key, lineage)
+    except Exception as exc:
+        logger.warning("Could not read where %s came from in file storage: %s", csv_path.name, exc)
 
 
 async def _exists(provider: BaseStorageProvider, key: str) -> bool:
@@ -172,6 +196,7 @@ async def fetch_training_data(
         sidecar_key = _storage_key(sidecar)
         if await _exists(provider, sidecar_key):
             await _download(provider, sidecar_key, sidecar)
+        await _fetch_lineage(provider, destination)
         await _download(provider, key, destination)
     except Exception as exc:
         logger.error("Could not read training data from file storage: %s", exc)
@@ -186,3 +211,22 @@ async def load_training_csv(file_url: str, thread_id: Optional[str] = None) -> p
     directories = await ml_utils.extra_csv_directories()
     await fetch_training_data(file_url, thread_id, directories)
     return ml_utils.load_csv_file(file_url, thread_id, directories)
+
+
+async def training_csv_lineage(file_url: Optional[str], thread_id: Optional[str] = None) -> List[Dict[str, Any]]:
+    """Where a CSV that load_training_csv read came from (GEN-169), the source
+    first; [] for no file or one no node wrote. Never raises: only the recipe needs it."""
+    if not file_url:
+        return []
+    try:
+        directories = await ml_utils.extra_csv_directories()
+        csv_path = ml_utils.resolve_csv_file_path(file_url, thread_id, directories)
+        if not lineage_path(csv_path).exists() and _train_relative_path(csv_path) is not None:
+            # The CSV is here without it: fetching it may have failed before
+            provider = await _storage_provider()
+            if not _already_in_storage(provider, csv_path):
+                await _fetch_lineage(provider, csv_path)
+        return read_lineage(csv_path)
+    except Exception as exc:
+        logger.warning("Could not look up where the training data came from: %s", exc)
+        return []

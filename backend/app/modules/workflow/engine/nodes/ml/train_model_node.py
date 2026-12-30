@@ -1423,6 +1423,7 @@ class TrainModelNode(BaseNode):
                         "node_id": self.node_id,
                         "pipeline_run_id": str(pipeline_run_id) if pipeline_run_id else None,
                     },
+                    upstream=await training_data_storage.training_csv_lineage(file_url, self.state.thread_id),
                 )
             except Exception as recipe_error:
                 logger.warning(f"Could not build the version's recipe: {recipe_error}", exc_info=True)
@@ -1448,13 +1449,7 @@ class TrainModelNode(BaseNode):
                     **({"baseline": baseline_result} if baseline_result else {}),
                     **({"date_ranges": date_ranges} if date_ranges else {}),
                     "random_seed": random_seed,
-                    # The file keeps the exact library versions (the version's
-                    # recipe has major.minor only).
-                    **(
-                        {"recipe": {**training_recipe, "libraries": recipe_module.library_versions()}}
-                        if training_recipe
-                        else {}
-                    ),
+                    **({"recipe": recipe_module.recipe_for_model_file(training_recipe)} if training_recipe else {}),
                     **(
                         {"feature_engineering_steps": feature_engineering_steps}
                         if feature_engineering_steps else {}

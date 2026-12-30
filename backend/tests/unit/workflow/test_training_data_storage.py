@@ -22,6 +22,7 @@ from app.core.permissions.constants import Permissions as P
 from app.core.tenant_scope import clear_tenant_context, set_tenant_context
 from app.modules.filemanager.providers.local.provider import LocalFileSystemProvider
 from app.modules.workflow.engine.nodes.ml import ml_utils, training_data_storage
+from app.modules.workflow.engine.nodes.ml.lineage import write_lineage
 from app.modules.workflow.engine.nodes.ml.train_data_source_node import TrainDataSourceNode
 from app.modules.workflow.engine.nodes.ml.train_model_node import TrainModelNode
 from app.modules.workflow.engine.nodes.ml.train_preprocess_node import TrainPreprocessNode
@@ -144,6 +145,61 @@ async def test_another_server_downloads_the_output_with_its_column_types(volume,
     ]
     assert loaded["code"].tolist() == ["001", "002"]
     assert not list(csv_path.parent.glob("*.part"))
+
+
+@pytest.mark.asyncio
+async def test_where_the_data_came_from_travels_with_the_output(volume, storage):
+    """GEN-169: Train Model may run on another server and still names the source."""
+    entries = [{"node_id": "source-1", "file_name": "sales.csv", "rows_out": 2}]
+    with tenant("acme"):
+        csv_path = await _write_output()
+        write_lineage(csv_path, entries)
+        await training_data_storage.save_training_data(csv_path)
+        _new_server(volume)
+
+        await training_data_storage.load_training_csv(str(csv_path))
+        assert await training_data_storage.training_csv_lineage(str(csv_path)) == entries
+
+
+@pytest.mark.asyncio
+async def test_a_lineage_missed_once_is_fetched_the_next_time(volume, storage, monkeypatch):
+    download = storage.download_file_to_path
+
+    async def fail_lineage(key, local_path):
+        if key.endswith(".lineage.json"):
+            raise OSError("timed out")
+        return await download(key, local_path)
+
+    with tenant("acme"):
+        csv_path = await _write_output()
+        write_lineage(csv_path, [{"node_id": "source-1"}])
+        await training_data_storage.save_training_data(csv_path)
+        _new_server(volume)
+        with monkeypatch.context() as patch:
+            patch.setattr(storage, "download_file_to_path", fail_lineage)
+            await training_data_storage.load_training_csv(str(csv_path))
+            assert await training_data_storage.training_csv_lineage(str(csv_path)) == []
+        assert await training_data_storage.training_csv_lineage(str(csv_path)) == [{"node_id": "source-1"}]
+
+
+@pytest.mark.asyncio
+async def test_a_lineage_that_cannot_be_stored_does_not_fail_the_run(volume, storage, monkeypatch):
+    upload = storage.upload_file_from_local_path
+
+    async def refuse_lineage(local_path, key):
+        if key.endswith(".lineage.json"):
+            raise OSError("refused")
+        return await upload(local_path, key)
+
+    monkeypatch.setattr(storage, "upload_file_from_local_path", refuse_lineage)
+    with tenant("acme"):
+        csv_path = await _write_output()
+        write_lineage(csv_path, [{"node_id": "source-1"}])
+        await training_data_storage.save_training_data(csv_path)
+        _new_server(volume)
+
+        assert len(await training_data_storage.load_training_csv(str(csv_path))) == 2
+        assert await training_data_storage.training_csv_lineage(str(csv_path)) == []
 
 
 @pytest.mark.asyncio
@@ -344,7 +400,7 @@ async def test_a_failed_upload_is_reported(volume, storage, monkeypatch, caplog,
     assert "Could not save training data" in caplog.text
 
 
-async def _unchanged(python_code, df, file_url, raise_on_error=True):
+async def _unchanged(python_code, df, file_url, raise_on_error=True, step_sizes=None):
     return df, None, {}
 
 
@@ -466,7 +522,7 @@ async def test_each_step_works_on_a_server_that_did_not_run_the_one_before(volum
     source.parent.mkdir()
     source.write_text("code,count,target\n" + "".join(f"{i},{i % 7},{i * 1.5}\n" for i in range(40)))
 
-    async def preprocess(python_code, df, file_url, raise_on_error=True):
+    async def preprocess(python_code, df, file_url, raise_on_error=True, step_sizes=None):
         # Text with leading zeros only survives the trip if its column types travel with the CSV
         return df.assign(code=df["code"].map("{:03d}".format)), None, {}
 

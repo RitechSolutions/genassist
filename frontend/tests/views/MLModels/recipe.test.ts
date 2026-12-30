@@ -81,6 +81,77 @@ describe("recipeSections", () => {
   });
 });
 
+describe("where the data came from (GEN-169)", () => {
+  const source = {
+    node_id: "source-1",
+    node_type: "trainDataSourceNode",
+    name: "Sales data",
+    kind: "file",
+    file_name: "sales.csv",
+    storage_key: "uploads/3f2a.csv",
+    rows_out: 1200,
+  };
+  const prep = {
+    node_id: "prep-1",
+    node_type: "preprocessingNode",
+    name: "Clean",
+    code_sha256: "c0de",
+    rows_in: 1200,
+    rows_out: 1080,
+    steps: [
+      { id: "a", type: "drop_column_or_row", label: "Remove Column/Row", rows_in: 1200, rows_out: 1080, columns_in: 5, columns_out: 5 },
+      { id: "b", type: "drop_column_or_row", label: "Remove Column/Row", rows_in: 1080, rows_out: 1080, columns_in: 5, columns_out: 4 },
+      { id: "c", type: "change_dtype", label: "Change Column Data Type", rows_in: null, rows_out: null, runs: 3 },
+      { id: "d", type: "column_filter", label: "Column Filter", rows_in: null, rows_out: null },
+    ],
+  };
+  const withUpstream = (upstream: unknown) => ({ ...recipe, data: { ...recipe.data, upstream } });
+  const rowsOf = (upstream: unknown, title: string) =>
+    recipeSections(withUpstream(upstream)).find((s) => s.title === title)?.rows.map((r) => [r.label, r.value]);
+
+  it("names the source and its rows", () => {
+    expect(rowsOf([source, prep], "Source data")).toEqual([
+      ["File", "sales.csv"],
+      ["Storage key", "uploads/3f2a.csv"],
+      ["Rows", "1,200"],
+      ["Node", "Sales data"],
+      ["Node ID", "source-1"],
+    ]);
+    expect(rowsOf([{ ...source, file_name: undefined, storage_key: undefined, query_hash: "hmac-sha256:ab" }], "Source data"))
+      .toContainEqual(["Query hash", "hmac-sha256:ab"]);
+  });
+
+  it("lists each step with its rows in and out, and the code's hash", () => {
+    expect(rowsOf([source, prep], "Data Preprocessing")).toEqual([
+      ["1. Remove Column/Row", "1,200 → 1,080 rows"],
+      ["2. Remove Column/Row", "1,080 → 1,080 rows, 5 → 4 columns"],
+      ["3. Change Column Data Type", "Ran 3 times, rows not recorded"],
+      ["4. Column Filter", "Rows not recorded"],
+      ["All steps and code", "1,200 → 1,080 rows"],
+      ["Node", "Clean"],
+      ["Node ID", "prep-1"],
+      ["Code SHA-256", "c0de"],
+    ]);
+  });
+
+  it("says so when the original source isn't known", () => {
+    expect(rowsOf([], "Data")).toContainEqual(["Original source", "Not recorded"]);
+    expect(rowsOf([prep], "Data")).toContainEqual(["Original source", "Not recorded"]);
+    expect(rowsOf([source, prep], "Data")?.map(([label]) => label)).not.toContain("Original source");
+    expect(rowsOf(undefined, "Data")?.map(([label]) => label)).not.toContain("Original source");
+  });
+
+  it("keeps several preprocessing nodes apart, and shows nothing for older recipes", () => {
+    const titles = (upstream: unknown) => recipeSections(withUpstream(upstream)).map((s) => s.title);
+    expect(titles([source, prep, prep]).slice(0, 4)).toEqual([
+      "Source data", "Data Preprocessing 1", "Data Preprocessing 2", "Data",
+    ]);
+    expect(titles([source, prep, source]).slice(0, 3)).toEqual(["Source data 1", "Source data 2", "Data Preprocessing"]);
+    expect(titles(undefined)[0]).toBe("Data");
+    expect(titles(["x", null])[0]).toBe("Data");
+  });
+});
+
 describe("formatRecipeValue", () => {
   it("leaves out empty values", () => {
     expect(formatRecipeValue(null)).toBeUndefined();

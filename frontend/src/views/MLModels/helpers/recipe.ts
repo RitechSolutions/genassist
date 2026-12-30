@@ -1,7 +1,7 @@
 /**
  * A model version's recipe (GEN-87) as labelled rows for the Recipe dialog:
- * the data rows and dates, the steps, the parameters, the library versions and
- * the random seed. Reads defensively: a recipe is stored JSON.
+ * where the data came from, its rows and dates, the steps, the parameters, the
+ * library versions and the random seed. Reads defensively: a recipe is stored JSON.
  */
 
 import type { MLTaskType, ModelMetrics } from "@/views/TestSuites/helpers/mlModelEvaluation";
@@ -64,6 +64,71 @@ function rows(entries: [string, unknown][]): RecipeRow[] {
 const parameterRows = (parameters: unknown): RecipeRow[] =>
   rows(Object.entries(record(parameters)).sort(([a], [b]) => a.localeCompare(b)));
 
+const count = (value: unknown): string | undefined =>
+  typeof value === "number" && Number.isFinite(value) ? value.toLocaleString("en-US") : undefined;
+
+const inAndOut = (from: unknown, to: unknown, unit: string): string | undefined => {
+  const [before, after] = [count(from), count(to)];
+  return before && after ? `${before} → ${after} ${unit}` : undefined;
+};
+
+/** What a Data Preprocessing step did to the data's size, e.g. "100 → 90 rows". */
+function stepSize(step: Json): string {
+  const rowsText = inAndOut(step.rows_in, step.rows_out, "rows");
+  if (!rowsText) {
+    const runs = count(step.runs);
+    return runs ? `Ran ${runs} times, rows not recorded` : "Rows not recorded";
+  }
+  const columnsText =
+    step.columns_in !== step.columns_out ? inAndOut(step.columns_in, step.columns_out, "columns") : undefined;
+  return columnsText ? `${rowsText}, ${columnsText}` : rowsText;
+}
+
+/** The nodes the data went through before Train Model (GEN-169), the source first. */
+const upstreamNodes = (data: Json, nodeType: string): Json[] =>
+  (Array.isArray(data.upstream) ? data.upstream : []).filter(isRecord).filter((node) => node.node_type === nodeType);
+
+// Titles stay unique: Compare matches sections by title.
+const numbered = (title: string, index: number, total: number) => (total > 1 ? `${title} ${index + 1}` : title);
+
+/** Where the training data was read from: a file, or a query shown only as a hash. */
+function sourceSections(data: Json): RecipeSection[] {
+  const sources = upstreamNodes(data, "trainDataSourceNode");
+  return sources.map((source, index) => ({
+    title: numbered("Source data", index, sources.length),
+    rows: rows([
+      ["File", source.file_name],
+      ["Sheet", source.sheet],
+      ["Storage key", source.storage_key],
+      ["Data source", source.data_source_id],
+      ["Query hash", source.query_hash],
+      ["Query values hash", source.query_parameters_hash],
+      ["Rows", count(source.rows_out)],
+      ["Node", source.name],
+      ["Node ID", source.node_id],
+    ]),
+  }));
+}
+
+/** Each Data Preprocessing node: its code's SHA-256, and its steps with their rows in and out. */
+function preprocessingSections(data: Json): RecipeSection[] {
+  const nodes = upstreamNodes(data, "preprocessingNode");
+  return nodes.map((node, index) => ({
+    title: numbered("Data Preprocessing", index, nodes.length),
+    rows: rows([
+      ...(Array.isArray(node.steps) ? node.steps : [])
+        .filter(isRecord)
+        .map((step, i): [string, unknown] => [`${i + 1}. ${step.label ?? step.type ?? "Step"}`, stepSize(step)]),
+      ["All steps and code", inAndOut(node.rows_in, node.rows_out, "rows")],
+      ["Rows out", node.rows_in == null ? count(node.rows_out) : undefined],
+      ["Node", node.name],
+      ["Node ID", node.node_id],
+      ["Code SHA-256", node.code_sha256],
+      ["Code with values hash", node.code_values_hash],
+    ]),
+  }));
+}
+
 export function recipeSections(recipe: unknown): RecipeSection[] {
   const r = record(recipe);
   const data = record(r.data);
@@ -82,10 +147,17 @@ export function recipeSections(recipe: unknown): RecipeSection[] {
   const seeds = record(r.random_seed);
 
   const sections: RecipeSection[] = [
+    ...sourceSections(data),
+    ...preprocessingSections(data),
     {
       title: "Data",
       rows: rows([
-        ["Source", data.source],
+        ["File read", data.source],
+        // The recipe looked for it (GEN-169) and it isn't known.
+        [
+          "Original source",
+          Array.isArray(data.upstream) && !upstreamNodes(data, "trainDataSourceNode").length ? "Not recorded" : undefined,
+        ],
         ["Rows received", rowCounts.received],
         ["Rows with a target", rowCounts.with_target],
         ["Training rows", rowCounts.training],

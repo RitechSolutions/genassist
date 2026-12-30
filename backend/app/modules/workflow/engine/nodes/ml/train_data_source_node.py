@@ -31,7 +31,10 @@ from app.modules.integration.database.read_only_sql import (
 )
 from app.modules.workflow.engine.base_node import BaseNode
 from app.modules.workflow.engine.nodes.ml import ml_utils, training_data_storage
+from app.modules.workflow.engine.nodes.ml.lineage import write_lineage
+from app.modules.workflow.engine.nodes.ml.recipe import value_hash
 from app.modules.workflow.engine.nodes.ml.training_file_readers import (
+    EXCEL_SUFFIXES,
     SUPPORTED_TRAINING_FILE_LABEL,
     SUPPORTED_TRAINING_FILE_SUFFIXES,
     TrainingFileReader,
@@ -269,6 +272,15 @@ class TrainDataSourceNode(BaseNode):
                     len(columns),
                 )
 
+            self._record_source(
+                csv_file_path,
+                row_count,
+                kind="query",
+                data_source_id=str(data_source_id),
+                # Hashed: a query can hold values from the data (see value_hash)
+                query_hash=value_hash(query_template),
+                query_parameters_hash=value_hash(dict(parameters)) if parameters else None,
+            )
             return self._build_success_response(
                 csv_file_path,
                 columns,
@@ -317,6 +329,7 @@ class TrainDataSourceNode(BaseNode):
         logger.info("Processing uploaded training file")
 
         temporary_source_path: Path | None = None
+        stored_file = None
         try:
             # Prefer re-downloading by ID over trusting a stored csvFilePath.
             # csvFilePath is an absolute path captured wherever the file was
@@ -465,6 +478,19 @@ class TrainDataSourceNode(BaseNode):
                 row_count,
                 len(columns),
             )
+            self._record_source(
+                saved_csv_path,
+                row_count,
+                # The path of an earlier run's output: keep where that came from
+                earlier=(
+                    []
+                    if csv_file_id
+                    else await training_data_storage.training_csv_lineage(str(csv_path), self.state.thread_id)
+                ),
+                kind="file",
+                sheet=sheet_name if suffix in EXCEL_SUFFIXES else None,
+                **self._source_file(stored_file, csv_file_id, csv_file_name, config.get("csvFilePath")),
+            )
             return self._build_success_response(
                 saved_csv_path,
                 columns,
@@ -574,6 +600,25 @@ class TrainDataSourceNode(BaseNode):
                 "columnCount": len(columns),
                 "columns": columns,
             },
+        }
+
+    def _record_source(
+        self, csv_path: Any, row_count: int, earlier: list[Dict[str, Any]] | None = None, **source: Any
+    ) -> None:
+        """Keep where this node's data came from with its CSV, for the version's recipe (GEN-169)."""
+        entry = {"node_id": self.node_id, "node_type": "trainDataSourceNode", "name": self.get_name()}
+        write_lineage(csv_path, [*(earlier or []), {**entry, **source, "rows_out": row_count}])
+
+    @staticmethod
+    def _source_file(stored_file: Any, file_id: Any, file_name: Any, file_path: Any) -> Dict[str, Any]:
+        """The uploaded file by name and, in File Manager, its ID and its key in remote storage (e.g. S3)."""
+        provider = getattr(stored_file, "storage_provider", None)
+        remote = bool(provider) and provider != "local"
+        return {
+            "file_name": getattr(stored_file, "name", None) or file_name or Path(str(file_path or "")).name,
+            "file_id": str(file_id) if file_id else None,
+            "storage_provider": provider if remote else None,
+            "storage_key": getattr(stored_file, "path", None) if remote else None,
         }
 
     @classmethod

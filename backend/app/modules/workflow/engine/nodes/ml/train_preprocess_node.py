@@ -12,6 +12,8 @@ from app.modules.workflow.engine.node_result import node_failure
 from app.core.exceptions.error_messages import ErrorKey
 from app.core.exceptions.exception_classes import AppException
 from app.modules.workflow.engine.nodes.ml import ml_utils, training_data_storage
+from app.modules.workflow.engine.nodes.ml.lineage import StepSizes, code_sha256, write_lineage
+from app.modules.workflow.engine.nodes.ml.recipe import value_hash
 
 logger = logging.getLogger(__name__)
 
@@ -71,14 +73,18 @@ class TrainPreprocessNode(BaseNode):
                     f"Loaded data from file: {file_url} ({len(df) if df is not None else 0} rows)"
                 )
 
+            # Counted before the code runs, which may change df
+            rows_in = len(df) if df is not None else None
+
             # Execute the preprocessing Python code
             self.set_node_input(python_code)
 
             try:
                 # Execute and process preprocessing code using shared utility
                 # Use raise_on_error=False to handle errors in the node's expected format
+                step_sizes = StepSizes(python_code)
                 processed_df, errors, response = await ml_utils.execute_and_process_preprocessing_code(
-                    python_code, df, file_url or "", raise_on_error=False
+                    python_code, df, file_url or "", raise_on_error=False, step_sizes=step_sizes
                 )
 
                 # The run failed: fail the node with the short message (the
@@ -109,6 +115,13 @@ class TrainPreprocessNode(BaseNode):
                     # Keep the column types the preprocessing code produced
                     # (e.g. a Change Column Data Type step) for the next node.
                     dtypes={str(c): str(t) for c, t in processed_df.dtypes.items()},
+                )
+                write_lineage(
+                    csv_file_path,
+                    [
+                        *await training_data_storage.training_csv_lineage(file_url, self.state.thread_id),
+                        self._lineage_entry(python_code, rows_in, row_count, step_sizes),
+                    ],
                 )
                 await training_data_storage.save_training_data(csv_file_path)
 
@@ -156,6 +169,26 @@ class TrainPreprocessNode(BaseNode):
                 error_key=ErrorKey.INTERNAL_ERROR,
                 error_detail=f"Train preprocess processing failed: {str(e)}",
             ) from e
+
+    def _lineage_entry(
+        self, python_code: str, rows_in: Optional[int], rows_out: int, step_sizes: StepSizes
+    ) -> Dict[str, Any]:
+        """This node's part of the version's recipe (GEN-169)."""
+        saved_code = self.node_data.get("pythonCode") or python_code
+        return {
+            "node_id": self.node_id,
+            "node_type": "preprocessingNode",
+            "name": self.get_name(),
+            "code_sha256": code_sha256(saved_code),
+            # The code as run differs only when it holds {{variables}}. Keyed,
+            # so their values can't be found by hashing candidates.
+            **({"code_values_hash": value_hash(python_code)} if python_code != saved_code else {}),
+            "rows_in": rows_in,
+            "rows_out": rows_out,
+            "steps": [
+                {**step, "label": ml_utils.preprocessing_step_name(step["type"])} for step in step_sizes.steps
+            ],
+        }
 
     def _missing_input_reason(self, file_url: Optional[str]) -> Optional[str]:
         """Why there is no file to preprocess, or None when the File URL names one."""

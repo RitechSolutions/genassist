@@ -18,7 +18,7 @@ import asyncio
 
 from app.core.config.settings import settings
 from app.core.utils.string_utils import truncate_for_log
-from app.modules.workflow.script_results import decode_result, to_plain
+from app.modules.workflow.script_results import decode_result, report_text, to_plain
 from app.modules.workflow.sandbox import (
     block_internal_connections,
     make_sandboxed_namespace,
@@ -189,6 +189,8 @@ def _subprocess_worker(
         if global_errors:
             errors = errors + "\nGlobal errors: " + str(global_errors)
         payload = {"result": result, "output": output, "errors": errors}
+        if prelude and (report := report_text(namespace)):
+            payload["report"] = report
         if str(global_errors or "").startswith(_SCRIPT_ERROR_PREFIX) and callable(namespace.get("executable_function")):
             payload["script_error"] = truncate_for_log(str(global_errors), _MAX_ERROR_CHARS)
 
