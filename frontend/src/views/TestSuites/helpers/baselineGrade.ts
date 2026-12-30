@@ -34,12 +34,16 @@ export interface BaselineComparison {
   reason?: string; // why the baseline is the average (GEN-165)
 }
 
+// The bands agreed in GEN-99; change them there too. "much" and "better" include
+// their edge; a value at "same" or lower is worse.
 // Regression: share of the baseline's RMSE the model removes.
 const REGRESSION_BANDS = { much: 0.3, better: 0.1, same: -0.05 };
 // Classification: accuracy points over the baseline.
 const CLASSIFICATION_BANDS = { much: 0.1, better: 0.03, same: -0.01 };
 
-function gradeFor(value: number, bands: { much: number; better: number; same: number }): BaselineGradeLabel {
+function gradeFor(improvement: number, bands: { much: number; better: number; same: number }): BaselineGradeLabel {
+  // 0.9 - 0.8 is 0.09999999999999998: without rounding, a value on an edge misses its band.
+  const value = Number(improvement.toFixed(9));
   if (value >= bands.much) return "Much better than baseline";
   if (value >= bands.better) return "Better than baseline";
   if (value > bands.same) return "About the same as baseline";
