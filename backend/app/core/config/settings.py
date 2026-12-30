@@ -200,6 +200,13 @@ class ProjectSettings(BaseSettings):
     # Largest hyperparameter search (candidates x cross-validation folds) a
     # Train Model node may run. A bigger search is refused before it starts.
     ML_HPO_MAX_FITS: int = Field(default=1_000, gt=0)
+    # What a scheduled run's model needs to go live by itself: how much it must
+    # beat the live version and the baseline by (RMSE: a share of theirs, 0.05 is
+    # 5% lower; accuracy: 0.02 is 2 points higher), on at least how many
+    # validation rows neither version was trained on.
+    ML_PROMOTION_MIN_RMSE_IMPROVEMENT: float = Field(default=0.05, ge=0, lt=1)
+    ML_PROMOTION_MIN_ACCURACY_GAIN: float = Field(default=0.02, ge=0, lt=1)
+    ML_PROMOTION_MIN_VALIDATION_ROWS: int = Field(default=200, gt=0)
     # How long a background training job's status and result stay readable.
     ML_TRAINING_JOB_TTL_SECONDS: int = Field(default=24 * 60 * 60, gt=0)
     # A .json array upload is parsed in one piece (JSON Lines and the other

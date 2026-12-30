@@ -259,6 +259,81 @@ export function runModelFileId(run: PipelineRun): string | null {
   return runOutputString(run, "pkl_file_id");
 }
 
+/** What the quality gate decided for a scheduled run (GEN-86), as the backend saved it. */
+export interface RunQualityGate {
+  decision: "promoted" | "kept_live";
+  reason: string;
+}
+
+const isRecord = (value: unknown): value is Record<string, unknown> =>
+  !!value && typeof value === "object" && !Array.isArray(value);
+
+/**
+ * The quality gate's decision for a run, or null for a run the gate didn't
+ * check (a manual run, or the switch was off). It is in the run's final output,
+ * or, when nodes follow Train Model, in that node's own output.
+ */
+export function runQualityGate(run: PipelineRun): RunQualityGate | null {
+  const executionOutput = run.execution_output as
+    | { output?: unknown; state?: { nodeExecutionStatus?: unknown } }
+    | undefined;
+  const output = executionOutput?.output;
+  let gate: unknown = isRecord(output) ? output.quality_gate : undefined;
+  if (!isRecord(gate)) {
+    const statuses = executionOutput?.state?.nodeExecutionStatus;
+    const trainModel = isRecord(statuses)
+      ? Object.values(statuses).find(
+          (entry) =>
+            isRecord(entry) &&
+            entry.type === "trainModelNode" &&
+            isRecord(entry.output) &&
+            isRecord(entry.output.quality_gate)
+        )
+      : undefined;
+    gate = isRecord(trainModel) && isRecord(trainModel.output) ? trainModel.output.quality_gate : undefined;
+  }
+  if (!isRecord(gate)) return null;
+  const { decision, reason } = gate;
+  if (decision !== "promoted" && decision !== "kept_live") return null;
+  return { decision, reason: typeof reason === "string" ? reason : "" };
+}
+
+/** One data check that found something in a run's training data. */
+export interface RunDataCheck {
+  check: string;
+  stopped: boolean;
+  message: string;
+  expected: string;
+  found: string;
+}
+
+/**
+ * What the checks on a run's training data found, the ones that stopped it
+ * first, or null when they found nothing or didn't run.
+ */
+export function runDataChecks(run: PipelineRun): RunDataCheck[] | null {
+  const executionOutput = run.execution_output as
+    | { state?: { nodeExecutionStatus?: unknown } }
+    | undefined;
+  const statuses = executionOutput?.state?.nodeExecutionStatus;
+  if (!isRecord(statuses)) return null;
+  const found = Object.values(statuses).flatMap((entry) => {
+    const checks = isRecord(entry) && isRecord(entry.data_checks) ? entry.data_checks : null;
+    return Array.isArray(checks?.results) ? checks.results.filter(isRecord) : [];
+  });
+  if (found.length === 0) return null;
+  const text = (value: unknown) => (typeof value === "string" ? value : "");
+  return found
+    .map((r) => ({
+      check: text(r.check),
+      stopped: r.action === "stop",
+      message: text(r.message),
+      expected: text(r.expected),
+      found: text(r.found),
+    }))
+    .sort((a, b) => Number(b.stopped) - Number(a.stopped));
+}
+
 /** The fields of a model that say which file it serves. */
 export type ModelFileRef = { pkl_file?: string | null; pkl_file_id?: string | null };
 

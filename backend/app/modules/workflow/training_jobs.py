@@ -190,6 +190,55 @@ def a_train_model_trained(execution_output: Dict[str, Any]) -> bool:
     )
 
 
+def quality_gate_output(execution_output: Any) -> Optional[Dict[str, Any]]:
+    """The output of the Train Model node that saved a quality gate decision
+    (GEN-86): the run's final output, or, when nodes follow Train Model, that
+    node's own output. None when the run has no decision."""
+    if not isinstance(execution_output, dict):
+        return None
+    output = execution_output.get("output")
+    if isinstance(output, dict) and isinstance(output.get("quality_gate"), dict):
+        return output
+    state = execution_output.get("state")
+    statuses = state.get("nodeExecutionStatus") if isinstance(state, dict) else None
+    if not isinstance(statuses, dict):
+        return None
+    for entry in statuses.values():
+        node_output = entry.get("output") if isinstance(entry, dict) else None
+        if (
+            entry.get("type") == TRAIN_MODEL_NODE_TYPE
+            and isinstance(node_output, dict)
+            and isinstance(node_output.get("quality_gate"), dict)
+        ):
+            return node_output
+    return None
+
+
+def data_check_results(execution_output: Any) -> Dict[str, Dict[str, Any]]:
+    """What the data checks of a run's Train Model nodes saved, by node id."""
+    state = execution_output.get("state") if isinstance(execution_output, dict) else None
+    statuses = state.get("nodeExecutionStatus") if isinstance(state, dict) else None
+    return {
+        node_id: entry["data_checks"]
+        for node_id, entry in (statuses.items() if isinstance(statuses, dict) else ())
+        if isinstance(entry, dict) and isinstance(entry.get("data_checks"), dict)
+    }
+
+
+def without_data_profiles(execution_output: Any) -> Any:
+    """A run's output without the data profiles its checks keep for the next run:
+    only the next run reads them, and they describe the data's values."""
+    checked = data_check_results(execution_output)
+    if not checked:
+        return execution_output
+    state = execution_output["state"]
+    statuses = dict(state["nodeExecutionStatus"])
+    for node_id, checks in checked.items():
+        shown = {key: value for key, value in checks.items() if key != "profile"}
+        statuses[node_id] = {**statuses[node_id], "data_checks": shown}
+    return {**execution_output, "state": {**state, "nodeExecutionStatus": statuses}}
+
+
 def run_failure(result: Any) -> Optional[str]:
     """Why a finished test run failed, or None when it didn't.
 

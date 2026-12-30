@@ -11,7 +11,7 @@ import pickle
 from pathlib import Path
 import re
 import time
-from typing import Any, Dict, List, Optional
+from typing import Any, Callable, Dict, List, Optional, Sequence
 from uuid import UUID
 
 import numpy as np
@@ -43,6 +43,7 @@ from sklearn.preprocessing import (
     StandardScaler,
 )
 
+from app.core.config.settings import settings
 from app.core.exceptions.error_messages import ErrorKey
 from app.core.exceptions.exception_classes import AppException
 from app.core.project_path import DATA_VOLUME
@@ -55,9 +56,12 @@ from app.modules.workflow.engine.nodes.ml import hyperparameter_optimization as 
 from app.modules.workflow.engine.nodes.ml import ml_utils
 from app.modules.workflow.engine.nodes.ml import recipe as recipe_module
 from app.modules.workflow.engine.nodes.ml import model_registry
+from app.modules.workflow.engine.nodes.ml import data_checks
+from app.modules.workflow.engine.nodes.ml import quality_gate as gate
 from app.modules.workflow.engine.nodes.ml import training_checks
 from app.modules.workflow.engine.nodes.ml import training_data_storage
 from app.modules.workflow.engine.nodes.ml import training_progress
+from app.modules.workflow.engine.nodes.ml import training_rows
 from app.modules.workflow.engine.workflow_state import SAVED_WORKFLOW_ID_KEY
 
 logger = logging.getLogger(__name__)
@@ -92,6 +96,11 @@ def model_file_name(label: str, model_type: str, node_name: str = "") -> str:
 LEGACY_NODE_TEST_MARKER = re.compile(r"\[train-model-node:test-trainModelNode-\d+\]")
 # The workflow id a single-node test of a Train Model node runs under.
 NODE_TEST_WORKFLOW_ID = re.compile(r"test-trainModelNode-\d+")
+
+
+# Above this many validation rows, a batch the live version rejects is not
+# retried row by row (one Inference call per row).
+MAX_ROW_BY_ROW_SCORING = 5000
 
 
 async def _ml_redesign_on() -> bool:
@@ -666,6 +675,26 @@ class TrainModelNode(BaseNode):
             # Load data from CSV file
             training_progress.report("loading_data", "Loading training data", 5)
             df = await training_data_storage.load_training_csv(file_url, self.state.thread_id)
+            # A pipeline run's data is compared with the last completed run's
+            # before anything is trained on it.
+            earlier_run = data_checks.earlier_run()
+            if earlier_run is not None and self._pipeline_run_id() is not None:
+                data_check_result = await asyncio.to_thread(
+                    data_checks.run, df,
+                    self._columns_used(target_column, feature_columns, config),
+                    data_checks.date_column_for(config), config.get("dataChecks"), earlier_run, self.node_id,
+                )
+                # On the node's own record, so the findings are kept when the
+                # training fails after them.
+                self.state.annotate_node_execution(
+                    self.node_id, data_checks=ml_utils.sanitize_for_json(data_check_result)
+                )
+                if data_check_result["results"]:
+                    logger.warning("Data checks found: %s", data_check_result["results"])
+                stopped = data_checks.stop_message(data_check_result["results"])
+                if stopped:
+                    return {"success": False, "error": stopped}
+
             # Column types saved by an upstream Preprocessing node (nullable
             # Int64/boolean, string, category, datetime) are converted to the
             # plain dtypes the steps below select on - see
@@ -905,6 +934,24 @@ class TrainModelNode(BaseNode):
                 baseline_train = baseline_series
                 baseline_val = None
                 logger.info(f"Using all {len(X_train)} samples for training (no validation split)")
+
+            # Which rows it is trained on, saved in its file: a later run is
+            # compared with it only on rows it wasn't trained on. Rows a step
+            # below leaves out are included, as the steps learn from them.
+            row_key_columns = [
+                *feature_columns,
+                target_column,
+                *([baseline_column] if baseline_column else []),
+                *([date_column] if row_dates is not None else []),
+                *([group_column] if row_groups is not None else []),
+            ]
+            training_rows_record: Optional[Dict[str, Any]] = None
+            try:
+                training_rows_record = await asyncio.to_thread(
+                    training_rows.record, df, X_train[_ROW_ID_COLUMN].to_numpy(), row_key_columns
+                )
+            except Exception as record_error:  # never fail the training over it
+                logger.warning(f"Could not record the training rows: {type(record_error).__name__}")
 
             # Rows a training step leaves out (outlier removal, unusable
             # ratio-target baselines) - told to the user in the result's
@@ -1338,22 +1385,61 @@ class TrainModelNode(BaseNode):
             # 1.17), in the units of the metrics above: class codes, or the
             # real-unit target (before any ratio transform).
             baseline_result = None
+
+            def score_baseline(
+                model_metrics: Dict[str, Any], only: Optional[np.ndarray] = None
+            ) -> Optional[Dict[str, Any]]:
+                return baselines.score_baseline(
+                    is_classification=is_classification,
+                    y_train=y_train if is_classification else full_target.reindex(train_row_ids),
+                    y_val=y_val_actual if y_val_actual is not None else y_val,
+                    model_metrics=model_metrics,
+                    full_target=None if is_classification else full_target,
+                    row_dates=row_dates,
+                    val_row_ids=val_row_ids,
+                    row_groups=row_groups,
+                    only=only,
+                )
+
             if metrics and X_val is not None and y_val is not None:
                 try:
-                    baseline_result = baselines.score_baseline(
-                        is_classification=is_classification,
-                        y_train=y_train if is_classification else full_target.reindex(train_row_ids),
-                        y_val=y_val_actual if y_val_actual is not None else y_val,
-                        model_metrics=metrics,
-                        full_target=None if is_classification else full_target,
-                        row_dates=row_dates,
-                        val_row_ids=val_row_ids,
-                        row_groups=row_groups,
-                    )
+                    baseline_result = score_baseline(metrics)
                 except Exception as baseline_error:  # never fail a trained model over its baseline
                     logger.warning(f"Could not score a baseline: {baseline_error}", exc_info=True)
                 if baseline_result:
                     logger.info(f"Baseline ({baseline_result['method']}): {baseline_result}")
+            # GEN-86 (1.5): a scheduled pipeline run's candidate is promoted only
+            # when it beats the live version and the baseline on these same rows.
+            # The node only decides: the pipeline task promotes, once the run has
+            # completed, and only for a run it knows is scheduled.
+            quality_gate_result = None
+            if (
+                target_model_id
+                and (self.state.initial_values or {}).get(gate.QUALITY_GATE_INPUT)
+                and self._pipeline_run_id() is not None
+                and await _ml_redesign_on()
+            ):
+                training_progress.report("evaluating", "Checking it against the live version", 88)
+                quality_gate_result = await self._run_quality_gate(
+                    target_model_id=target_model_id,
+                    model_type=model_type,
+                    feature_columns=feature_columns,
+                    target_column=target_column,
+                    target_transform=target_transform,
+                    is_classification=is_classification,
+                    metrics=metrics,
+                    baseline_result=baseline_result,
+                    df=df,
+                    val_row_ids=val_row_ids,
+                    y_val=y_val_actual if y_val_actual is not None else y_val,
+                    target_classes=target_classes,
+                    score_baseline=score_baseline,
+                    training_rows_record=training_rows_record,
+                    row_key_columns=row_key_columns,
+                    row_dates=row_dates,
+                    date_column=date_column,
+                )
+                logger.info(f"Quality gate: {quality_gate_result}")
             date_ranges = {
                 name: span
                 for name, span in (
@@ -1448,6 +1534,7 @@ class TrainModelNode(BaseNode):
                     **({"baseline": baseline_result} if baseline_result else {}),
                     **({"date_ranges": date_ranges} if date_ranges else {}),
                     "random_seed": random_seed,
+                    **({training_rows.RECORD_KEY: training_rows_record} if training_rows_record else {}),
                     # The file keeps the exact library versions (the version's
                     # recipe has major.minor only).
                     **(
@@ -1611,6 +1698,12 @@ class TrainModelNode(BaseNode):
             }
             if search_metadata:
                 result["hyperparameter_optimization"] = search_metadata
+            if quality_gate_result is not None:
+                if registration_error and quality_gate_result.get("decision") == gate.PROMOTED:
+                    # No candidate was kept, so there is nothing to promote.
+                    quality_gate_result["decision"] = gate.KEPT_LIVE
+                    quality_gate_result["reason"] = "Its model could not be saved, so it was not promoted."
+                result["quality_gate"] = ml_utils.sanitize_for_json(quality_gate_result)
             if registration_error:
                 result["registration_error"] = registration_error
             if training_warnings:
@@ -2973,6 +3066,9 @@ class TrainModelNode(BaseNode):
         y_pred = model.predict(X_val)
         if reconstruct_baseline is not None:
             y_pred = y_pred * reconstruct_baseline.values
+        # Kept for the quality gate (GEN-86), which compares them with the live
+        # version's on the rows the live version can score.
+        self._validation_predictions = np.asarray(y_pred)
 
         # The same scoring as the baseline's, so the two compare exactly.
         return baselines.score_predictions(y_val, y_pred, is_classification)
@@ -3074,6 +3170,15 @@ class TrainModelNode(BaseNode):
         # Old pods and models from before the owner columns still match on this text.
         return f"[train-model-node:{self.node_id}]"
 
+    @staticmethod
+    def _columns_used(target_column: str, feature_columns: List[str], config: Dict[str, Any]) -> List[str]:
+        """The data's columns this training reads."""
+        columns = [*feature_columns, target_column, data_checks.date_column_for(config)]
+        if config.get("splitMethod") == "time_based":
+            columns.append(config.get("groupColumn"))
+        columns.append((config.get("targetTransform") or {}).get("baselineColumn"))
+        return [c for c in dict.fromkeys(columns) if c]
+
     def _pipeline_run_id(self) -> Optional[UUID]:
         return coerce_uuid((self.state.initial_values or {}).get("pipeline_run_id"))
 
@@ -3161,6 +3266,260 @@ class TrainModelNode(BaseNode):
             return None
         return model_type_mismatch_message(model.name, model.model_type, model_type)
 
+    async def _run_quality_gate(
+        self,
+        *,
+        target_model_id: str,
+        model_type: str,
+        feature_columns: List[str],
+        target_column: str,
+        target_transform: Optional[dict],
+        is_classification: bool,
+        metrics: Dict[str, Any],
+        baseline_result: Optional[Dict[str, Any]],
+        df: pd.DataFrame,
+        val_row_ids: Optional[np.ndarray],
+        y_val: Optional[pd.Series],
+        target_classes: Optional[List[Any]],
+        score_baseline: Optional[Callable[[Dict[str, Any], np.ndarray], Optional[Dict[str, Any]]]] = None,
+        training_rows_record: Optional[Dict[str, Any]] = None,
+        row_key_columns: Sequence[str] = (),
+        row_dates: Optional[pd.Series] = None,
+        date_column: Optional[str] = None,
+    ) -> Optional[Dict[str, Any]]:
+        """Decide whether this scheduled run's candidate goes live (GEN-86, item 1.5),
+        or None when the model has no Active version to compare it with.
+
+        The live version is scored again on this run's validation rows, from
+        their raw values, the way Inference scores it, so the candidate, the
+        live version and the baseline are compared on the same rows, without
+        those either version was trained on. It is scored only when the inputs
+        didn't change: otherwise the run is not promoted anyway. Never raises:
+        what can't be checked keeps the live version.
+        """
+        rows = int(len(val_row_ids)) if val_row_ids is not None else 0
+        has_live_version: Optional[bool] = None
+        live = None
+        decide_args = dict(
+            is_classification=is_classification,
+            candidate_metrics=metrics,
+            baseline_metrics=baseline_result,
+            rows=rows,
+            min_rows=settings.ML_PROMOTION_MIN_VALIDATION_ROWS,
+            min_improvement=(
+                settings.ML_PROMOTION_MIN_ACCURACY_GAIN
+                if is_classification
+                else settings.ML_PROMOTION_MIN_RMSE_IMPROVEMENT
+            ),
+        )
+        try:
+            from app.dependencies.injector import injector
+            from app.services.ml_models import _RATIO_BASELINE_PARAM, MLModelsService
+
+            ml_service = injector.get(MLModelsService)
+            live = await ml_service.get_by_id(UUID(str(target_model_id)))
+            has_live_version = getattr(live, "active_version_id", None) is not None
+            if not has_live_version:
+                # Nothing is live: the run's version goes Active as any first run's.
+                return None
+            baseline_column = target_transform.get("baselineColumn") if target_transform else None
+            inputs_changed = (
+                gate.changed_inputs(
+                    gate.model_inputs(
+                        live.model_type,
+                        live.features,
+                        live.target_variable,
+                        (live.inference_params or {}).get(_RATIO_BASELINE_PARAM),
+                    ),
+                    gate.model_inputs(model_type, feature_columns, target_column, baseline_column),
+                )
+                if has_live_version
+                else []
+            )
+            live_metrics, live_error = None, None
+            candidate_live_metrics, skipped_rows = None, 0
+            unseen_rows: Optional[int] = None
+            different_rows: Optional[int] = None
+            different_scored_rows: Optional[int] = None
+            unseen_hashes: Optional[np.ndarray] = None
+            unseen: Optional[np.ndarray] = None
+            if not inputs_changed and rows and y_val is not None:
+                unseen, unseen_hashes, live_error = await self._rows_not_trained_on(
+                    live, ml_service, training_rows_record, df, val_row_ids, row_key_columns, row_dates, date_column
+                )
+                if unseen is not None:
+                    unseen_rows, different_rows = int(unseen.sum()), len(np.unique(unseen_hashes))
+            if unseen is not None and unseen_rows and different_rows >= decide_args["min_rows"]:
+                to_label = (
+                    (lambda codes: [target_classes[int(code)] for code in codes])
+                    if is_classification and target_classes is not None
+                    else (lambda values: list(values))
+                )
+                candidate_predictions = getattr(self, "_validation_predictions", None)
+                if candidate_predictions is not None:
+                    candidate_predictions = (
+                        np.asarray(candidate_predictions)[unseen] if len(candidate_predictions) == rows else None
+                    )
+                y_unseen = np.asarray(y_val)[unseen]
+                if unseen_rows < rows:
+                    decide_args["candidate_metrics"], decide_args["baseline_metrics"] = None, None
+                    if candidate_predictions is not None and score_baseline is not None:
+                        own = baselines.score_predictions(y_unseen, candidate_predictions, is_classification)
+                        decide_args["candidate_metrics"] = own
+                        decide_args["baseline_metrics"] = await asyncio.to_thread(score_baseline, own, unseen)
+                live_predictions, live_error = await self._live_predictions(
+                    target_model_id,
+                    df,
+                    val_row_ids[unseen],
+                    # A ratio baseline column can also be a feature: send it once.
+                    list(dict.fromkeys(feature_columns + ([baseline_column] if baseline_column else []))),
+                )
+                if live_predictions is not None:
+                    try:
+                        scored = gate.score_on_live_rows(
+                            live_predictions,
+                            to_label(y_unseen),
+                            to_label(candidate_predictions) if candidate_predictions is not None else None,
+                            is_classification,
+                        )
+                    except (TypeError, ValueError, IndexError) as e:
+                        live_error = f"its predictions could not be scored ({type(e).__name__})"
+                    else:
+                        live_metrics, skipped_rows = scored["live"], scored["skipped"]
+                        different_scored_rows = len(np.unique(unseen_hashes[scored["rows"]]))
+                        candidate_live_metrics = scored["candidate"]
+                        if skipped_rows and candidate_live_metrics is None and live_metrics is not None:
+                            live_error = "the candidate's predictions were not kept to compare on the same rows"
+                            live_metrics = None
+            result = gate.decide(
+                **decide_args,
+                has_live_version=has_live_version,
+                inputs_changed=inputs_changed,
+                live_metrics=live_metrics,
+                live_error=live_error,
+                candidate_live_metrics=candidate_live_metrics,
+                skipped_rows=skipped_rows,
+                unseen_rows=unseen_rows,
+                different_rows=different_rows,
+                different_scored_rows=different_scored_rows,
+            )
+            # The version the candidate was compared with: the task promotes it
+            # only if that version is still the live one.
+            result["live_version_id"] = str(live.active_version_id)
+            return result
+        except Exception as e:
+            logger.warning(f"Quality gate could not check the run: {e}", exc_info=True)
+            if not has_live_version:
+                # The model couldn't be read: whether anything is live is
+                # unknown, so the run isn't gated rather than reported as kept.
+                return None
+            result = gate.decide(
+                **decide_args,
+                has_live_version=True,
+                live_error=f"the check failed ({type(e).__name__})",
+            )
+            result["live_version_id"] = str(getattr(live, "active_version_id", "") or "") or None
+            return result
+
+    async def _rows_not_trained_on(
+        self,
+        live: Any,
+        ml_service: Any,
+        own_record: Optional[Dict[str, Any]],
+        df: pd.DataFrame,
+        row_ids: np.ndarray,
+        columns: Sequence[str],
+        row_dates: Optional[pd.Series],
+        date_column: Optional[str],
+    ) -> tuple[Optional[np.ndarray], Optional[np.ndarray], Optional[str]]:
+        """Which of these rows neither the live version nor this model was trained
+        on and their hashes, or None and why that can't be told.
+
+        A validation row this model wasn't given can still equal one it was
+        (repeated rows), so its own record is checked too.
+        """
+        from app.modules.workflow.engine.nodes.ml.ml_model_inference_node import _model_record
+        from app.services.ml_model_manager import get_ml_model_manager, local_model_file
+
+        live = _model_record(live)
+        if await local_model_file(live, ml_service) is None:
+            return None, None, "its model file was not found"
+        payload = await get_ml_model_manager().get_model(
+            model_id=live.id, pkl_file=live.pkl_file, pkl_file_id=live.pkl_file_id, updated_at=live.updated_at
+        )
+        metadata = payload.get("metadata")
+        metadata = metadata if isinstance(metadata, dict) else {}
+        hashes = await asyncio.to_thread(training_rows.row_hashes, df, row_ids, columns)
+        by_live = training_rows.trained_on(metadata.get(training_rows.RECORD_KEY), hashes, columns)
+        if by_live is None:
+            by_live = training_rows.dated_by_the_end_of_training(metadata, date_column, row_dates, row_ids)
+        by_this = training_rows.trained_on(own_record, hashes, columns)
+        if by_live is None:
+            return None, None, (
+                "there is no usable record of which rows it was trained on. Promote a run by hand once, "
+                "and later runs can be checked"
+            )
+        if by_this is None:
+            return None, None, "the rows this run was trained on could not be recorded"
+        unseen = ~(by_live | by_this)
+        return unseen, hashes[unseen], None
+
+    async def _live_predictions(
+        self,
+        model_id: str,
+        df: pd.DataFrame,
+        row_ids: np.ndarray,
+        columns: List[str],
+    ) -> tuple[Optional[List[Any]], Optional[str]]:
+        """The live version's prediction for each row (None for a row Inference
+        rejected), or why it couldn't predict at all.
+
+        All rows go in one call. If Inference rejects the batch (say, one row
+        has a category the live version never saw), the rows are sent one by
+        one, so one value doesn't decide the outcome. Reasons are generic: the
+        details, which can hold data values, stay in the log.
+        """
+        from app.modules.workflow.engine.nodes.ml.ml_model_inference_node import MLModelInferenceNode
+
+        missing = [column for column in columns if column not in df.columns]
+        if missing:
+            return None, f"the data has no {', '.join(missing)} column"
+        inference = MLModelInferenceNode(f"{self.node_id}-quality-gate", {}, self.state)
+
+        async def predict(ids: np.ndarray) -> List[Any]:
+            output = await inference.process(
+                {
+                    "modelId": str(model_id),
+                    "inferenceInputs": gate.validation_inputs(df, ids, columns),
+                }
+            )
+            predictions = output.get("prediction") or []
+            if len(predictions) != len(ids):
+                raise ValueError(f"{len(predictions)} predictions for {len(ids)} rows")
+            return list(predictions)
+
+        try:
+            return await predict(row_ids), None
+        except AppException as e:
+            # The detail can hold data values: debug only.
+            logger.debug(f"Quality gate: Inference rejected the batch: {e.error_detail}")
+            if e.error_key != ErrorKey.ML_INFERENCE_INPUT_INVALID or len(row_ids) > MAX_ROW_BY_ROW_SCORING:
+                logger.info(f"Quality gate: the live version could not score the rows ({e.error_key.value})")
+                return None, f"Inference could not score its rows ({e.error_key.value})"
+            logger.info("Quality gate: Inference rejected some rows; scoring the live version row by row")
+        except ValueError as e:
+            return None, f"it returned {e}"
+        predictions: List[Any] = []
+        for row_id in row_ids:
+            try:
+                predictions.extend(await predict(np.asarray([row_id])))
+            except AppException as e:
+                logger.debug(f"Quality gate: the live version rejected row {row_id}: {e.error_detail}")
+                predictions.append(None)
+            except ValueError as e:
+                return None, f"it returned {e}"
+        return predictions, None
+
     async def _register_trained_model(
         self,
         name: str,
@@ -3201,6 +3560,9 @@ class TrainModelNode(BaseNode):
                 falls back to looking the model up by ``name`` — which is
                 usually just the node's generic display label ("Train
                 Model") for ad-hoc/test-node runs with no pipeline context.
+            go_live: False when the quality gate kept the live version (GEN-86):
+                the pipeline's model keeps its file, and the new one is kept as
+                a version that isn't live, which promoting the run makes live.
 
         Returns:
             Tuple of (ml_model_id, pkl_file_id, error message, warnings). A

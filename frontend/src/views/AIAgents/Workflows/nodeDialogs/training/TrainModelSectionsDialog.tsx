@@ -1,6 +1,7 @@
 import React, { useState, useEffect, useMemo } from "react";
 import {
   TrainModelNodeData,
+  DataChecksConfig,
   HyperparameterOptimizationMethod,
   OptimizationConfig,
   OutlierHandlingConfig,
@@ -57,6 +58,8 @@ import {
   modelsForTask,
   objectiveFieldFor,
 } from "./modelSettings";
+import { DataChecksFields } from "./components/DataChecksFields";
+import { changedChecks, checksSummary, hasLimitErrors } from "./dataChecks";
 import { lastRunSummary } from "./lastRun";
 import { useWorkflowExecution } from "../../context/WorkflowExecutionContext";
 import { useTrainingInputFile } from "../../hooks/useTrainingInputFile";
@@ -100,9 +103,9 @@ export type TrainModelDialogProps = BaseNodeDialogProps<
 const NO_GROUP_COLUMN = "__none__";
 
 /**
- * Train Model in five sections that follow the order the node runs in
- * (3.15): task type and data, split and scoring, prepare, model, tuning, with
- * the last run on top. Behind the workflow.mlRedesign feature switch.
+ * Train Model in sections that follow the order the node runs in: task type
+ * and data, split and scoring, prepare, model, tuning, then the checks a
+ * pipeline run makes on its data, with the last run on top. Behind the workflow.mlRedesign feature switch.
  */
 export const TrainModelSectionsDialog: React.FC<TrainModelDialogProps> = (props) => {
   const { isOpen, onClose, data, onUpdate, nodeId } = props;
@@ -137,6 +140,7 @@ export const TrainModelSectionsDialog: React.FC<TrainModelDialogProps> = (props)
       featureEngineering:
         data.featureEngineering || ([] as FeatureEngineeringItem[]),
       targetTransform: data.targetTransform,
+      dataChecks: data.dataChecks || ({} as DataChecksConfig),
     }),
     (v) => ({
       name: v.name,
@@ -181,6 +185,7 @@ export const TrainModelSectionsDialog: React.FC<TrainModelDialogProps> = (props)
       missingValueHandling: v.missingValueHandling,
       featureEngineering: v.featureEngineering,
       targetTransform: v.targetTransform,
+      dataChecks: changedChecks(v.dataChecks),
     })
   );
 
@@ -212,6 +217,7 @@ export const TrainModelSectionsDialog: React.FC<TrainModelDialogProps> = (props)
     prepare: false,
     model: !data.modelType,
     tuning: false,
+    checks: false,
   });
   const toggleSection = (section: keyof typeof openSections) =>
     setOpenSections((prev) => ({ ...prev, [section]: !prev[section] }));
@@ -285,8 +291,10 @@ export const TrainModelSectionsDialog: React.FC<TrainModelDialogProps> = (props)
   );
   const hasOptimizationErrors = Object.keys(optimizationErrors).length > 0;
 
+  const hasCheckErrors = hasLimitErrors(values.dataChecks);
+
   const handleSave = () => {
-    if (hasOptimizationErrors) return;
+    if (hasOptimizationErrors || hasCheckErrors) return;
 
     if (!values.targetColumn.trim()) {
       toast({
@@ -532,6 +540,7 @@ export const TrainModelSectionsDialog: React.FC<TrainModelDialogProps> = (props)
       values.hyperparameterOptimization === "none"
         ? "Off"
         : `${HYPERPARAMETER_OPTIMIZATION_METHODS.find((m) => m.value === values.hyperparameterOptimization)?.label ?? values.hyperparameterOptimization}${plan ? ` · ${plan.fits.toLocaleString()} models` : ""}`,
+    checks: checksSummary(values.dataChecks),
   };
 
 
@@ -547,10 +556,15 @@ export const TrainModelSectionsDialog: React.FC<TrainModelDialogProps> = (props)
                 Fix the settings under Tuning to save.
               </p>
             )}
+            {!hasOptimizationErrors && hasCheckErrors && (
+              <p role="alert" className="mr-auto text-xs text-destructive">
+                Fix the limits under Data checks to save.
+              </p>
+            )}
             <Button variant="outline" onClick={onClose}>
               Cancel
             </Button>
-            <Button onClick={handleSave} disabled={hasOptimizationErrors}>
+            <Button onClick={handleSave} disabled={hasOptimizationErrors || hasCheckErrors}>
               <Save className="h-4 w-4 mr-2" />
               Save Changes
             </Button>
@@ -1519,6 +1533,21 @@ export const TrainModelSectionsDialog: React.FC<TrainModelDialogProps> = (props)
                 )}
               </div>
             </div>
+          </CollapsibleSection>
+
+          {/* 6 Data checks */}
+          <CollapsibleSection
+            title="6 Data checks"
+            summary={openSections.checks ? undefined : sectionSummaries.checks}
+            open={openSections.checks}
+            onOpenChange={() => toggleSection("checks")}
+          >
+            <DataChecksFields
+              value={values.dataChecks}
+              onChange={(next) => setField("dataChecks", next)}
+              columns={values.analysisResult?.column_names}
+              splitDateColumn={values.splitMethod === "time_based" ? values.dateColumn : undefined}
+            />
           </CollapsibleSection>
         </div>
       </NodeConfigPanel>

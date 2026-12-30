@@ -5,7 +5,7 @@ Celery tasks for ML model pipeline execution.
 import logging
 from contextlib import ExitStack
 from uuid import UUID
-from typing import Dict, Any
+from typing import Any, Dict, Optional
 
 from celery import shared_task
 from app.auth.run_user import owner_of
@@ -68,6 +68,8 @@ def _training_succeeded(execution_output: Dict[str, Any]) -> bool:
     Train Model node trained a model - so a broken leftover Train Model next
     to the real one doesn't fail it.
     """
+    if _stopped_by_data_check(execution_output):
+        return False
     failed_nodes = execution_output.get("failed_nodes") or []
     train_model_failed = any(
         isinstance(node, dict) and node.get("type") == training_jobs.TRAIN_MODEL_NODE_TYPE for node in failed_nodes
@@ -78,8 +80,23 @@ def _training_succeeded(execution_output: Dict[str, Any]) -> bool:
     return isinstance(output, dict) and output.get("success") is True
 
 
+def _stopped_by_data_check(execution_output: Dict[str, Any]) -> Optional[str]:
+    """Why a data check stopped the run, or None. One stopped Train Model node
+    fails the run, even when another one trained."""
+    from app.modules.workflow.engine.nodes.ml.data_checks import stop_message
+
+    for checks in training_jobs.data_check_results(execution_output).values():
+        message = stop_message(checks.get("results") or [])
+        if message:
+            return message
+    return None
+
+
 def _summarize_run_failure(execution_output: Dict[str, Any]) -> str:
     """Build a readable error message for a run whose final output didn't succeed."""
+    stopped = _stopped_by_data_check(execution_output)
+    if stopped:
+        return stopped
     output = execution_output.get("output")
     if isinstance(output, dict) and output.get("error"):
         return str(output["error"])
@@ -148,6 +165,173 @@ async def _retire_failed_run_candidates(session, run_id: UUID) -> None:
         return
     if retired:
         logger.info(f"Retired {retired} candidate version(s) of failed pipeline run {run_id}")
+
+
+async def _quality_gate_input(session, scheduled: bool) -> Dict[str, Any]:
+    """The workflow input that has this run's Train Model node promote its
+    candidate only if it beats the live version and the baseline (GEN-86): for
+    a scheduled run, with the ML redesign switch on. Empty otherwise."""
+    if not scheduled:
+        return {}
+    # Imported here: the nodes package loads the ML libraries.
+    from app.modules.workflow.engine.nodes.ml.quality_gate import QUALITY_GATE_INPUT
+    from app.repositories.feature_flag import FeatureFlagRepository
+    from app.services.feature_flag import ML_REDESIGN_FLAG, FeatureFlagService
+
+    try:
+        # In a savepoint, so a database error here can't leave the run's
+        # session unable to save its status.
+        async with session.begin_nested():
+            enabled = await FeatureFlagService(FeatureFlagRepository(session)).is_enabled(ML_REDESIGN_FLAG)
+        if not enabled:
+            return {}
+    except Exception:
+        logger.warning("Could not read the %s switch; the quality gate is off", ML_REDESIGN_FLAG, exc_info=True)
+        return {}
+    return {QUALITY_GATE_INPUT: True}
+
+
+async def _earlier_run_for_data_checks(session, run) -> Optional[Dict[str, Any]]:
+    """What this run's training data is compared with: for each Train Model node,
+    the profile saved by the pipeline's last completed run that has one. Empty for
+    a first run. None leaves the checks off: the ML redesign switch is off, or the
+    earlier runs can't be read."""
+    from app.modules.workflow.engine.nodes.ml.data_checks import usable
+    from app.repositories.feature_flag import FeatureFlagRepository
+    from app.services.feature_flag import ML_REDESIGN_FLAG, FeatureFlagService
+
+    try:
+        # In a savepoint, so a database error here can't leave the run's
+        # session unable to save its status.
+        async with session.begin_nested():
+            if not await FeatureFlagService(FeatureFlagRepository(session)).is_enabled(ML_REDESIGN_FLAG):
+                return None
+            earlier = await MLModelPipelineRunRepository(session).latest_completed_outputs(run.pipeline_config_id)
+    except Exception:
+        logger.warning("Could not read the pipeline's earlier run; data checks are off", exc_info=True)
+        return None
+    found: Dict[str, Any] = {}
+    for run_id, output in earlier:
+        for node_id, checks in training_jobs.data_check_results(output).items():
+            if usable(checks.get("profile")):
+                found.setdefault(node_id, {"run_id": str(run_id), "profile": checks["profile"]})
+    return found
+
+
+# The gate's result while the task promotes the run's candidate (GEN-86): it
+# reads as kept, so a run whose promotion never finishes says so.
+PROMOTION_PENDING = "pending"
+
+
+def _hold_gate_decision(execution_output: Dict[str, Any]) -> bool:
+    """Save a passed quality gate as kept, with its promotion pending, with the
+    run's COMPLETED status (GEN-86): it reads as promoted only once the
+    promotion is saved with it. Returns whether there is a candidate to promote."""
+    from app.modules.workflow.engine.nodes.ml.quality_gate import KEPT_LIVE, PROMOTED
+
+    node_output = training_jobs.quality_gate_output(execution_output)
+    decision = node_output["quality_gate"] if node_output else None
+    if not decision or decision.get("decision") != PROMOTED:
+        return False
+    decision.update(
+        decision=KEPT_LIVE,
+        promotion=PROMOTION_PENDING,
+        promotion_reason=decision.get("reason"),
+        reason="It beat the live version and the baseline, but its promotion did not finish.",
+    )
+    return True
+
+
+class _NotPromoted(Exception):
+    """The gate passed, but the candidate must not go live; the message says why."""
+
+
+async def _promote_if_gate_passed(session, run, execution_output: Dict[str, Any]) -> None:
+    """Promote the candidate of a completed scheduled run whose quality gate
+    passed (GEN-86), as Promote on the run does, recorded as automatic.
+
+    Runs after the run is saved as COMPLETED: Promote refuses a version whose
+    run hasn't completed, and a run that fails is never promoted. Only the task
+    calls this, for a run it started on schedule with the switch on, so a gate
+    decision in a run's input or output can't promote anything by itself.
+
+    The candidate is promoted only if the version it beat is still the live
+    one: one a person made live while the run trained is left alone. The
+    promotion, the run's default pipeline and the decision are saved together.
+    If any of it fails, the candidate stays and the run's output says why, so
+    the run is alerted as kept. Never raises.
+    """
+    import copy
+
+    from app.modules.workflow.engine.nodes.ml.quality_gate import KEPT_LIVE, PROMOTED
+    from app.repositories.ml_model_pipeline import MLModelPipelineConfigRepository
+    from app.repositories.ml_model_versions import MLModelVersionsRepository
+    from app.schemas.ml_model_pipeline import MLModelPipelineConfigUpdate
+    from app.services.ml_model_manager import get_ml_model_manager
+    from app.services.ml_model_versions import MLModelVersionsService
+
+    # Read now: after a failed savepoint the row may be expired.
+    run_id, model_id, config_id = run.id, run.model_id, run.pipeline_config_id
+    node_output = training_jobs.quality_gate_output(execution_output)
+    decision = node_output["quality_gate"] if node_output else None
+    if not decision or decision.get("promotion") != PROMOTION_PENDING:
+        return
+
+    def settle(**changes) -> None:
+        # Changed in place, then the run gets a copy, so the JSON column is
+        # seen as changed.
+        decision.pop("promotion", None)
+        decision.update(changes)
+        run.execution_output = copy.deepcopy(execution_output)
+
+    promotion_reason = decision.pop("promotion_reason", None)
+    try:
+        async with session.begin_nested():
+            versions = MLModelVersionsService(MLModelVersionsRepository(session))
+            model = await versions.repository.lock_model(model_id)
+            compared = decision.get("live_version_id")
+            if not compared or str(model.active_version_id) != str(compared):
+                raise _NotPromoted(
+                    "It beat the version that was live when it trained, but another version "
+                    "has been made live since, so it was not promoted."
+                )
+            version = await versions.repository.get_for_run(model_id, run_id, node_output.get("pkl_file_id"))
+            if version is None or version.stage != "candidate":
+                raise _NotPromoted("It kept no candidate version to promote.")
+            await versions.promote(
+                model_id,
+                version.id,
+                reason=promotion_reason,
+                pipeline_run_id=run_id,
+                automatic=True,
+            )
+            # As Promote on the run does: its pipeline becomes the model's default.
+            if config_id is not None:
+                configs = MLModelPipelineConfigRepository(session)
+                await configs.unset_default_for_model(model_id)
+                await configs.update(config_id, MLModelPipelineConfigUpdate(is_default=True))
+            settle(decision=PROMOTED, reason=promotion_reason)
+        await session.commit()
+    except Exception as e:
+        if isinstance(e, _NotPromoted):
+            reason = str(e)
+            logger.info(f"Quality gate: the candidate of run {run_id} was not promoted: {reason}")
+        else:
+            reason = f"It beat the live version and the baseline, but could not be promoted ({type(e).__name__})."
+            logger.warning(f"Quality gate: could not promote the candidate of run {run_id}: {e}", exc_info=True)
+        try:
+            # The savepoint is undone; setting the output needs no read of the row.
+            settle(decision=KEPT_LIVE, reason=reason)
+            await session.commit()
+        except Exception:
+            logger.warning(f"Could not save the quality gate result of run {run_id}", exc_info=True)
+            await session.rollback()
+        return
+    try:
+        get_ml_model_manager().invalidate_model(model_id)
+    except Exception:
+        logger.warning(f"Could not clear the cached model {model_id}", exc_info=True)
+    logger.info(f"Quality gate: promoted the candidate of run {run_id} automatically")
 
 
 async def _fail_abandoned_run(run_repository, session, run_id: UUID, tenant_id: str) -> None:
@@ -245,6 +429,7 @@ async def execute_pipeline_run_async(run_id: UUID, scheduled: bool = False):
                 }
 
                 # Imported lazily so the worker master never loads ML libs before forking
+                from app.modules.workflow.engine.nodes.ml.data_checks import checking_against
                 from app.modules.workflow.engine.workflow_engine import WorkflowEngine
 
                 workflow_engine = WorkflowEngine(workflow_config)
@@ -262,6 +447,9 @@ async def execute_pipeline_run_async(run_id: UUID, scheduled: bool = False):
                     "pipeline_run_id": str(run_id),
                     "message": f"Scheduled pipeline run for model '{model.name}'",
                 }
+                gate_input = await _quality_gate_input(session, scheduled)
+                input_data.update(gate_input)
+                earlier_run = await _earlier_run_for_data_checks(session, run)
 
                 # Execute workflow
                 thread_id = run_thread_id(run_id)
@@ -269,14 +457,15 @@ async def execute_pipeline_run_async(run_id: UUID, scheduled: bool = False):
                 # Executor) may use its thread id too.
                 run_thread_token = allow_run_thread(run_id)
                 try:
-                    state = await workflow_engine.execute_from_node(
-                        input_data=input_data,
-                        thread_id=thread_id,
-                        pipeline_run_id=run_id,
-                        usage_context=WorkflowUsageContext(
-                            source="ml", workflow_id=coerce_uuid(workflow_engine.workflow_id)
-                        ),
-                    )
+                    with checking_against(earlier_run):
+                        state = await workflow_engine.execute_from_node(
+                            input_data=input_data,
+                            thread_id=thread_id,
+                            pipeline_run_id=run_id,
+                            usage_context=WorkflowUsageContext(
+                                source="ml", workflow_id=coerce_uuid(workflow_engine.workflow_id)
+                            ),
+                        )
                 finally:
                     reset_run_thread(run_thread_token)
 
@@ -320,6 +509,9 @@ async def execute_pipeline_run_async(run_id: UUID, scheduled: bool = False):
                     logger.error(f"Pipeline run {run_id} failed: {error_message}")
                     await _alert_if_scheduled(scheduled, session, run_id)
                 else:
+                    # A passed quality gate is saved as pending until the
+                    # promotion below is saved with it.
+                    gate_passed = bool(gate_input) and _hold_gate_decision(execution_output)
                     # Update run status to completed
                     await run_repository.update_status(
                         run_id,
@@ -331,7 +523,9 @@ async def execute_pipeline_run_async(run_id: UUID, scheduled: bool = False):
                     await session.commit()
 
                     logger.info(f"Pipeline run {run_id} completed successfully")
-                    # Kept when the quality gate left the live version live.
+                    if gate_passed:
+                        await _promote_if_gate_passed(session, run, execution_output)
+                    # Kept when the run's candidate was not promoted.
                     await _alert_if_scheduled(scheduled, session, run_id)
 
             except Exception as e:

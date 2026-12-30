@@ -744,6 +744,13 @@ export interface TargetTransform {
   baselineColumn: string;
 }
 
+export type DataCheckAction = "stop" | "warn" | "off";
+export type DataCheckName = "columns" | "types" | "rows" | "newDates" | "duplicates" | "missing" | "shift";
+/** Changes to the checks a pipeline run makes on its training data; what isn't set keeps its default. */
+export type DataChecksConfig = Partial<Record<DataCheckName, { action?: DataCheckAction; limit?: number }>> & {
+  dateColumn?: string; // The column whose dates should move on (default: the time-based split's)
+};
+
 export interface TrainModelNodeData extends BaseNodeData {
   fileUrl?: string; // URL to the CSV file for training
   analysisResult?: CSVAnalysisResult; // CSV analysis result
@@ -765,6 +772,7 @@ export interface TrainModelNodeData extends BaseNodeData {
   categoricalEncoding?: CategoricalEncodingItem[]; // Per-column categorical encoding; one_hot/label mappings are fit on the training split only (default: [])
   missingValueHandling?: MissingValueHandlingItem[]; // Per-column missing-value handling; impute fill values are fit on the training split only (default: [])
   featureEngineering?: FeatureEngineeringItem[]; // Derived feature definitions; bin edges/scaling stats are fit on the training split only (default: [])
+  dataChecks?: DataChecksConfig; // Checks on a pipeline run's data against the last completed run
   targetTransform?: TargetTransform; // Train on targetColumn/baselineColumn instead of the raw target; predictions are reconstructed to real units before scoring (default: undefined)
 }
 

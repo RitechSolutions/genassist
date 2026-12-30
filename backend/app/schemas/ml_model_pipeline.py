@@ -5,6 +5,7 @@ from uuid import UUID
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
+from app.modules.workflow.training_jobs import without_data_profiles
 from app.schemas.workflow import Workflow
 
 
@@ -107,9 +108,9 @@ class MLModelPipelineRunRead(MLModelPipelineRunBase):
     def wrap_non_object_output(cls, value: Any) -> Any:
         # Runs store a dict, but a row may hold a bare JSON value (e.g. edited
         # by hand). Wrap it like a run's final output so listing still works.
-        if value is None or isinstance(value, dict):
+        if value is None:
             return value
-        return {"output": value}
+        return without_data_profiles(value) if isinstance(value, dict) else {"output": value}
 
 
 class MLModelPipelineRunPromote(BaseModel):
