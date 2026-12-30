@@ -86,7 +86,7 @@ class TestRecipeParts:
             run={"workflow_id": None, "node_id": "train"},
             trained_at=datetime(2026, 12, 10, tzinfo=timezone.utc),
         )
-        assert recipe["schema_version"] == 2
+        assert recipe["schema_version"] == 3
         assert recipe["trained_at"] == "2026-12-10T00:00:00+00:00"
         assert recipe["data"]["rows"]["received"] == 3
         assert recipe["data"]["split_periods"] == {}

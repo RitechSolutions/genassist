@@ -33,11 +33,12 @@ from app.core.project_path import DATA_VOLUME
 from app.core.utils.sensitive_data_utils import redact_sensitive_substrings
 from app.core.utils.storage_path import configured_base_path
 from app.core.utils.string_utils import truncate_for_log
+from app.modules.workflow.engine.nodes.ml.lineage import StepSizes
 from app.modules.workflow.engine.nodes.ml.training_file_readers import (
     ensure_unique_columns,
     ensure_unique_query_columns,
 )
-from app.modules.workflow.script_results import pandas_to_data
+from app.modules.workflow.script_results import pandas_to_data, read_report
 
 logger = logging.getLogger(__name__)
 
@@ -1677,6 +1678,13 @@ _PREPROCESSING_STEP_NAMES = {
     "categorical_encoding": "Categorical Encoding",
     "feature_engineering": "Feature Engineering",
 }
+
+
+def preprocessing_step_name(step_type: str) -> str:
+    """A Data Preprocessing step's display name, e.g. "Remove Column/Row"."""
+    return _PREPROCESSING_STEP_NAMES.get(step_type, step_type)
+
+
 _STEP_MARKER = re.compile(r"#\s*STEP_(START|END):[^:\n]+:(\w+)")
 
 
@@ -1888,6 +1896,7 @@ async def execute_and_process_preprocessing_code(
     df: Optional[pd.DataFrame],
     file_url: str,
     raise_on_error: bool = True,
+    step_sizes: Optional[StepSizes] = None,
 ) -> Tuple[Optional[pd.DataFrame], Optional[str], Optional[Dict[str, Any]]]:
     """
     Execute preprocessing Python code and return processed DataFrame.
@@ -1897,6 +1906,7 @@ async def execute_and_process_preprocessing_code(
         df: Optional pandas DataFrame
         file_url: URL or path to the file
         raise_on_error: If True, raise AppException on errors. If False, return error info.
+        step_sizes: Made from python_code; filled with each step's rows in and out in this run.
 
     Returns:
         Tuple of (processed DataFrame or None, error string or None, full response dict or None)
@@ -1915,13 +1925,16 @@ async def execute_and_process_preprocessing_code(
     }
 
     # Execute the preprocessing Python code
+    prelude = _DATA_FROM_DF if _names_data(python_code) else ""
     response = await execute_python_code(
-        python_code,
+        step_sizes.code if step_sizes else python_code,
         params,
         wrap_code=True,
         max_result_bytes=_PREPROCESS_MAX_RESULT_BYTES,
-        prelude=_DATA_FROM_DF if _names_data(python_code) else "",
+        prelude=prelude + step_sizes.prelude if step_sizes else prelude,
     )
+    if step_sizes:
+        step_sizes.read(read_report(response))
 
     # Library warnings land in stderr, so only a runner error or a raised script counts as failure
     failure = script_error(response)

@@ -399,7 +399,9 @@ def test_unusable_test_node_ids_fall_back_to_the_test_id(node_id):
 
 def test_a_canvas_uuid_is_kept():
     node_id = "3f2b6c1e-8a4d-4f1b-9c2e-7d5a6b4c3e21"
-    assert workflow_routes._test_node_id("trainModelNode", f" {node_id} ", "test-id") == node_id
+    # The data nodes too: a version's recipe names them by it (GEN-169)
+    for node_type in ("trainModelNode", "trainDataSourceNode", "preprocessingNode"):
+        assert workflow_routes._test_node_id(node_type, f" {node_id} ", "test-id") == node_id
 
 
 def test_other_node_types_keep_a_throwaway_test_id():

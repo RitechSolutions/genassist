@@ -398,6 +398,7 @@ def _answer_test(result: Any, queued: bool) -> Any:
 
 # Canvas node ids are UUIDs; saved templates may use other simple ids.
 TEST_NODE_ID_PATTERN = re.compile(r"[A-Za-z0-9_.:-]{1,200}")
+_CANVAS_ID_NODE_TYPES = frozenset({training_jobs.TRAIN_MODEL_NODE_TYPE, "trainDataSourceNode", "preprocessingNode"})
 
 
 def _test_node_id(node_type: str, requested_id: Any, fallback_id: str) -> str:
@@ -406,10 +407,12 @@ def _test_node_id(node_type: str, requested_id: Any, fallback_id: str) -> str:
     A Train Model node records its own id on the model it registers and only
     updates a model carrying that id, so testing it again must reuse the
     canvas node's id: a fresh id per test made every retest try to create a
-    second model with the same name (ML_MODEL_NAME_EXISTS). Other node types
-    keep a throwaway id so a test run never shares state with the real node.
+    second model with the same name (ML_MODEL_NAME_EXISTS). The nodes that
+    prepare its data are named in the version's recipe (GEN-169), so they keep
+    their canvas id too. Other node types keep a throwaway id so a test run
+    never shares state with the real node.
     """
-    if node_type != training_jobs.TRAIN_MODEL_NODE_TYPE or not isinstance(requested_id, str):
+    if node_type not in _CANVAS_ID_NODE_TYPES or not isinstance(requested_id, str):
         return fallback_id
     requested_id = requested_id.strip()
     if not TEST_NODE_ID_PATTERN.fullmatch(requested_id):

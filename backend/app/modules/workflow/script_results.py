@@ -18,6 +18,11 @@ from typing import Any, Dict, Iterator, List, Optional, Tuple, Union
 import numpy as np
 import pandas as pd
 
+# A dict the backend's own prelude (never the user's code) can define in a script's
+# namespace to get small notes back beside the result, as JSON (see StepSizes)
+SCRIPT_REPORT = "_genassist_script_report"
+_MAX_REPORT_CHARS = 256 * 1024
+
 _PLAIN_TYPES = (type(None), bool, int, float, str, bytes, bytearray)
 # Returned as text, the way workflow state shows them
 _TEXT_TYPES = (uuid.UUID, pd.Period, pd.Interval, pd.offsets.BaseOffset, np.dtype, pd.api.extensions.ExtensionDtype)
@@ -747,3 +752,24 @@ def pandas_to_data(value: Any) -> Any:
     if isinstance(value, tuple):
         return tuple(pandas_to_data(item) for item in value)
     return value
+
+
+def report_text(namespace: Dict[str, Any]) -> Optional[str]:
+    """The script's SCRIPT_REPORT as JSON text; None when it has none or it isn't small plain data."""
+    report = namespace.get(SCRIPT_REPORT)
+    if not isinstance(report, dict):
+        return None
+    try:
+        text = json.dumps(report)
+    except Exception:
+        return None
+    return text if len(text) <= _MAX_REPORT_CHARS else None
+
+
+def read_report(response: Dict[str, Any]) -> Dict[str, Any]:
+    """The report in a script's response, or {}."""
+    try:
+        report = json.loads(response.get("report") or "{}")
+    except (TypeError, ValueError):
+        return {}
+    return report if isinstance(report, dict) else {}
