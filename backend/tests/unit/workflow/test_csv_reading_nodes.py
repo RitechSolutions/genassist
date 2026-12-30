@@ -60,6 +60,7 @@ def _date_parts(node, df, column="day"):
 
 
 @pytest.mark.parametrize("preprocessing", [None, "adds a column", "renames the date", "writes it as text"])
+@pytest.mark.asyncio
 async def test_a_prediction_reads_a_date_the_way_training_did(tmp_path, monkeypatch, preprocessing):
     output = await _source(tmp_path, NEW)
     assert output["metadata"]["csvReading"]["dates"][0]["order"] == "day_first"
@@ -89,6 +90,7 @@ async def test_a_prediction_reads_a_date_the_way_training_did(tmp_path, monkeypa
         assert [replayed["d_month"][0], replayed["d_day"][0]] == [4, 3]
 
 
+@pytest.mark.asyncio
 async def test_date_features_still_refuse_an_order_nothing_shows(tmp_path):
     content = "day;price\n03/04/2026;1,5\n05/06/2026;2,5\n"
     node = _node(TrainModelNode, "trainModelNode")
@@ -104,6 +106,7 @@ async def test_date_features_still_refuse_an_order_nothing_shows(tmp_path):
     assert _date_parts(node, df)[0]["d_month"].tolist() == [3, 5]
 
 
+@pytest.mark.asyncio
 async def test_a_saved_node_gives_the_same_output_as_before(tmp_path):
     output = await _source(tmp_path, {})
     assert "csvReading" not in output["metadata"]
@@ -113,6 +116,7 @@ async def test_a_saved_node_gives_the_same_output_as_before(tmp_path):
     assert not list(tmp_path.rglob("*.dtypes.json"))
 
 
+@pytest.mark.asyncio
 async def test_a_wrong_setting_fails_the_node_with_the_reason(tmp_path):
     with pytest.raises(AppException) as error:
         await _source(tmp_path, {"csvDateOrder": "year_first"})

@@ -159,6 +159,7 @@ async def test_profile_parquet_by_file_id_uses_the_typed_preview(monkeypatch, tm
 CSV_WITH_DATES = "day;price;city\n03/04/2026;1,5;Köln\n15/04/2026;2,5;Bonn\n".encode("cp1252")
 
 
+@pytest.mark.asyncio
 async def test_csv_settings_are_previewed_with_what_they_did(tmp_path):
     source = tmp_path / "sales.csv"
     source.write_bytes(CSV_WITH_DATES)
@@ -178,6 +179,7 @@ async def test_csv_settings_are_previewed_with_what_they_did(tmp_path):
     assert result["sample_data"][0]["city"] == "Köln"
 
 
+@pytest.mark.asyncio
 async def test_csv_without_settings_is_previewed_as_before(tmp_path):
     source = tmp_path / "sales.csv"
     source.write_text("day;price\n03/04/2026;1,5\n15/04/2026;2,5\n")
@@ -188,6 +190,7 @@ async def test_csv_without_settings_is_previewed_as_before(tmp_path):
     assert result["sample_data"][0] == {"day": "03/04/2026", "price": "1,5"}
 
 
+@pytest.mark.asyncio
 async def test_an_unknown_csv_setting_is_a_400(tmp_path):
     source = tmp_path / "sales.csv"
     source.write_text("a\n1\n")
@@ -198,6 +201,7 @@ async def test_an_unknown_csv_setting_is_a_400(tmp_path):
     assert error.value.status_code == 400
 
 
+@pytest.mark.asyncio
 async def test_a_csv_is_profiled_with_its_settings(tmp_path, monkeypatch):
     source = tmp_path / "sales.csv"
     source.write_bytes(CSV_WITH_DATES)
