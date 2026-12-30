@@ -35,6 +35,28 @@ describe("compareToBaseline", () => {
     );
   });
 
+  it.each([
+    [7, "Much better than baseline"], // 30% lower
+    [7.01, "Better than baseline"],
+    [9, "Better than baseline"], // 10% lower
+    [9.01, "About the same as baseline"],
+    [10.49, "About the same as baseline"],
+    [10.5, "Worse than baseline"], // 5% higher
+  ])("grades regression at the edges agreed in GEN-99: RMSE %s against 10", (rmse, grade) => {
+    expect(compareToBaseline("regression", { rmse }, { rmse: 10 })?.grade).toBe(grade);
+  });
+
+  it.each([
+    [0.9, "Much better than baseline"], // +10 points
+    [0.899, "Better than baseline"],
+    [0.83, "Better than baseline"], // +3 points
+    [0.829, "About the same as baseline"],
+    [0.791, "About the same as baseline"],
+    [0.79, "Worse than baseline"], // -1 point
+  ])("grades classification at the edges agreed in GEN-99: accuracy %s against 0.8", (accuracy, grade) => {
+    expect(compareToBaseline("classification", { accuracy }, { accuracy: 0.8 })?.grade).toBe(grade);
+  });
+
   it("says why the baseline is the average when it fell back to it (GEN-165)", () => {
     const comparison = compareToBaseline(
       "regression",
