@@ -58,6 +58,10 @@ Trains machine learning models on preprocessed data.
 - `validationSplit`: Fraction for validation (0.1-0.5)
 - `pythonCode`: Optional custom training code
 
+With the `workflow.mlRedesign` switch on, a version keeps the rows it was scored on: each
+row's number, its date when the data has one, and the actual and the predicted value.
+`GET /ml-models/{id}/versions/{version_id}/validation-rows` returns them page by page.
+
 ## Workflow Example
 
 ```

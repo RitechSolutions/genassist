@@ -43,6 +43,28 @@ describe("a live version scored by cross-validation", () => {
       "v3 is waiting for review"
     );
   });
+
+  it("isn't used to rule out a candidate whose preparation was learned inside each fold", () => {
+    const perFold = { ...crossValidated.scoring, prepared_per_fold: true };
+    const worse = (scoring: object) => other(3, { mse: 49, rmse: 7, scoring });
+    expect(titles({ training_metrics: crossValidated, other_versions: [worse(perFold)] })).toContain(
+      "v3 is waiting for review"
+    );
+    expect(
+      titles({ training_metrics: { ...crossValidated, scoring: perFold }, other_versions: [worse(perFold)] })
+    ).not.toContain("v3 is waiting for review");
+  });
+
+  it("isn't preferred over a newer version only because its scores were made the older way", () => {
+    const older = other(3, { mse: 24, rmse: 4.9, scoring: crossValidated.scoring });
+    const newer = (scoring: object) => other(4, { mse: 26, rmse: 5.1, scoring });
+    const live = { training_metrics: { mse: 100, rmse: 10 } };
+    const perFold = { ...crossValidated.scoring, prepared_per_fold: true };
+    expect(titles({ ...live, other_versions: [newer(perFold), older] })).toContain("v4 is waiting for review");
+    expect(titles({ ...live, other_versions: [newer(crossValidated.scoring), older] })).toContain(
+      "v3 is waiting for review"
+    );
+  });
 });
 
 describe("formatModelAge", () => {

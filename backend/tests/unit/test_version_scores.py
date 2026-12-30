@@ -16,6 +16,9 @@ from app.services.ml_model_versions import score_note
 from app.services.ml_models import normalize_training_metrics
 from tests.unit.ml_training_fixtures import training_sandbox
 
+# How a run with enough rows and no validation split is scored.
+PER_FOLD = {"method": "cross_validation", "folds": 5, "prepared_per_fold": True}
+
 
 @pytest.fixture(autouse=True)
 def _training_sandbox(monkeypatch, tmp_path):
@@ -83,13 +86,13 @@ async def test_a_run_with_no_validation_split_is_scored_by_cross_validation(tmp_
     result = await _train(tmp_path, _regression_rows(), validationSplit=0)
 
     assert result["validation_samples"] == 0
-    assert result["scoring"] == {"method": "cross_validation", "folds": 5}
+    assert result["scoring"] == PER_FOLD
     assert result["metrics"]["r2_score"] > 0.9
     stored = registered[0]
-    assert stored["scoring"] == {"method": "cross_validation", "folds": 5}
+    assert stored["scoring"] == PER_FOLD
     assert stored["r2_score"] == result["metrics"]["r2_score"]
     assert any("5-fold cross-validation" in warning for warning in result["warnings"])
-    assert result["recipe"]["split"]["scored_by"] == {"method": "cross_validation", "folds": 5}
+    assert result["recipe"]["split"]["scored_by"] == PER_FOLD
 
 
 @pytest.mark.asyncio
@@ -100,8 +103,8 @@ async def test_a_tuned_run_with_no_split_says_its_scores_come_from_the_rows_it_w
         hyperparameterOptimization="random_search", optimizationConfig={"nIter": 2, "cvFolds": 2},
     )
 
-    assert result["scoring"] == {"method": "cross_validation", "folds": 5, "tuned": True}
-    assert registered[0]["scoring"] == {"method": "cross_validation", "folds": 5, "tuned": True}
+    assert result["scoring"] == {**PER_FOLD, "tuned": True}
+    assert registered[0]["scoring"] == {**PER_FOLD, "tuned": True}
     assert any("the same rows its parameters were tuned on" in warning for warning in result["warnings"])
 
 
@@ -116,7 +119,7 @@ async def test_a_classification_run_with_no_split_stores_the_same_kind_of_scores
     )
 
     stored = registered[0]
-    assert stored["scoring"] == {"method": "cross_validation", "folds": 5}
+    assert stored["scoring"] == PER_FOLD
     assert {"accuracy", "precision", "recall", "f1_score"} <= stored.keys()
     assert stored["accuracy"] > 0.8
     assert result["metrics"]["accuracy"] == stored["accuracy"]
@@ -129,7 +132,7 @@ async def test_a_time_based_run_with_no_split_never_scores_a_row_from_later_rows
 
     result = await _train(tmp_path, df, dateColumn="date", splitMethod="time_based", validationSplit=0)
 
-    assert result["scoring"] == {"method": "cross_validation", "folds": 5}
+    assert result["scoring"] == PER_FOLD
     assert registered[0]["r2_score"] > 0.9
 
 
@@ -143,24 +146,23 @@ async def test_too_few_rows_to_cross_validate_leaves_the_version_unscored_with_a
     assert any("too few training rows" in warning for warning in result["warnings"])
 
 
-def test_cross_validation_scores_a_ratio_target_in_real_units():
-    from sklearn.linear_model import LinearRegression
-
+@pytest.mark.asyncio
+async def test_cross_validation_scores_a_ratio_target_in_real_units(tmp_path, registered):
     rng = np.random.default_rng(5)
-    X = pd.DataFrame({"x": rng.uniform(1, 2, size=50)})
-    baseline = pd.Series(rng.uniform(100, 200, size=50))
-    ratio = 0.5 * X["x"]
-    model = LinearRegression().fit(X, ratio)
+    df = pd.DataFrame({"x": rng.uniform(1, 2, size=50), "usual": rng.uniform(100, 200, size=50)})
+    df["target"] = 0.5 * df["x"] * df["usual"]
+    # Not usable as a ratio, so neither trained on nor scored.
+    df.loc[[4, 9], "usual"] = [0, np.nan]
 
-    scored = cross_validation.score_by_cross_validation(
-        model, X, ratio, is_classification=False, random_seed=1, reconstruct_baseline=baseline
+    result = await _train(
+        tmp_path, df, validationSplit=0, featureColumns=["x"],
+        targetTransform={"type": "ratio", "baselineColumn": "usual"},
     )
 
-    # Real units: an MAE in the size of the baseline, not of the ratio.
-    real_target = ratio * baseline
-    assert scored["metrics"]["r2_score"] > 0.99
-    assert scored["metrics"]["mae"] < 0.01 * float(real_target.mean())
-    assert scored["scoring"] == {"method": "cross_validation", "folds": 5}
+    # Real units: an MAE in the size of the target, not of the ratio.
+    assert result["scoring"] == PER_FOLD
+    assert result["metrics"]["r2_score"] > 0.99
+    assert result["metrics"]["mae"] < 0.01 * float(df["target"].mean())
 
 
 class _FailsWithoutEveryClass:
@@ -361,18 +363,6 @@ def test_too_few_dates_is_told_apart_from_failed_folds(gap_days):
     assert scored == {"reason": cross_validation.TOO_FEW_DATES}
 
 
-@pytest.mark.asyncio
-async def test_the_warning_says_that_removed_outliers_and_undated_rows_were_not_scored(tmp_path, registered):
-    df = _regression_rows()
-    df.loc[3, "x"] = 500.0
-    remove = [{"columnName": "x", "strategy": "remove_outliers", "method": "iqr"}]
-
-    result = await _train(tmp_path, df, validationSplit=0, outlierHandling=remove)
-
-    (warning,) = [w for w in result["warnings"] if "cross-validation" in w]
-    assert "removed as outliers weren't scored" in warning
-
-
 def test_fold_count_uses_fewer_folds_for_few_rows():
     assert cross_validation.fold_count(100) == 5
     assert cross_validation.fold_count(6) == 3
@@ -386,12 +376,13 @@ def test_the_scoring_method_is_kept_when_metrics_are_stored():
     assert stored == {"r2_score": 0.9, "scoring": {"method": "cross_validation", "folds": 5}}
 
 
-def test_a_tuned_cross_validation_is_kept_only_as_true():
+@pytest.mark.parametrize("flag", ["tuned", "prepared_per_fold"])
+def test_a_scoring_flag_is_kept_only_as_true(flag):
     assert normalize_training_metrics(
-        {"r2_score": 0.9, "scoring": {"method": "cross_validation", "folds": 5, "tuned": True}}
-    )["scoring"] == {"method": "cross_validation", "folds": 5, "tuned": True}
+        {"r2_score": 0.9, "scoring": {"method": "cross_validation", "folds": 5, flag: True}}
+    )["scoring"] == {"method": "cross_validation", "folds": 5, flag: True}
     assert normalize_training_metrics(
-        {"r2_score": 0.9, "scoring": {"method": "cross_validation", "folds": 5, "tuned": "yes"}}
+        {"r2_score": 0.9, "scoring": {"method": "cross_validation", "folds": 5, flag: "yes"}}
     )["scoring"] == {"method": "cross_validation", "folds": 5}
 
 
@@ -418,6 +409,11 @@ def test_a_scoring_method_with_no_scores_is_not_kept():
             {"r2_score": 0.9, "scoring": {"method": "cross_validation", "folds": 5, "tuned": True}},
             "training",
             "Scored by 5-fold cross-validation, the rows its parameters were tuned on (no validation split)",
+        ),
+        (
+            {"r2_score": 0.9, "scoring": PER_FOLD},
+            "training",
+            "Scored by 5-fold cross-validation, with preparation learned inside each fold (no validation split)",
         ),
         (None, "upload", "Uploaded, not scored"),
         ({}, "training", "Not scored: the training run couldn't score it (its warnings say why)"),

@@ -9,13 +9,13 @@ import uuid
 from contextlib import aclosing
 from decimal import Decimal
 from pathlib import Path
-from typing import Any, Literal, Optional
+from typing import Annotated, Any, Literal, Optional
 from uuid import UUID
 
 import anyio
 import pandas as pd
 import sqlglot
-from fastapi import APIRouter, Body, Depends, File, HTTPException, Request, Response, UploadFile
+from fastapi import APIRouter, Body, Depends, File, HTTPException, Query, Request, Response, UploadFile
 from fastapi_injector import Injected
 from pydantic import BaseModel
 from sqlglot import exp
@@ -42,7 +42,7 @@ from app.modules.integration.database.read_only_sql import (
     read_only_sql_blocked_message,
     validate_read_only_sql,
 )
-from app.modules.workflow.engine.nodes.ml import ml_utils, training_data_storage
+from app.modules.workflow.engine.nodes.ml import ml_utils, training_data_storage, validation_rows
 from app.modules.workflow.engine.nodes.ml.training_file_readers import (
     CSV_SUFFIXES,
     EXCEL_SUFFIXES,
@@ -65,6 +65,7 @@ from app.schemas.ml_model import (
     MLModelRead,
     MLModelUpdate,
     MLModelPromotionRead,
+    MLModelValidationRowsRead,
     MLModelVersionPromote,
     MLModelVersionRead,
     is_in_ml_models_dir,
@@ -275,6 +276,31 @@ async def get_ml_model_version(
         file_name=(await versions.file_names([version]))[version.id],
         user_names=await service.user_names([version.created_by]),
     )
+
+
+@router.get(
+    "/{ml_model_id}/versions/{version_id}/validation-rows",
+    response_model=MLModelValidationRowsRead,
+    dependencies=[Depends(auth), Depends(permissions(P.MlModel.READ))],
+)
+async def get_ml_model_validation_rows(
+    ml_model_id: UUID,
+    version_id: UUID,
+    offset: Annotated[int, Query(ge=0)] = 0,
+    limit: Annotated[int, Query(ge=1, le=10_000)] = 1_000,
+    service: MLModelsService = Injected(MLModelsService),
+    versions: MLModelVersionsService = Injected(MLModelVersionsService),
+):
+    """The rows a version was scored on, with their actual and predicted values. A
+    version trained before they were kept has none."""
+    model = await _model_for_versions(service, ml_model_id)
+    version = await versions.get_version(model.id, version_id)
+    saved = await versions.validation_rows(model.id, version_id)
+    page = {"version_id": version.id, "target_variable": version.target_variable, "offset": offset}
+    if saved is None:
+        return MLModelValidationRowsRead(**page)
+    rows = await asyncio.to_thread(validation_rows.read, saved.data, offset, limit)
+    return MLModelValidationRowsRead(**page, scored_by=saved.scored_by, total=saved.row_count, rows=rows)
 
 
 async def _change_active_version(

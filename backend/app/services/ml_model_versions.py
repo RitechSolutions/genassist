@@ -25,7 +25,7 @@ from app.core.exceptions.error_messages import ErrorKey
 from app.core.exceptions.exception_classes import AppException
 from app.core.utils.json_values import same_json
 from app.core.utils.model_validator import ML_MODELS_DIR, resolve_model_path
-from app.db.models.ml_model import PROMOTION_ACTIONS, MLModel, MLModelPromotion, MLModelVersion
+from app.db.models.ml_model import PROMOTION_ACTIONS, MLModel, MLModelPromotion, MLModelValidationRows, MLModelVersion
 from app.repositories.ml_model_versions import MLModelVersionsRepository
 from app.repositories.ml_models import set_column
 from app.schemas.ml_model import FEATURE_DEFAULTS_PARAM
@@ -117,7 +117,8 @@ def score_note(training_metrics: Optional[dict], source: str) -> Optional[str]:
         method = f"{folds}-fold cross-validation" if isinstance(folds, int) else "cross-validation"
         on_rows = f" on {rows:,} of the training rows" if isinstance(rows, int) else ""
         tuned = ", the rows its parameters were tuned on" if scoring.get("tuned") is True else ""
-        return f"Scored by {method}{on_rows}{tuned} (no validation split)"
+        prepared = ", with preparation learned inside each fold" if scoring.get("prepared_per_fold") is True else ""
+        return f"Scored by {method}{on_rows}{tuned}{prepared} (no validation split)"
     return None
 
 
@@ -434,6 +435,18 @@ class MLModelVersionsService:
         await self.repository.flush()
         await self.repository.retire_candidates_beyond(model_id, OPEN_CANDIDATE_LIMIT)
         return version
+
+    async def save_validation_rows(self, version_id: UUID, rows: Any) -> None:
+        """Keep the rows a version was scored on (validation_rows.SavedRows). In a
+        savepoint: a failure leaves the version as it is."""
+        await self.repository.add_validation_rows(version_id, rows.scored_by, rows.row_count, rows.data)
+
+    async def validation_rows(self, model_id: UUID, version_id: UUID) -> Optional[MLModelValidationRows]:
+        """The rows the version was scored on, or None when none were kept."""
+        return await self.repository.validation_rows_of(await self.repository.get_for_model(model_id, version_id))
+
+    async def delete_validation_rows(self, model_id: UUID) -> None:
+        await self.repository.delete_validation_rows(model_id)
 
     async def retire_candidates_before(self, model_id: UUID, version: MLModelVersion) -> int:
         """Retire the model's candidates older than ``version`` (just promoted):

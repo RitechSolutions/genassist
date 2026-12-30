@@ -184,7 +184,9 @@ export function scoringLabel(scoring: unknown): string | undefined {
     const method = typeof s.folds === "number" ? `${s.folds}-fold cross-validation` : "Cross-validation";
     const onRows = typeof s.rows === "number" ? ` on ${s.rows.toLocaleString("en-US")} of the training rows` : "";
     const tuned = s.tuned === true ? ", the rows its parameters were tuned on" : "";
-    return `${method}${onRows}${tuned} (no validation split)`;
+    // Absent on older scores, whose preparation was learned once from every row.
+    const prepared = s.prepared_per_fold === true ? ", with preparation learned inside each fold" : "";
+    return `${method}${onRows}${tuned}${prepared} (no validation split)`;
   }
   return undefined;
 }

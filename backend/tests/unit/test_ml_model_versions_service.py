@@ -10,6 +10,7 @@ import hashlib
 import os
 import uuid
 from datetime import datetime, timedelta, timezone
+from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
 import pytest
@@ -2137,3 +2138,71 @@ class TestTrueIsNotOne:
                 assert model.active_version_id == version.id
                 served = model.inference_params["feature_defaults"]["a"]
                 assert served == expected and type(served) is type(expected)
+
+
+class TestValidationRows:
+    ROWS = SimpleNamespace(scored_by="validation_split", row_count=2, data=b"PAR1 synthetic")
+
+    async def _scored_model(self, session):
+        service, versions = _services(session)
+        origin = VersionOrigin(source="training", file_sha256="c" * 64)
+        model = await service.create(_create(), training_metrics={"r2": 0.9}, version_origin=origin)
+        await versions.save_validation_rows(model.active_version_id, self.ROWS)
+        await session.commit()
+        return service, versions, model
+
+    @staticmethod
+    async def _count(session):
+        return (await session.execute(sa.text("SELECT count(*) FROM ml_model_validation_rows"))).scalar_one()
+
+    @pytest.mark.asyncio
+    async def test_they_are_read_back_and_never_copied_to_the_audit_log(self, sessions):
+        async with sessions() as session:
+            _, versions, model = await self._scored_model(session)
+            kept = await versions.validation_rows(model.id, model.active_version_id)
+            assert (kept.scored_by, kept.row_count, kept.data) == ("validation_split", 2, b"PAR1 synthetic")
+            logged = "SELECT count(*) FROM audit_log WHERE table_name = 'ml_model_validation_rows'"
+            assert (await session.execute(sa.text(logged))).scalar_one() == 0
+
+    @pytest.mark.asyncio
+    async def test_a_version_made_by_an_edit_has_the_rows_of_the_scores_it_kept(self, sessions):
+        async with sessions() as session:
+            service, versions, model = await self._scored_model(session)
+            await service.update(model.id, MLModelUpdate(inference_params={"rounding": 2}))
+            await session.commit()
+            _, v2 = await _versions(session, model.id)
+            assert (await versions.validation_rows(model.id, v2.id)).data == b"PAR1 synthetic"
+            # Another file, or other scores, isn't what those rows were scored with.
+            other = await versions.record_candidate(
+                model.id, {"training_metrics": {"r2": 0.5}}, VersionOrigin(source="training", file_sha256="c" * 64)
+            )
+            assert await versions.validation_rows(model.id, other.id) is None
+
+    @pytest.mark.asyncio
+    async def test_they_go_when_the_model_is_deleted(self, sessions, monkeypatch):
+        async with sessions() as session:
+            service, _, model = await self._scored_model(session)
+            assert await self._count(session) == 1
+            monkeypatch.setattr(service, "_delete_unused_files", AsyncMock())
+            await service.delete(model.id)
+            await session.commit()
+            assert await self._count(session) == 0
+
+    @pytest.mark.asyncio
+    async def test_they_go_with_a_version_removed_from_the_database(self, sessions):
+        async with sessions() as session:
+            _, _, model = await self._scored_model(session)
+            await session.execute(sa.text("UPDATE ml_models SET active_version_id = NULL"))
+            await session.execute(sa.text("TRUNCATE ml_model_promotions"))
+            await session.execute(sa.text("DELETE FROM ml_model_versions"))
+            assert await self._count(session) == 0
+
+    @pytest.mark.asyncio
+    async def test_a_failed_save_leaves_the_version(self, sessions):
+        async with sessions() as session:
+            service, versions = _services(session)
+            model = await service.create(_create(), training_metrics={"r2": 0.9})
+            with pytest.raises(sa.exc.IntegrityError):
+                await versions.save_validation_rows(uuid.uuid4(), self.ROWS)
+            await session.commit()
+            assert len(await _versions(session, model.id)) == 1

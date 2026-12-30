@@ -244,8 +244,8 @@ def normalize_training_metrics(metrics: Optional[dict]) -> Optional[dict]:
     the baseline scored next to them (GEN-81): its numeric metrics, its
     "method" and "label" text, and the "reason" an average was used (GEN-165).
     Also how the scores were made ("scoring": its "method" and, for
-    cross-validation, its "folds" and the "rows" used when not all), when there
-    are scores.
+    cross-validation, its "folds", the "rows" used when not all, and whether it was
+    "tuned" on those rows and "prepared_per_fold"), when there are scores.
 
     ``None`` stays ``None``; anything else that is not a dict becomes ``{}``.
     """
@@ -269,8 +269,9 @@ def normalize_training_metrics(metrics: Optional[dict]) -> Optional[dict]:
             count = scoring.get(key)
             if isinstance(count, int) and not isinstance(count, bool) and count > 0:
                 kept_scoring[key] = count
-        if scoring.get("tuned") is True:
-            kept_scoring["tuned"] = True
+        for key in ("tuned", "prepared_per_fold"):
+            if scoring.get(key) is True:
+                kept_scoring[key] = True
         clean["scoring"] = kept_scoring
     return clean
 
@@ -830,6 +831,8 @@ class MLModelsService:
         # Soft delete first: is_file_referenced only counts live models, so the deleted
         # model and its own versions no longer keep their files.
         await self.repository.delete(ml_model_id)
+        if self.versions is not None:
+            await self.versions.delete_validation_rows(ml_model_id)
         await self._delete_unused_files(ml_model, versions)
 
     async def _delete_unused_files(self, ml_model: MLModel, versions: list) -> None:

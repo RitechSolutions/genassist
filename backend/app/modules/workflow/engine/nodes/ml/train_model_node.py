@@ -11,6 +11,7 @@ import pickle
 from pathlib import Path
 import re
 import time
+from functools import partial
 from typing import Any, Dict, List, Optional
 from uuid import UUID
 
@@ -58,6 +59,7 @@ from app.modules.workflow.engine.nodes.ml import model_registry
 from app.modules.workflow.engine.nodes.ml import training_checks
 from app.modules.workflow.engine.nodes.ml import training_data_storage
 from app.modules.workflow.engine.nodes.ml import training_progress
+from app.modules.workflow.engine.nodes.ml import validation_rows
 from app.modules.workflow.engine.workflow_state import SAVED_WORKFLOW_ID_KEY
 
 logger = logging.getLogger(__name__)
@@ -906,6 +908,12 @@ class TrainModelNode(BaseNode):
                 baseline_val = None
                 logger.info(f"Using all {len(X_train)} samples for training (no validation split)")
 
+            # The training rows as they are before any preparation step, for
+            # cross-validation to prepare again inside each fold. X, y and
+            # baseline_series keep those values: the steps below work on copies.
+            unprepared_row_ids = X_train[_ROW_ID_COLUMN].to_numpy()
+            preparation_started = time.monotonic()
+
             # Rows a training step leaves out (outlier removal, unusable
             # ratio-target baselines) - told to the user in the result's
             # "warnings" rather than only logged.
@@ -916,16 +924,22 @@ class TrainModelNode(BaseNode):
             # both splits; removal drops training rows only. This must run
             # before imputation/encoding/scaling below since it can change
             # which rows/values those steps see.
-            outlier_rows_removed = 0
+            removal_bounds: Dict[str, tuple] = {}
             if outlier_handling:
-                rows_before_outliers = len(X_train)
                 X_train, y_train, X_val, y_val, baseline_train, baseline_val, outlier_warnings = (
                     self._handle_outliers(
-                        X_train, y_train, X_val, y_val, outlier_handling, baseline_train, baseline_val
+                        X_train, y_train, X_val, y_val, outlier_handling, baseline_train, baseline_val,
+                        removal_bounds,
                     )
                 )
                 dropped_row_warnings.extend(outlier_warnings)
-                outlier_rows_removed = rows_before_outliers - len(X_train)
+            # The training rows removed for their value. One removed for an empty
+            # value isn't among them: a cross-validation fold fills it.
+            outlier_rows = np.zeros(len(unprepared_row_ids), dtype=bool)
+            for column, (low, high) in removal_bounds.items():
+                values = X.loc[unprepared_row_ids, column]
+                outlier_rows |= ((values < low) | (values > high)).to_numpy()
+            outlier_row_ids = unprepared_row_ids[outlier_rows]
 
             # Apply per-column missing-value overrides (drop_column/drop_rows/
             # impute_*). Fill values are computed from the training split
@@ -948,42 +962,19 @@ class TrainModelNode(BaseNode):
             # both splits: X_train having no NaNs doesn't mean X_val doesn't
             # (e.g. a time-based split can put all the missing rows in the
             # "future" validation portion).
-            has_missing = X_train.isnull().any().any() or (
-                X_val is not None and X_val.isnull().any().any()
-            )
             # Told to the user in the result's "warnings": with no Missing
             # Value Handling configured, this fill used to be silent.
             auto_fill_warnings: List[str] = []
             auto_filled_columns: List[str] = []
-            if has_missing:
-                logger.warning("Found missing values in features. Filling with median for numeric and mode for categorical.")
-                for col in X_train.columns:
-                    # Already has a persisted fill from an explicit per-column
-                    # override above - don't recompute/overwrite it here.
-                    if col in missing_value_fills:
-                        continue
-                    missing_count = int(X_train[col].isna().sum()) + (
-                        int(X_val[col].isna().sum()) if X_val is not None else 0
-                    )
-                    if not missing_count:
-                        continue
-                    if X_train[col].dtype in ['int64', 'float64']:
-                        fill_value = X_train[col].median()
-                        fill_kind = "median"
-                    else:
-                        mode_values = X_train[col].mode()
-                        fill_value = mode_values[0] if not mode_values.empty else ''
-                        fill_kind = "most frequent value"
-                    X_train[col].fillna(fill_value, inplace=True)
-                    if X_val is not None:
-                        X_val[col].fillna(fill_value, inplace=True)
-                    missing_value_fills[col] = fill_value
-                    auto_filled_columns.append(str(col))
-                    auto_fill_warnings.append(
-                        f"Column '{col}': {missing_count} empty value(s) filled automatically with the "
-                        f"{fill_kind} ({training_checks.format_value(fill_value)}) of the training data. Set Missing Value Handling "
-                        "for this column to choose how instead."
-                    )
+            for col, missing_count, fill_kind, fill_value in self._fill_remaining_missing(
+                X_train, X_val, missing_value_fills
+            ):
+                auto_filled_columns.append(str(col))
+                auto_fill_warnings.append(
+                    f"Column '{col}': {missing_count} empty value(s) filled automatically with the "
+                    f"{fill_kind} ({training_checks.format_value(fill_value)}) of the training data. Set Missing Value Handling "
+                    "for this column to choose how instead."
+                )
 
             # A "drop_column" missing-value strategy above removes the column
             # from X_train entirely, but feature_columns (saved to metadata
@@ -998,7 +989,7 @@ class TrainModelNode(BaseNode):
             # baseline is zero, missing, not a number or infinite are dropped
             # first from both splits - the ratio would be undefined there, and
             # none of those is usable as a training target. y_val_actual keeps
-            # the real-unit validation target so _evaluate_model can
+            # the real-unit validation target so the evaluation can
             # reconstruct predictions (predicted_ratio * baseline) back to real
             # units before scoring, instead of reporting ratio-scale metrics.
             y_val_actual = None
@@ -1097,90 +1088,19 @@ class TrainModelNode(BaseNode):
                 # class_weight keyed by the user's labels must follow the codes.
                 fit_parameters = training_checks.remap_class_weight(model_parameters, target_classes)
 
-            # Apply per-column encoding overrides (label/ordinal) and note which
-            # columns asked for one-hot without dropping the first category.
-            # Mappings are fit on the training split only, then applied to
-            # validation - see _encode_categoricals. Runs BEFORE feature
-            # engineering so a derived feature can use the encoded numbers
-            # (e.g. size * price with size ordinal-encoded to 0/1/2); before,
-            # those steps saw the raw text and were skipped. One-hot still
-            # runs after, below, since it replaces the source column.
-            X_train, X_val, label_encodings, ordinal_encodings, one_hot_no_drop_columns = (
-                self._encode_categoricals(X_train, X_val, categorical_encoding)
+            # Encode, derive and scale the features, each step fit on the
+            # training split only.
+            X_train, X_val, fitted = self._fit_feature_steps(
+                X_train, X_val, model_type, categorical_encoding, feature_engineering, scaling_method
             )
-            mapped_columns = set(label_encodings) | set(ordinal_encodings)
-
-            # Create derived features - bin edges and normalize/standardize
-            # statistics are fit on the training split only, then applied to
-            # validation - see _engineer_features. Runs before the numeric
-            # column capture below so new numeric features get scaled too.
-            feature_engineering_steps: List[Dict[str, Any]] = []
-            if feature_engineering:
-                X_train, X_val, feature_engineering_steps = self._engineer_features(
-                    X_train, X_val, feature_engineering, label_encodings, ordinal_encodings
-                )
-
-            # Capture the numeric feature columns before one-hot encoding turns
-            # categoricals into dummy columns, so scaling below only touches
-            # genuinely-numeric original features. Label/ordinal codes are
-            # numeric now but were never scaled, so keep them out.
-            numeric_feature_columns = [
-                c for c in X_train.select_dtypes(include=['int64', 'float64']).columns
-                if c not in mapped_columns
-            ]
-
-            # One-hot encode whatever categorical columns are left - columns with
-            # no explicit categoricalEncoding override, plus ones explicitly set
-            # to "one_hot" - using a fitted OneHotEncoder (not pd.get_dummies) and
-            # save the encoder(s) and the raw column names they apply to in model
-            # metadata. Without this, the saved feature_columns list stays at the
-            # original (pre-encoding) names while the model is actually fit on
-            # the expanded dummy columns, which breaks inference for any model
-            # trained with categorical features. Both encoders below are fit on
-            # the training split only; unseen categories at inference/validation
-            # map to all-zeros (handle_unknown="ignore") rather than leaking into
-            # their vocabulary. Columns configured with dropFirst=False are
-            # encoded separately since a single OneHotEncoder can't drop the
-            # first category for some columns and keep it for others.
-            remaining_categorical_columns = X_train.select_dtypes(include=['object']).columns.tolist()
-            no_drop_columns = [c for c in remaining_categorical_columns if c in one_hot_no_drop_columns]
-            categorical_columns = [c for c in remaining_categorical_columns if c not in one_hot_no_drop_columns]
-
-            encoder = None
-            if categorical_columns:
-                logger.info(f"One-hot encoding categorical columns: {categorical_columns}")
-                X_train, X_val, encoder = self._fit_one_hot(X_train, X_val, categorical_columns, drop="first")
-
-            encoder_no_drop = None
-            if no_drop_columns:
-                logger.info(f"One-hot encoding (no drop) categorical columns: {no_drop_columns}")
-                X_train, X_val, encoder_no_drop = self._fit_one_hot(X_train, X_val, no_drop_columns, drop=None)
-
-            # Handle boolean columns
-            boolean_columns = X_train.select_dtypes(include=['bool']).columns
-            if len(boolean_columns) > 0:
-                logger.info(f"Converting boolean columns to int: {list(boolean_columns)}")
-                X_train[boolean_columns] = X_train[boolean_columns].astype(int)
-                if X_val is not None:
-                    X_val[boolean_columns] = X_val[boolean_columns].astype(int)
-
-            # Scale numeric features. As with imputation and one-hot encoding
-            # above, the scaler is fit on the training split only and applied
-            # (not re-fit) to validation, so no validation-distribution
-            # statistics leak into training.
-            resolved_scaling_method = "none"
-            scaler = None
-            if numeric_feature_columns:
-                resolved_scaling_method = (
-                    self._resolve_auto_scaling_method(model_type, X_train, numeric_feature_columns)
-                    if scaling_method == "auto" else scaling_method
-                )
-                if resolved_scaling_method != "none":
-                    scaler = self._fit_scaler(resolved_scaling_method)
-                    X_train[numeric_feature_columns] = scaler.fit_transform(X_train[numeric_feature_columns])
-                    if X_val is not None:
-                        X_val[numeric_feature_columns] = scaler.transform(X_val[numeric_feature_columns])
-            logger.info(f"Scaling method: requested='{scaling_method}', resolved='{resolved_scaling_method}'")
+            label_encodings = fitted["label_encodings"]
+            ordinal_encodings = fitted["ordinal_encodings"]
+            feature_engineering_steps = fitted["feature_engineering_steps"]
+            numeric_feature_columns = fitted["numeric_feature_columns"]
+            encoder, categorical_columns = fitted["encoder"], fitted["categorical_columns"]
+            encoder_no_drop, no_drop_columns = fitted["encoder_no_drop"], fitted["no_drop_columns"]
+            scaler, resolved_scaling_method = fitted["scaler"], fitted["scaling_method"]
+            preparation_seconds = time.monotonic() - preparation_started
 
             # The exact column order the model is actually fit on. label/ordinal
             # encoding above modifies a column's values in place (its position
@@ -1266,14 +1186,16 @@ class TrainModelNode(BaseNode):
                 # One model of the search, which trains several at a time.
                 fit_seconds *= min(1.0, hpo_module.training_cores() / max(search_plan["fits"], 1))
             metrics = {}
+            scored_rows: Optional[validation_rows.Scored] = None
             if X_val is not None and y_val is not None:
                 training_progress.report("evaluating", "Evaluating on the validation split", 85)
-                metrics = self._evaluate_model(
-                    model, X_val,
-                    y_val_actual if y_val_actual is not None else y_val,
-                    is_classification,
-                    reconstruct_baseline=baseline_val if target_transform is not None else None,
+                y_scored = y_val_actual if y_val_actual is not None else y_val
+                y_pred = self._predict_validation(
+                    model, X_val, baseline_val if target_transform is not None else None
                 )
+                # The same scoring as the baseline's, so the two compare exactly.
+                metrics = baselines.score_predictions(y_scored, y_pred, is_classification)
+                scored_rows = validation_rows.Scored(val_row_ids, np.asarray(y_scored), y_pred)
                 logger.info(f"Validation metrics: {metrics}")
 
             # How the scores were made, stored with them so a version says
@@ -1287,23 +1209,54 @@ class TrainModelNode(BaseNode):
                 # left out by a step): score by cross-validation on the
                 # training rows instead, so the version still has scores.
                 training_progress.report("evaluating", "Scoring the model by cross-validation", 85)
+                cv_X = X.loc[unprepared_row_ids, X.columns != _ROW_ID_COLUMN]
+                cv_y = y.loc[unprepared_row_ids]
+                cv_baseline = baseline_series.loc[unprepared_row_ids] if baseline_series is not None else None
+                unknown_class_rows = 0
+                if is_classification:
+                    # The codes the model was fit on. A class whose every row a
+                    # step left out isn't one the model knows.
+                    _, cv_y, _ = training_checks.encode_target_classes(y.loc[train_row_ids], cv_y)
+                    known = (cv_y >= 0).to_numpy()
+                    unknown_class_rows = int((~known).sum())
+                    cv_X, cv_y = cv_X[known], cv_y[known]
                 cv_result = await asyncio.to_thread(
                     self._run_with_core_limit,
                     cross_validation.score_by_cross_validation,
                     model,
-                    X_train,
-                    y_train,
+                    cv_X,
+                    cv_y,
                     is_classification,
                     is_time_based=(split_method == "time_based"),
                     random_seed=random_seed,
-                    reconstruct_baseline=baseline_train if target_transform is not None else None,
-                    row_dates=row_dates.reindex(train_row_ids) if row_dates is not None else None,
+                    prepare_fold=partial(
+                        self._fold_to_score,
+                        cv_X,
+                        cv_y,
+                        cv_baseline,
+                        model_type=model_type,
+                        outlier_handling=outlier_handling,
+                        missing_value_handling=missing_value_handling,
+                        categorical_encoding=categorical_encoding,
+                        feature_engineering=feature_engineering,
+                        scaling_method=scaling_method,
+                        whole_run=fitted,
+                        outliers=cv_X.index.isin(outlier_row_ids),
+                        removed=~cv_X.index.isin(train_row_ids),
+                    ),
+                    usable_rows=np.isin(cv_X.index.to_numpy(), train_row_ids),
+                    row_dates=row_dates.reindex(cv_X.index) if row_dates is not None else None,
                     gap_days=split_gap_days,
-                    fit_seconds=fit_seconds,
+                    # A fold prepares its rows, then fits the model.
+                    fit_seconds=preparation_seconds + fit_seconds,
                     seconds_left=task_deadline.seconds_left(),
                 )
                 if "metrics" in cv_result:
                     metrics = cv_result["metrics"]
+                    held_out = cv_result["scored"]
+                    scored_rows = validation_rows.Scored(
+                        cv_X.index.to_numpy()[held_out["positions"]], held_out["actual"], held_out["predicted"]
+                    )
                     scoring = cv_result["scoring"]
                     if optimization_result is not None:
                         # The search chose the parameters by cross-validation on
@@ -1323,10 +1276,15 @@ class TrainModelNode(BaseNode):
                         scoring_warning += (
                             f" {cv_result['undated_rows']:,} row(s) with no date were left out of the scoring."
                         )
-                    if outlier_rows_removed:
+                    if cv_result["left_out_rows"]:
                         scoring_warning += (
-                            f" The {outlier_rows_removed:,} row(s) removed as outliers weren't scored either, "
-                            "so the scores can look better than on new data."
+                            f" {cv_result['left_out_rows']:,} row(s) that were also removed from training were left out "
+                            "of the scoring, as a later step can't use some of them, so the scores can look better than on new data."
+                        )
+                    if unknown_class_rows:
+                        scoring_warning += (
+                            f" {unknown_class_rows:,} row(s) of a class the model wasn't trained on (every row "
+                            "of it was removed by a step) were left out of the scoring."
                         )
                 else:
                     scoring_warning = (
@@ -1546,6 +1504,12 @@ class TrainModelNode(BaseNode):
                     recipe=training_recipe,
                 )
             )
+            rows_warning = await self._save_validation_rows(
+                scored_rows, scoring, source_rows, target_classes,
+                df, validation_rows.date_column_for(split_method, date_column, feature_engineering),
+            )
+            if rows_warning:
+                registration_warnings = [*registration_warnings, rows_warning]
             if missing_value_fills:
                 auto_fill_warnings.append(
                     "Training-time missing-value fills were stored in the model artifact. They "
@@ -1635,9 +1599,275 @@ class TrainModelNode(BaseNode):
                 ),
             ) from e
 
+    def _fill_remaining_missing(self, X_train, X_val, missing_value_fills) -> List[tuple]:
+        """
+        Fill whatever is still empty with the training split's median (numbers)
+        or most frequent value, in place, and add each fill to
+        missing_value_fills. Columns already in it keep their configured fill.
+
+        Returns (column, empty values in both splits, kind of fill, fill value)
+        per column filled.
+        """
+        filled = []
+        has_missing = X_train.isnull().any().any() or (
+            X_val is not None and X_val.isnull().any().any()
+        )
+        if not has_missing:
+            return filled
+        logger.warning("Found missing values in features. Filling with median for numeric and mode for categorical.")
+        for col in X_train.columns:
+            # Already has a persisted fill from an explicit per-column
+            # override - don't recompute/overwrite it here.
+            if col in missing_value_fills:
+                continue
+            missing_count = int(X_train[col].isna().sum()) + (
+                int(X_val[col].isna().sum()) if X_val is not None else 0
+            )
+            if not missing_count:
+                continue
+            if X_train[col].dtype in ['int64', 'float64']:
+                fill_value = X_train[col].median()
+                fill_kind = "median"
+            else:
+                mode_values = X_train[col].mode()
+                fill_value = mode_values[0] if not mode_values.empty else ''
+                fill_kind = "most frequent value"
+            X_train[col].fillna(fill_value, inplace=True)
+            if X_val is not None:
+                X_val[col].fillna(fill_value, inplace=True)
+            missing_value_fills[col] = fill_value
+            filled.append((col, missing_count, fill_kind, fill_value))
+        return filled
+
+    def _fit_feature_steps(
+        self, X_train, X_val, model_type, categorical_encoding, feature_engineering, scaling_method,
+        whole_run: Optional[Dict[str, Any]] = None,
+    ):
+        """
+        Encode, derive and scale the features: every step is fit on X_train only,
+        then applied to X_val. Runs once for the model that is saved, and once
+        per fold when the model is scored by cross-validation.
+
+        whole_run is what this returned for the saved model, given for a fold: it
+        carries no learned values into the fold, only what the columns are (their
+        categories' names and codes, day/month order and layout), so a fold that
+        misses a category or date can still be prepared for the same model
+        parameters and expressions.
+
+        Returns both splits as the model takes them, and what was fit (for the
+        model's metadata).
+        """
+        # Apply per-column encoding overrides (label/ordinal) and note which
+        # columns asked for one-hot without dropping the first category.
+        # Mappings are fit on the training split only, then applied to
+        # validation - see _encode_categoricals. Runs BEFORE feature
+        # engineering so a derived feature can use the encoded numbers
+        # (e.g. size * price with size ordinal-encoded to 0/1/2); before,
+        # those steps saw the raw text and were skipped. One-hot still
+        # runs after, below, since it replaces the source column.
+        X_train, X_val, label_encodings, ordinal_encodings, one_hot_no_drop_columns = (
+            self._encode_categoricals(
+                X_train, X_val, categorical_encoding, whole_run["label_encodings"] if whole_run else None
+            )
+        )
+        # What a held-out category the fold hasn't seen gets, once the
+        # expressions below have told the categories apart.
+        unseen = {
+            column: ~X_val[column].isin(X_train[column].unique()) for column in label_encodings
+        } if whole_run is not None else {}
+        mapped_columns = set(label_encodings) | set(ordinal_encodings)
+
+        # Create derived features - bin edges and normalize/standardize
+        # statistics are fit on the training split only, then applied to
+        # validation - see _engineer_features. Runs before the numeric
+        # column capture below so new numeric features get scaled too.
+        feature_engineering_steps: List[Dict[str, Any]] = []
+        if feature_engineering:
+            X_train, X_val, feature_engineering_steps = self._engineer_features(
+                X_train, X_val, feature_engineering, label_encodings, ordinal_encodings, whole_run
+            )
+        for column, rows in unseen.items():
+            X_val.loc[rows, column] = -1
+
+        # Capture the numeric feature columns before one-hot encoding turns
+        # categoricals into dummy columns, so scaling below only touches
+        # genuinely-numeric original features. Label/ordinal codes are
+        # numeric now but were never scaled, so keep them out.
+        numeric_feature_columns = [
+            c for c in X_train.select_dtypes(include=['int64', 'float64']).columns
+            if c not in mapped_columns
+        ]
+
+        # One-hot encode whatever categorical columns are left - columns with
+        # no explicit categoricalEncoding override, plus ones explicitly set
+        # to "one_hot" - using a fitted OneHotEncoder (not pd.get_dummies) and
+        # save the encoder(s) and the raw column names they apply to in model
+        # metadata. Without this, the saved feature_columns list stays at the
+        # original (pre-encoding) names while the model is actually fit on
+        # the expanded dummy columns, which breaks inference for any model
+        # trained with categorical features. Both encoders below are fit on
+        # the training split only; unseen categories at inference/validation
+        # map to all-zeros (handle_unknown="ignore") rather than leaking into
+        # their vocabulary. Columns configured with dropFirst=False are
+        # encoded separately since a single OneHotEncoder can't drop the
+        # first category for some columns and keep it for others.
+        remaining_categorical_columns = X_train.select_dtypes(include=['object']).columns.tolist()
+        no_drop_columns = [c for c in remaining_categorical_columns if c in one_hot_no_drop_columns]
+        categorical_columns = [c for c in remaining_categorical_columns if c not in one_hot_no_drop_columns]
+
+        encoder = None
+        if categorical_columns:
+            logger.info(f"One-hot encoding categorical columns: {categorical_columns}")
+            X_train, X_val, encoder = self._fit_one_hot(X_train, X_val, categorical_columns, drop="first")
+
+        encoder_no_drop = None
+        if no_drop_columns:
+            logger.info(f"One-hot encoding (no drop) categorical columns: {no_drop_columns}")
+            X_train, X_val, encoder_no_drop = self._fit_one_hot(X_train, X_val, no_drop_columns, drop=None)
+
+        # Handle boolean columns
+        boolean_columns = X_train.select_dtypes(include=['bool']).columns
+        if len(boolean_columns) > 0:
+            logger.info(f"Converting boolean columns to int: {list(boolean_columns)}")
+            X_train[boolean_columns] = X_train[boolean_columns].astype(int)
+            if X_val is not None:
+                X_val[boolean_columns] = X_val[boolean_columns].astype(int)
+
+        # Scale numeric features. As with imputation and one-hot encoding
+        # above, the scaler is fit on the training split only and applied
+        # (not re-fit) to validation, so no validation-distribution
+        # statistics leak into training.
+        resolved_scaling_method = "none"
+        scaler = None
+        if numeric_feature_columns:
+            resolved_scaling_method = (
+                self._resolve_auto_scaling_method(model_type, X_train, numeric_feature_columns)
+                if scaling_method == "auto" else scaling_method
+            )
+            if resolved_scaling_method != "none":
+                scaler = self._fit_scaler(resolved_scaling_method)
+                X_train[numeric_feature_columns] = scaler.fit_transform(X_train[numeric_feature_columns])
+                if X_val is not None:
+                    X_val[numeric_feature_columns] = scaler.transform(X_val[numeric_feature_columns])
+        logger.info(f"Scaling method: requested='{scaling_method}', resolved='{resolved_scaling_method}'")
+
+        if whole_run is not None:
+            # A column only this fold misses (a category it hasn't seen) is all 0.
+            layout = whole_run["columns"] + [c for c in X_train.columns if c not in whole_run["columns"]]
+            X_train, X_val = (split.reindex(columns=layout, fill_value=0) for split in (X_train, X_val))
+
+        return X_train, X_val, {
+            "columns": list(X_train.columns),
+            "label_encodings": label_encodings,
+            "ordinal_encodings": ordinal_encodings,
+            "feature_engineering_steps": feature_engineering_steps,
+            "numeric_feature_columns": numeric_feature_columns,
+            "encoder": encoder,
+            "categorical_columns": categorical_columns,
+            "encoder_no_drop": encoder_no_drop,
+            "no_drop_columns": no_drop_columns,
+            "scaler": scaler,
+            "scaling_method": resolved_scaling_method,
+        }
+
+    def _fold_to_score(
+        self, X, y, baseline, train_rows, test_rows, *, outliers, removed, **steps
+    ) -> cross_validation.Fold:
+        """One prepared cross-validation fold, see _prepare_fold. When it can't be
+        prepared, rows the saved model was never fit on are left out, as a later
+        step may not take them (a log of a negative number): the fewest of the
+        held-out ones that will do, as each is one row less to score."""
+        train = train_rows[~removed[train_rows]]
+        attempts = [
+            (train_rows, test_rows),
+            (train, test_rows),
+            (train, test_rows[~outliers[test_rows]]),
+            (train, test_rows[~removed[test_rows]]),
+        ]
+        problem: Optional[Exception] = None
+        tried = set()
+        for attempt in attempts:
+            size = (len(attempt[0]), len(attempt[1]))
+            if size in tried:  # nothing more was left out
+                continue
+            tried.add(size)
+            try:
+                fold = self._prepare_fold(X, y, baseline, *attempt, removed=removed, **steps)
+            except Exception as error:
+                problem = error
+                continue
+            fold.left_out_rows += len(test_rows) - len(attempt[1])
+            return fold
+        raise problem
+
+    def _prepare_fold(
+        self, X, y, baseline, train_rows, test_rows, *, model_type, outlier_handling,
+        missing_value_handling, categorical_encoding, feature_engineering, scaling_method,
+        whole_run, removed,
+    ) -> cross_validation.Fold:
+        """
+        One cross-validation fold, prepared as a validation split is: the same
+        steps in the same order, fit on the fold's training rows only. The
+        held-out rows keep their outliers, so they are scored like new data. A
+        row the saved model was never fit on is left out when a later step makes
+        it empty or infinite (counted, for a held-out one).
+
+        X, y and baseline (the ratio target's, or None) hold the rows before any
+        preparation; train_rows and test_rows are positions in them, and
+        removed marks the ones the saved model's own preparation removed.
+        """
+        def rows(values, positions):
+            return values.iloc[positions].reset_index(drop=True)
+
+        X_train, X_test = rows(X, train_rows), rows(X, test_rows)
+        # Carried through the steps that drop rows, as for the saved model.
+        X_train[_ROW_ID_COLUMN], X_test[_ROW_ID_COLUMN] = train_rows, test_rows
+        y_train, y_test = rows(y, train_rows), rows(y, test_rows)
+        baseline_train = rows(baseline, train_rows) if baseline is not None else None
+        baseline_test = rows(baseline, test_rows) if baseline is not None else None
+
+        if outlier_handling:
+            X_train, y_train, X_test, y_test, baseline_train, baseline_test, _ = self._handle_outliers(
+                X_train, y_train, X_test, y_test, outlier_handling, baseline_train, baseline_test
+            )
+        fills: Dict[str, Any] = {}
+        if missing_value_handling:
+            X_train, y_train, X_test, y_test, baseline_train, baseline_test, fills = self._handle_missing_values(
+                X_train, y_train, X_test, y_test, missing_value_handling, baseline_train, baseline_test
+            )
+        self._fill_remaining_missing(X_train, X_test, fills)
+
+        if baseline is not None:
+            baseline_train, keep, _, _ = self._check_ratio_baseline(baseline_train)
+            X_train, y_train, baseline_train = (
+                rows(values, keep.to_numpy()) for values in (X_train, y_train, baseline_train)
+            )
+            y_train = y_train / baseline_train
+            baseline_test, keep, _, _ = self._check_ratio_baseline(baseline_test)
+            X_test, y_test, baseline_test = (
+                rows(values, keep.to_numpy()) for values in (X_test, y_test, baseline_test)
+            )
+
+        train_positions, positions = (split.pop(_ROW_ID_COLUMN).to_numpy() for split in (X_train, X_test))
+        train_removed, test_removed = removed[train_positions], removed[positions]
+        X_train, X_test, _ = self._fit_feature_steps(
+            X_train, X_test, model_type, categorical_encoding, feature_engineering, scaling_method, whole_run
+        )
+
+        def unusable(features, was_removed):
+            return was_removed & ~np.isfinite(features.to_numpy(dtype="float64")).all(axis=1)
+
+        if (drop := unusable(X_train, train_removed)).any():
+            X_train, y_train = rows(X_train, ~drop), rows(y_train, ~drop)
+        if (drop := unusable(X_test, test_removed)).any():
+            X_test, y_test = rows(X_test, ~drop), rows(y_test, ~drop)
+            baseline_test = rows(baseline_test, ~drop) if baseline_test is not None else None
+            positions = positions[~drop]
+        return cross_validation.Fold(X_train, y_train, X_test, y_test, baseline_test, int(drop.sum()), positions)
+
     def _handle_outliers(
         self, X_train, y_train, X_val, y_val, outlier_handling,
-        baseline_train=None, baseline_val=None,
+        baseline_train=None, baseline_val=None, removal_bounds: Optional[Dict[str, tuple]] = None,
     ):
         """
         Cap or remove outliers in numeric feature columns.
@@ -1655,6 +1885,9 @@ class TrainModelNode(BaseNode):
         baseline_train (if given) backs an optional targetTransform ratio
         target - kept row-aligned with X_train through any remove_outliers row
         drops, same as y_train.
+
+        removal_bounds (if given) gets each remove_outliers column's (lower,
+        upper) bounds.
 
         Returns the splits plus a list of user-facing warnings, one per column
         that had training rows removed.
@@ -1689,6 +1922,8 @@ class TrainModelNode(BaseNode):
                 if X_val is not None:
                     X_val[column] = X_val[column].clip(lower_bound, upper_bound)
             elif strategy == "remove_outliers":
+                if removal_bounds is not None:
+                    removal_bounds[column] = (lower_bound, upper_bound)
                 # Rows with an empty value in the column can't be checked
                 # against the bounds and are removed too, as before - but
                 # reported separately, since they aren't outliers.
@@ -1750,7 +1985,7 @@ class TrainModelNode(BaseNode):
         }
         return numeric, keep, reasons, rows
 
-    def _encode_categoricals(self, X_train, X_val, categorical_encoding):
+    def _encode_categoricals(self, X_train, X_val, categorical_encoding, known_label_encodings=None):
         """
         Apply per-column categorical encoding overrides before the default
         one-hot pass that follows this call.
@@ -1758,6 +1993,8 @@ class TrainModelNode(BaseNode):
         - "label": category -> integer code, fit on X_train's categories only;
           an unseen category in X_val maps to -1 rather than leaking a
           validation-only category into the training vocabulary.
+          known_label_encodings (the saved model's, for a cross-validation fold)
+          are used as they are, so a number in an expression keeps its meaning.
         - "ordinal": a fixed, caller-supplied mapping - safe to apply to both
           splits directly since nothing is fit from the data.
         - "one_hot": left as an object column here; it's one-hot encoded by
@@ -1792,8 +2029,10 @@ class TrainModelNode(BaseNode):
             if strategy == "label":
                 categories = X_train[column].astype("category").cat.categories
                 mapping = {category: code for code, category in enumerate(categories)}
+                if known_label_encodings is not None:
+                    mapping = known_label_encodings.get(column, mapping)
                 label_encodings[column] = mapping
-                X_train[column] = X_train[column].map(mapping).astype(int)
+                X_train[column] = X_train[column].map(mapping).fillna(-1).astype(int)
                 if X_val is not None:
                     X_val[column] = X_val[column].map(mapping).fillna(-1).astype(int)
 
@@ -1951,21 +2190,20 @@ class TrainModelNode(BaseNode):
         """fillna without pandas' "Downcasting object dtype arrays" FutureWarning.
 
         On an object column, fillna silently downcasts the result (e.g. to
-        int) and warns that this will stop in a future version. Opting in to
-        the future behavior and inferring the dtype explicitly gives the same
-        result today without the warning, and keeps working after pandas
-        changes the default.
+        int) and warns that this will stop in a future version. Setting the
+        values and inferring the dtype explicitly gives the same result today
+        without the warning, and keeps working after pandas changes the default.
+        Pandas' option for this isn't used: it applies to the whole process, and
+        folds are prepared in a worker thread while other runs go on.
         """
-        try:
-            with pd.option_context("future.no_silent_downcasting", True):
-                filled = series.fillna(fill_value)
-        except (KeyError, AttributeError):
-            # pandas < 2.2 has no such option (and doesn't warn either).
-            filled = series.fillna(fill_value)
+        if series.dtype != object or fill_value is None:
+            return series.fillna(fill_value)
+        filled = series.copy()
+        filled[filled.isna()] = fill_value
         return filled.infer_objects()
 
     def _engineer_features(
-        self, X_train, X_val, feature_engineering, label_encodings=None, ordinal_encodings=None
+        self, X_train, X_val, feature_engineering, label_encodings=None, ordinal_encodings=None, whole_run=None
     ):
         """
         Create derived features from existing columns.
@@ -1986,8 +2224,16 @@ class TrainModelNode(BaseNode):
         label_encodings/ordinal_encodings are the mappings already applied to
         those columns - a Custom Expression comparing one to text has the text
         translated to its code (see translate_category_literals).
+
+        whole_run: see _fit_feature_steps.
         """
         steps: List[Dict[str, Any]] = []
+        day_first_by_feature: Dict[str, bool] = {}
+        if whole_run is not None:
+            day_first_by_feature = {
+                step["new_col"]: step["day_first"]
+                for step in whole_run["feature_engineering_steps"] if step["strategy"] == "datetime_features"
+            }
 
         for item in feature_engineering:
             strategy = item.get("strategy")
@@ -2137,7 +2383,9 @@ class TrainModelNode(BaseNode):
                 steps.append(step)
 
             elif strategy == "datetime_features":
-                X_train, X_val, step = self._apply_datetime_features(X_train, X_val, item, label_encodings, ordinal_encodings)
+                X_train, X_val, step = self._apply_datetime_features(
+                    X_train, X_val, item, label_encodings, ordinal_encodings, day_first_by_feature.get(new_col)
+                )
                 steps.append(step)
 
         return X_train, X_val, steps
@@ -2163,7 +2411,9 @@ class TrainModelNode(BaseNode):
             if unknown:
                 fail(f"unknown part(s) {unknown} - choose from {', '.join(ml_utils.DATETIME_PARTS)}")
 
-    def _apply_datetime_features(self, X_train, X_val, item, label_encodings=None, ordinal_encodings=None):
+    def _apply_datetime_features(
+        self, X_train, X_val, item, label_encodings=None, ordinal_encodings=None, day_first: Optional[bool] = None
+    ):
         """Date-Time Features: calendar parts of one date/time column.
 
         Nothing is fitted - each part is read from the row's own date - so
@@ -2173,6 +2423,9 @@ class TrainModelNode(BaseNode):
         what the model trains on (one-hot encoding raw timestamps would make a
         column per distinct value), but it is still collected as a raw input
         at inference, where the same parts are recomputed.
+
+        day_first: the column's day/month order when it is already known (a fold
+        may hold too few dates to tell).
         """
         column = item.get("datetimeColumn")
         new_col = item.get("newColumnName")
@@ -2194,7 +2447,11 @@ class TrainModelNode(BaseNode):
         # One day/month order for the whole column (both splits), saved with
         # the step so prediction reads values like 01/02/2024 the same way.
         all_values = pd.concat([split[column] for split in splits.values() if split is not None])
-        date_order = ml_utils.numeric_date_order(all_values)
+        date_order = (
+            ml_utils.numeric_date_order(all_values)
+            if day_first is None
+            else {"order": "day_first" if day_first else "month_first"}
+        )
         if date_order["order"] == "mixed":
             fail(
                 f"'{column}' mixes day-first and month-first dates, e.g. "
@@ -2948,34 +3205,43 @@ class TrainModelNode(BaseNode):
         # A training row without a date is kept: it was never in the gap.
         return (train_dates.isna() | (train_dates < cutoff)).to_numpy()
 
-    def _evaluate_model(
-        self, model, X_val: pd.DataFrame, y_val: pd.Series, is_classification: bool,
-        reconstruct_baseline: Optional[pd.Series] = None,
-    ) -> Dict[str, Any]:
-        """
-        Evaluate model performance on validation data.
-
-        Args:
-            model: Trained model
-            X_val: Validation features
-            y_val: Validation target. When reconstruct_baseline is given, this
-                        must be the real-unit target (not the ratio the model
-                        was actually fit on).
-            is_classification: Whether this is a classification task
-            reconstruct_baseline: If the model was fit on a ratio target
-                        (targetTransform), the per-row baseline to multiply
-                        predictions by before scoring, so metrics land in the
-                        target's real units instead of ratio units.
-
-        Returns:
-            Dictionary with evaluation metrics
-        """
-        y_pred = model.predict(X_val)
+    @staticmethod
+    def _predict_validation(model, X_val: pd.DataFrame, reconstruct_baseline: Optional[pd.Series] = None) -> np.ndarray:
+        """The model's predictions for the validation rows. If the model was fit on
+        a ratio target (targetTransform), reconstruct_baseline is the per-row
+        baseline that brings them to the target's real units, so the scores and
+        the saved rows are in those units, not in ratios."""
+        y_pred = np.asarray(model.predict(X_val))
         if reconstruct_baseline is not None:
             y_pred = y_pred * reconstruct_baseline.values
+        return y_pred
 
-        # The same scoring as the baseline's, so the two compare exactly.
-        return baselines.score_predictions(y_val, y_pred, is_classification)
+    async def _save_validation_rows(
+        self, scored: Optional[validation_rows.Scored], scoring: Optional[Dict[str, Any]],
+        source_rows: pd.Series, target_classes: Optional[List[Any]], df: pd.DataFrame, date_column: Optional[str],
+    ) -> Optional[str]:
+        """Keep the rows this run's version was scored on, with the version. Never
+        fails the training: returns the warning when they couldn't be saved."""
+        version = getattr(self, "_registered_version", None)
+        if scored is None or not version or not await _ml_redesign_on():
+            return None
+        try:
+            from app.dependencies.injector import injector
+            from app.services.ml_model_versions import MLModelVersionsService
+
+            rows = await asyncio.to_thread(
+                validation_rows.build, scored, scoring["method"], source_rows,
+                df[date_column] if date_column in df.columns else None, target_classes,
+            )
+            await injector.get(MLModelVersionsService).save_validation_rows(UUID(version["version_id"]), rows)
+        except Exception as e:
+            # Only the kind of error: its text can quote the rows.
+            logger.error("Could not save the validation rows of version %s: %s", version["version_id"], type(e).__name__)
+            return (
+                f"The actual and predicted values of v{version['version_number']}'s validation rows could not be "
+                "saved. The version and its scores were saved."
+            )
+        return None
 
     async def _save_model(
         self,
