@@ -3,14 +3,14 @@ from typing import Iterable, List, Optional
 from uuid import UUID
 
 from injector import inject
-from sqlalchemy import and_, func, or_, update
+from sqlalchemy import and_, delete, func, insert, or_, update
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.future import select
 
 from app.core.exceptions.error_messages import ErrorKey
 from app.core.exceptions.exception_classes import AppException
 from app.db.models.file import FileModel
-from app.db.models.ml_model import MLModel, MLModelPromotion, MLModelVersion
+from app.db.models.ml_model import MLModel, MLModelPromotion, MLModelValidationRows, MLModelVersion
 from app.db.models.ml_model_pipeline import MLModelPipelineRun, PipelineRunStatus
 from app.db.models.workflow import WorkflowModel
 from app.repositories.db_repository import DbRepository
@@ -69,6 +69,48 @@ class MLModelVersionsRepository(DbRepository[MLModelVersion]):
         if version is None:
             raise AppException(error_key=ErrorKey.ML_MODEL_VERSION_NOT_FOUND, status_code=404)
         return version
+
+    async def add_validation_rows(self, version_id: UUID, scored_by: str, row_count: int, data: bytes) -> None:
+        """A plain INSERT: adding an object would copy the rows into the audit log,
+        where they would outlive the version."""
+        async with self.db.begin_nested():
+            await self.db.execute(
+                insert(MLModelValidationRows).values(
+                    version_id=version_id, scored_by=scored_by, row_count=row_count, data=data
+                )
+            )
+
+    async def validation_rows_of(self, version: MLModelVersion) -> Optional[MLModelValidationRows]:
+        """The rows the version was scored on. A version made by an edit keeps the
+        file and the scores of an earlier one, so it has that one's rows."""
+        own = MLModelVersion.id == version.id
+        same = (
+            and_(
+                MLModelVersion.model_id == version.model_id,
+                MLModelVersion.file_sha256 == version.file_sha256,
+                MLModelVersion.training_metrics == version.training_metrics,
+            )
+            if version.file_sha256 and version.training_metrics
+            else own
+        )
+        result = await self.db.execute(
+            select(MLModelValidationRows)
+            .join(MLModelVersion, MLModelVersion.id == MLModelValidationRows.version_id)
+            .where(or_(own, same))
+            .order_by(own.desc(), MLModelVersion.version_number.desc())
+            .limit(1)
+        )
+        return result.scalars().first()
+
+    async def delete_validation_rows(self, model_id: UUID) -> None:
+        """Remove the rows of all the model's versions. Really deleted, not marked:
+        they hold values of the training data."""
+        versions = select(MLModelVersion.id).where(MLModelVersion.model_id == model_id)
+        await self.db.execute(
+            delete(MLModelValidationRows)
+            .where(MLModelValidationRows.version_id.in_(versions))
+            .execution_options(synchronize_session=False)
+        )
 
     async def list_for_model(self, model_id: UUID) -> List[MLModelVersion]:
         """The model's versions, newest first."""

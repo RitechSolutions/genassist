@@ -67,6 +67,8 @@ class Fold:
     baseline_test: Optional[pd.Series] = None
     # Held-out rows left out because a preparation step can't take them.
     left_out_rows: int = 0
+    # The held-out rows' positions in the data that was split; test_rows when None.
+    positions: Optional[np.ndarray] = None
 
 
 def _splitter(
@@ -197,7 +199,8 @@ def score_by_cross_validation(
         "prepared_per_fold" with prepare_fold},
         "undated_rows": the rows the model was fit on that were left out for
         having no date, "left_out_rows": the held-out rows a preparation step
-        couldn't take}, or {"reason": why
+        couldn't take, "scored": the pooled predictions behind the metrics, with
+        each one's position in X}, or {"reason": why
         there are no scores}. A fold that fails (for example, its training rows
         miss a class the model needs, or a step can't be fit on them) is left
         out; fewer than 2 folds scored gives no scores.
@@ -232,6 +235,7 @@ def score_by_cross_validation(
 
     targets: list[np.ndarray] = []
     predictions: list[np.ndarray] = []
+    positions: list[np.ndarray] = []
     left_out_rows = 0
     started = time.monotonic()
     budget = TIME_BUDGET_SECONDS
@@ -287,13 +291,15 @@ def score_by_cross_validation(
         seconds_per_row = (time.monotonic() - fold_started) / len(train_index)
         targets.append(np.asarray(data.y_test))
         predictions.append(fold_predictions)
+        positions.append(test_rows if data.positions is None else np.asarray(data.positions))
         left_out_rows += data.left_out_rows
     if len(targets) < 2:
         logger.warning("Fewer than 2 cross-validation folds could be scored; the model is not scored")
         return {"reason": OUT_OF_TIME if out_of_time else FOLDS_FAILED}
 
     try:
-        metrics = baselines.score_predictions(np.concatenate(targets), np.concatenate(predictions), is_classification)
+        actual, predicted = np.concatenate(targets), np.concatenate(predictions)
+        metrics = baselines.score_predictions(actual, predicted, is_classification)
     except Exception as score_error:
         logger.warning(f"Could not score the cross-validation predictions: {score_error}")
         return {"reason": FOLDS_FAILED}
@@ -302,4 +308,10 @@ def score_by_cross_validation(
         scoring["rows"] = len(kept)
     if prepare_fold is not None:
         scoring["prepared_per_fold"] = True
-    return {"metrics": metrics, "scoring": scoring, "undated_rows": undated_rows, "left_out_rows": left_out_rows}
+    return {
+        "metrics": metrics,
+        "scoring": scoring,
+        "undated_rows": undated_rows,
+        "left_out_rows": left_out_rows,
+        "scored": {"positions": np.concatenate(positions), "actual": actual, "predicted": predicted},
+    }

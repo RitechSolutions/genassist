@@ -4,7 +4,7 @@ from typing import Optional
 
 from sqlalchemy import Enum as SQLEnum
 from sqlalchemy import DDL, event
-from sqlalchemy import CheckConstraint, ForeignKey, Index, Integer, String, Text, UniqueConstraint
+from sqlalchemy import CheckConstraint, ForeignKey, Index, Integer, LargeBinary, String, Text, UniqueConstraint
 from sqlalchemy.dialects.postgresql import ARRAY, JSONB, UUID
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
@@ -117,6 +117,22 @@ class MLModelVersion(Base):
     recipe: Mapped[Optional[dict]] = mapped_column(JSONB, nullable=True)
 
     model = relationship("MLModel", back_populates="versions", foreign_keys=[model_id])
+
+
+class MLModelValidationRows(Base):
+    """The rows a version was scored on, with their actual and predicted values, as
+    one Parquet value (see validation_rows.py). Kept out of ml_model_versions, so
+    reading a version doesn't load them, and out of File Manager, so only someone who
+    can read the model can read them."""
+
+    __tablename__ = "ml_model_validation_rows"
+
+    version_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("ml_model_versions.id", ondelete="CASCADE"), nullable=False, unique=True
+    )
+    scored_by: Mapped[str] = mapped_column(String(32), nullable=False)
+    row_count: Mapped[int] = mapped_column(Integer, nullable=False)
+    data: Mapped[bytes] = mapped_column(LargeBinary, nullable=False)
 
 
 # promote, roll_back and automatic are made by Promote, Roll back and the

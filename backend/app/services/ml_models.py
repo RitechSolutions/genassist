@@ -831,6 +831,8 @@ class MLModelsService:
         # Soft delete first: is_file_referenced only counts live models, so the deleted
         # model and its own versions no longer keep their files.
         await self.repository.delete(ml_model_id)
+        if self.versions is not None:
+            await self.versions.delete_validation_rows(ml_model_id)
         await self._delete_unused_files(ml_model, versions)
 
     async def _delete_unused_files(self, ml_model: MLModel, versions: list) -> None:

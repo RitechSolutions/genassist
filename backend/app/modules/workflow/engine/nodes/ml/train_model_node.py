@@ -59,6 +59,7 @@ from app.modules.workflow.engine.nodes.ml import model_registry
 from app.modules.workflow.engine.nodes.ml import training_checks
 from app.modules.workflow.engine.nodes.ml import training_data_storage
 from app.modules.workflow.engine.nodes.ml import training_progress
+from app.modules.workflow.engine.nodes.ml import validation_rows
 from app.modules.workflow.engine.workflow_state import SAVED_WORKFLOW_ID_KEY
 
 logger = logging.getLogger(__name__)
@@ -988,7 +989,7 @@ class TrainModelNode(BaseNode):
             # baseline is zero, missing, not a number or infinite are dropped
             # first from both splits - the ratio would be undefined there, and
             # none of those is usable as a training target. y_val_actual keeps
-            # the real-unit validation target so _evaluate_model can
+            # the real-unit validation target so the evaluation can
             # reconstruct predictions (predicted_ratio * baseline) back to real
             # units before scoring, instead of reporting ratio-scale metrics.
             y_val_actual = None
@@ -1185,14 +1186,16 @@ class TrainModelNode(BaseNode):
                 # One model of the search, which trains several at a time.
                 fit_seconds *= min(1.0, hpo_module.training_cores() / max(search_plan["fits"], 1))
             metrics = {}
+            scored_rows: Optional[validation_rows.Scored] = None
             if X_val is not None and y_val is not None:
                 training_progress.report("evaluating", "Evaluating on the validation split", 85)
-                metrics = self._evaluate_model(
-                    model, X_val,
-                    y_val_actual if y_val_actual is not None else y_val,
-                    is_classification,
-                    reconstruct_baseline=baseline_val if target_transform is not None else None,
+                y_scored = y_val_actual if y_val_actual is not None else y_val
+                y_pred = self._predict_validation(
+                    model, X_val, baseline_val if target_transform is not None else None
                 )
+                # The same scoring as the baseline's, so the two compare exactly.
+                metrics = baselines.score_predictions(y_scored, y_pred, is_classification)
+                scored_rows = validation_rows.Scored(val_row_ids, np.asarray(y_scored), y_pred)
                 logger.info(f"Validation metrics: {metrics}")
 
             # How the scores were made, stored with them so a version says
@@ -1250,6 +1253,10 @@ class TrainModelNode(BaseNode):
                 )
                 if "metrics" in cv_result:
                     metrics = cv_result["metrics"]
+                    held_out = cv_result["scored"]
+                    scored_rows = validation_rows.Scored(
+                        cv_X.index.to_numpy()[held_out["positions"]], held_out["actual"], held_out["predicted"]
+                    )
                     scoring = cv_result["scoring"]
                     if optimization_result is not None:
                         # The search chose the parameters by cross-validation on
@@ -1497,6 +1504,12 @@ class TrainModelNode(BaseNode):
                     recipe=training_recipe,
                 )
             )
+            rows_warning = await self._save_validation_rows(
+                scored_rows, scoring, source_rows, target_classes,
+                df, validation_rows.date_column_for(split_method, date_column, feature_engineering),
+            )
+            if rows_warning:
+                registration_warnings = [*registration_warnings, rows_warning]
             if missing_value_fills:
                 auto_fill_warnings.append(
                     "Training-time missing-value fills were stored in the model artifact. They "
@@ -1835,9 +1848,8 @@ class TrainModelNode(BaseNode):
                 rows(values, keep.to_numpy()) for values in (X_test, y_test, baseline_test)
             )
 
-        train_removed, test_removed = (
-            removed[split.pop(_ROW_ID_COLUMN).to_numpy()] for split in (X_train, X_test)
-        )
+        train_positions, positions = (split.pop(_ROW_ID_COLUMN).to_numpy() for split in (X_train, X_test))
+        train_removed, test_removed = removed[train_positions], removed[positions]
         X_train, X_test, _ = self._fit_feature_steps(
             X_train, X_test, model_type, categorical_encoding, feature_engineering, scaling_method, whole_run
         )
@@ -1850,7 +1862,8 @@ class TrainModelNode(BaseNode):
         if (drop := unusable(X_test, test_removed)).any():
             X_test, y_test = rows(X_test, ~drop), rows(y_test, ~drop)
             baseline_test = rows(baseline_test, ~drop) if baseline_test is not None else None
-        return cross_validation.Fold(X_train, y_train, X_test, y_test, baseline_test, int(drop.sum()))
+            positions = positions[~drop]
+        return cross_validation.Fold(X_train, y_train, X_test, y_test, baseline_test, int(drop.sum()), positions)
 
     def _handle_outliers(
         self, X_train, y_train, X_val, y_val, outlier_handling,
@@ -3192,34 +3205,43 @@ class TrainModelNode(BaseNode):
         # A training row without a date is kept: it was never in the gap.
         return (train_dates.isna() | (train_dates < cutoff)).to_numpy()
 
-    def _evaluate_model(
-        self, model, X_val: pd.DataFrame, y_val: pd.Series, is_classification: bool,
-        reconstruct_baseline: Optional[pd.Series] = None,
-    ) -> Dict[str, Any]:
-        """
-        Evaluate model performance on validation data.
-
-        Args:
-            model: Trained model
-            X_val: Validation features
-            y_val: Validation target. When reconstruct_baseline is given, this
-                        must be the real-unit target (not the ratio the model
-                        was actually fit on).
-            is_classification: Whether this is a classification task
-            reconstruct_baseline: If the model was fit on a ratio target
-                        (targetTransform), the per-row baseline to multiply
-                        predictions by before scoring, so metrics land in the
-                        target's real units instead of ratio units.
-
-        Returns:
-            Dictionary with evaluation metrics
-        """
-        y_pred = model.predict(X_val)
+    @staticmethod
+    def _predict_validation(model, X_val: pd.DataFrame, reconstruct_baseline: Optional[pd.Series] = None) -> np.ndarray:
+        """The model's predictions for the validation rows. If the model was fit on
+        a ratio target (targetTransform), reconstruct_baseline is the per-row
+        baseline that brings them to the target's real units, so the scores and
+        the saved rows are in those units, not in ratios."""
+        y_pred = np.asarray(model.predict(X_val))
         if reconstruct_baseline is not None:
             y_pred = y_pred * reconstruct_baseline.values
+        return y_pred
 
-        # The same scoring as the baseline's, so the two compare exactly.
-        return baselines.score_predictions(y_val, y_pred, is_classification)
+    async def _save_validation_rows(
+        self, scored: Optional[validation_rows.Scored], scoring: Optional[Dict[str, Any]],
+        source_rows: pd.Series, target_classes: Optional[List[Any]], df: pd.DataFrame, date_column: Optional[str],
+    ) -> Optional[str]:
+        """Keep the rows this run's version was scored on, with the version. Never
+        fails the training: returns the warning when they couldn't be saved."""
+        version = getattr(self, "_registered_version", None)
+        if scored is None or not version or not await _ml_redesign_on():
+            return None
+        try:
+            from app.dependencies.injector import injector
+            from app.services.ml_model_versions import MLModelVersionsService
+
+            rows = await asyncio.to_thread(
+                validation_rows.build, scored, scoring["method"], source_rows,
+                df[date_column] if date_column in df.columns else None, target_classes,
+            )
+            await injector.get(MLModelVersionsService).save_validation_rows(UUID(version["version_id"]), rows)
+        except Exception as e:
+            # Only the kind of error: its text can quote the rows.
+            logger.error("Could not save the validation rows of version %s: %s", version["version_id"], type(e).__name__)
+            return (
+                f"The actual and predicted values of v{version['version_number']}'s validation rows could not be "
+                "saved. The version and its scores were saved."
+            )
+        return None
 
     async def _save_model(
         self,

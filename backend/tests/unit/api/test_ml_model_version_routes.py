@@ -9,12 +9,21 @@ import uuid
 from datetime import datetime, timezone
 from types import SimpleNamespace
 
+import numpy as np
+import pandas as pd
 import pytest
 
-from app.api.v1.routes.ml_models import get_ml_model, get_ml_model_version, list_ml_model_versions
+from app.api.v1.routes.ml_models import (
+    get_ml_model,
+    get_ml_model_validation_rows,
+    get_ml_model_version,
+    list_ml_model_versions,
+    router,
+)
 from app.core.exceptions.error_messages import ErrorKey
 from app.core.exceptions.exception_classes import AppException
 from app.core.utils.model_validator import ML_MODELS_DIR
+from app.modules.workflow.engine.nodes.ml import validation_rows
 from app.schemas.ml_model import MLModelRead, MLModelUpdate
 from app.services.ml_model_versions import VersionOrigin
 from tests.unit.test_ml_model_versions_service import (  # noqa: F401  (fixtures)
@@ -453,3 +462,35 @@ async def test_a_removed_creator_keeps_their_name(sessions, removal):
 
     assert (read.created_by_name, read.updated_by_name) == (name, name)
     assert [v.created_by_name for v in listed] == [name, name]
+
+
+@pytest.mark.asyncio
+async def test_reads_the_rows_a_version_was_scored_on_a_page_at_a_time(sessions):
+    scored = validation_rows.Scored(np.arange(5), np.arange(5.0), np.arange(5.0) + 0.5)
+    rows = validation_rows.build(scored, "cross_validation", pd.Series(np.arange(1, 6)), None, None)
+    async with sessions() as session:
+        service, versions, model = await _model_with_two_versions(session)
+        v2, v1 = await list_ml_model_versions(model.id, service=service, versions=versions)
+        none = await get_ml_model_validation_rows(model.id, v2.id, 0, 1000, service=service, versions=versions)
+        await versions.save_validation_rows(v1.id, rows)
+        await session.commit()
+        page = await get_ml_model_validation_rows(model.id, v1.id, 3, 10, service=service, versions=versions)
+        with pytest.raises(AppException) as other_model:
+            await get_ml_model_validation_rows(uuid.uuid4(), v1.id, 0, 10, service=service, versions=versions)
+
+    assert (none.scored_by, none.total, none.rows) == (None, 0, [])
+    assert (page.scored_by, page.total, page.offset, page.target_variable) == ("cross_validation", 5, 3, "y")
+    assert [r.model_dump() for r in page.rows] == [
+        {"row": 4, "date": None, "actual": 3.0, "predicted": 3.5},
+        {"row": 5, "date": None, "actual": 4.0, "predicted": 4.5},
+    ]
+    assert other_model.value.status_code == 404
+
+
+def test_the_rows_need_the_same_permission_as_the_model():
+    routes = {route.path: route for route in router.routes if "GET" in route.methods}
+    needed = lambda path: [getattr(d.dependency, "__qualname__", "") for d in routes[path].dependencies]  # noqa: E731
+    rows, version = (needed(p) for p in (
+        "/{ml_model_id}/versions/{version_id}/validation-rows", "/{ml_model_id}/versions/{version_id}"
+    ))
+    assert len(rows) == 2 and rows == version

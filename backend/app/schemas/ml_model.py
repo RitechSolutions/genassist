@@ -1,7 +1,7 @@
 import os
 from uuid import UUID
 from pydantic import BaseModel, ConfigDict, Field, field_validator
-from typing import Literal, Optional
+from typing import Literal, Optional, Union
 from datetime import datetime
 from enum import Enum
 from math import isfinite
@@ -195,6 +195,30 @@ class MLModelFileDetails(BaseModel):
     unreadable: list[Literal["target_variable", "model_type"]] = Field(
         default_factory=list, description="The details the file doesn't say, for the person to enter."
     )
+
+
+class ValidationRow(BaseModel):
+    """One row a version was scored on."""
+
+    row: int = Field(description="The row's number in the data the Train Model node received; the first data row is 1.")
+    date: Optional[str] = Field(default=None, description="The row's date, when the data has a date column.")
+    actual: Optional[Union[bool, int, float, str]] = None
+    predicted: Optional[Union[bool, int, float, str]] = None
+
+
+class MLModelValidationRowsRead(BaseModel):
+    """A page of the rows a version was scored on, in the order of the data."""
+
+    version_id: UUID
+    target_variable: str
+    scored_by: Optional[Literal["validation_split", "cross_validation"]] = Field(
+        default=None,
+        description="cross_validation: each row was predicted by a model that was not trained on it, not by this "
+        "version's own model. Null when no rows were kept.",
+    )
+    total: int = 0
+    offset: int = 0
+    rows: list[ValidationRow] = []
 
 
 class MLModelVersionRead(BaseModel):
