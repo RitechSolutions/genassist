@@ -10,6 +10,7 @@ import { usePermissions } from "@/context/PermissionContext";
 import { formatDateTime } from "@/helpers/utils";
 import type { MLModel } from "@/interfaces/ml-model.interface";
 import { modelTypeLabel } from "@/views/MLModels/helpers/modelTypes";
+import { scoreNextToBaseline } from "../helpers/baselineGrade";
 import { attentionRank, describeModelAge, ModelEvaluation } from "../helpers/modelAttention";
 import { isCrossValidated } from "../helpers/mlModelEvaluation";
 import { BaselineGradeBadge } from "./BaselineGradeBadge";
@@ -98,6 +99,7 @@ export const ModelEvaluationsTable: React.FC<Props> = ({
 
 function EvaluationCells({ evaluation }: { evaluation: ModelEvaluation }) {
   const { liveVersion, comparison, baseline, trainedAt, attention } = evaluation;
+  const scores = scoreNextToBaseline(evaluation.taskType, evaluation.metrics, baseline);
   return (
     <>
       <td className="px-6 py-4">
@@ -111,6 +113,11 @@ function EvaluationCells({ evaluation }: { evaluation: ModelEvaluation }) {
         {liveVersion !== null ? (
           <>
             <BaselineGradeBadge comparison={comparison} hasBaseline={!!baseline} />
+            {scores && (
+              <div className="mt-1 whitespace-nowrap" data-testid="evaluation-scores">
+                {scores}
+              </div>
+            )}
             {comparison && (
               <div className="mt-1 text-xs text-muted-foreground">
                 {comparison.text} ({comparison.baselineLabel})

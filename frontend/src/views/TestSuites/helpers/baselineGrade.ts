@@ -85,6 +85,25 @@ export function compareToBaseline(
   return null;
 }
 
+/** The score compareToBaseline grades by, next to the baseline's on the same rows
+ * (GEN-166), e.g. "RMSE 3.12 · baseline 5.03". Null when either has no such score. */
+export function scoreNextToBaseline(
+  taskType: MLTaskType | null,
+  metrics: ModelMetrics,
+  baseline: BaselineMetrics | undefined
+): string | null {
+  if (!taskType || !baseline) return null;
+  const [label, metric] = taskType === "regression" ? (["RMSE", "rmse"] as const) : (["Accuracy", "accuracy"] as const);
+  const model = metrics[metric];
+  const naive = baseline[metric];
+  if (model === undefined || naive === undefined) return null;
+  // Scores under 1 get 4 decimals, or enough for 3 digits of the smaller one, so tiny errors don't read as 0.
+  const smallest = Math.min(...[model, naive].filter((value) => value > 0));
+  const decimals =
+    Math.min(model, naive) >= 1 ? 2 : Math.min(12, Math.max(4, 2 - Math.floor(Math.log10(smallest))));
+  return `${label} ${model.toFixed(decimals)} · baseline ${naive.toFixed(decimals)}`;
+}
+
 const isRecord = (value: unknown): value is Record<string, unknown> =>
   typeof value === "object" && value !== null && !Array.isArray(value);
 
