@@ -3,7 +3,12 @@
  * baseline scored on the same validation rows, not by fixed R² bands.
  */
 import { describe, it, expect } from "vitest";
-import { compareToBaseline, describeBaseline, extractBaseline } from "@/views/TestSuites/helpers/baselineGrade";
+import {
+  compareToBaseline,
+  describeBaseline,
+  extractBaseline,
+  scoreNextToBaseline,
+} from "@/views/TestSuites/helpers/baselineGrade";
 
 describe("compareToBaseline", () => {
   it("does not call a model excellent when last week's value does as well", () => {
@@ -51,6 +56,39 @@ describe("compareToBaseline", () => {
     expect(compareToBaseline("regression", { rmse: 5 }, undefined)).toBeNull();
     expect(compareToBaseline("regression", { r2_score: 0.5 }, { rmse: 3 })).toBeNull();
     expect(compareToBaseline("regression", { rmse: 1 }, { rmse: 0 })).toBeNull();
+  });
+});
+
+describe("scoreNextToBaseline", () => {
+  it("shows the model's score and the baseline's side by side (GEN-166)", () => {
+    expect(scoreNextToBaseline("regression", { rmse: 3.12 }, { rmse: 5.03 })).toBe("RMSE 3.12 · baseline 5.03");
+    expect(scoreNextToBaseline("classification", { accuracy: 0.92 }, { accuracy: 0.8 })).toBe(
+      "Accuracy 0.9200 · baseline 0.8000"
+    );
+  });
+
+  it("keeps small errors apart, with the same decimals on both", () => {
+    expect(scoreNextToBaseline("regression", { rmse: 0.0312 }, { rmse: 0.0341 })).toBe("RMSE 0.0312 · baseline 0.0341");
+    expect(scoreNextToBaseline("regression", { rmse: 0.95 }, { rmse: 1.2 })).toBe("RMSE 0.9500 · baseline 1.2000");
+  });
+
+  it("doesn't round tiny errors to zero", () => {
+    expect(scoreNextToBaseline("regression", { rmse: 0.000031 }, { rmse: 0.00005 })).toBe(
+      "RMSE 0.0000310 · baseline 0.0000500"
+    );
+    expect(scoreNextToBaseline("regression", { rmse: 0 }, { rmse: 0 })).toBe("RMSE 0.0000 · baseline 0.0000");
+  });
+
+  it("still shows both scores when a perfect baseline can't be graded against", () => {
+    expect(compareToBaseline("regression", { rmse: 1 }, { rmse: 0 })).toBeNull();
+    expect(scoreNextToBaseline("regression", { rmse: 1 }, { rmse: 0 })).toBe("RMSE 1.0000 · baseline 0.0000");
+  });
+
+  it("has nothing to show without a baseline or the score on both", () => {
+    expect(scoreNextToBaseline("regression", { rmse: 3 }, undefined)).toBeNull();
+    expect(scoreNextToBaseline("regression", { r2_score: 0.5 }, { rmse: 3 })).toBeNull();
+    expect(scoreNextToBaseline("classification", { accuracy: 0.9 }, { f1_score: 0.5 })).toBeNull();
+    expect(scoreNextToBaseline(null, {}, { rmse: 3 })).toBeNull();
   });
 });
 
