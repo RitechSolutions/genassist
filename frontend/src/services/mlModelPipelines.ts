@@ -11,6 +11,7 @@ import {
 } from "@/interfaces/ml-model-pipeline.interface";
 
 const BASE = "ml-models";
+const CSV_DOWNLOAD_TIMEOUT_MS = 30 * 60 * 1000;
 
 // Training Pipeline Configuration
 export const getModelPipelineConfigs = async (modelId: string): Promise<TrainingPipelineConfig[]> => {
@@ -183,13 +184,17 @@ export const downloadPipelineArtifact = async (
   modelId: string,
   runId: string,
   artifactId: string,
-  filename: string
+  filename: string,
+  asCsv = false,
 ): Promise<void> => {
   const baseURL = await getApiUrl();
   const response = await api.request<Blob>({
     method: "GET",
     url: `${baseURL}${BASE}/${modelId}/pipeline-runs/${runId}/artifacts/${artifactId}/download`,
+    params: asCsv ? { as_csv: true } : undefined,
+    // The server converts the whole file before it sends the first byte.
+    ...(asCsv ? { timeout: CSV_DOWNLOAD_TIMEOUT_MS } : {}),
     responseType: "blob",
   });
-  downloadBlob(response.data, filename);
+  downloadBlob(response.data, asCsv ? filename.replace(/\.parquet$/i, ".csv") : filename);
 };

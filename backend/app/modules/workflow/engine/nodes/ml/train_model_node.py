@@ -671,6 +671,11 @@ class TrainModelNode(BaseNode):
             # plain dtypes the steps below select on - see
             # normalize_dtypes_for_training.
             self._date_orders = ml_utils.date_orders(df)
+            if target_column in df.columns and df[target_column].dtype == "boolean":
+                # A true/false target stays true/false when some rows have none:
+                # as 1.0 and 0.0 it would be taken for a number to predict.
+                target = df[target_column]
+                df[target_column] = target.astype(object).where(target.notna(), np.nan)
             df = ml_utils.normalize_dtypes_for_training(df)
             logger.info(f"Loaded {len(df)} rows from {file_url}")
             rows_received = len(df)

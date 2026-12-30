@@ -219,7 +219,7 @@ async def test_analyze_csv_rejects_server_recorded_non_csv_despite_client_name()
         )
 
     assert exc_info.value.status_code == 400
-    assert exc_info.value.detail == "Only CSV files can be previewed or profiled."
+    assert exc_info.value.detail == "Only CSV and Parquet files can be previewed here."
     file_manager.download_file_to_path.assert_not_awaited()
 
 

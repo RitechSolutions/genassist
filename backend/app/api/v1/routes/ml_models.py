@@ -42,11 +42,12 @@ from app.modules.integration.database.read_only_sql import (
     read_only_sql_blocked_message,
     validate_read_only_sql,
 )
-from app.modules.workflow.engine.nodes.ml import ml_utils, training_data_storage
+from app.modules.workflow.engine.nodes.ml import ml_utils, training_data_storage, training_parquet
 from app.modules.workflow.engine.nodes.ml.csv_reading import CsvReading
 from app.modules.workflow.engine.nodes.ml.training_file_readers import (
     CSV_SUFFIXES,
     EXCEL_SUFFIXES,
+    PARQUET_SUFFIXES,
     SUPPORTED_TRAINING_FILE_LABEL,
     SUPPORTED_TRAINING_FILE_SUFFIXES,
     duplicate_column_name,
@@ -740,6 +741,9 @@ async def validate_model_file(
         )
     }
 
+# What the training nodes write: CSV, or Parquet with the ML redesign switch on.
+NODE_OUTPUT_SUFFIXES = CSV_SUFFIXES | PARQUET_SUFFIXES
+
 _UNFILLED_PLACEHOLDER = re.compile(r"{{[^}]*}}")
 UNFILLED_FILE_PATH_DETAIL = (
     "The file path still has an unfilled {{...}} placeholder. Run the node "
@@ -804,6 +808,7 @@ async def analyze_csv(
             file_name=file_name,
             request=request,
             file_manager_service=file_manager_service,
+            allowed_suffixes=NODE_OUTPUT_SUFFIXES,
         )
 
         logger.info(f"Analyzing CSV file: {file_path}")
@@ -834,16 +839,23 @@ async def analyze_csv(
                 # How much data each removing step dropped, shown under the step
                 step_reports, _ = ml_utils.collect_step_reports((response or {}).get("output"))
 
-                # Save processed data to a temporary CSV file. Keep the column
+                # Save processed data to a temporary file. Keep the column
                 # types the preprocessing code produced, so the analysis reports
                 # them the way the next node will see them. The thread owns its
                 # files and removes them itself, so a cancelled request can't
                 # leave them behind.
+                as_parquet = await training_parquet.writes_parquet()
+
                 def _analyze_processed() -> dict:
-                    path = _temporary_csv_path(".csv")
+                    path = _temporary_csv_path(training_parquet.PARQUET_SUFFIX if as_parquet else ".csv")
                     try:
-                        processed_df.to_csv(path, index=False, encoding="utf-8")
-                        ml_utils.write_dtypes_sidecar(str(path), processed_df)
+                        if as_parquet:
+                            training_parquet.write_frame(
+                                processed_df, path, {}, file_path
+                            )
+                        else:
+                            processed_df.to_csv(path, index=False, encoding="utf-8")
+                            ml_utils.write_dtypes_sidecar(str(path), processed_df)
                         return ml_utils.analyze_csv_data(str(path))
                     finally:
                         for leftover in (path, ml_utils.dtypes_sidecar_path(path)):
@@ -928,7 +940,7 @@ def _build_profile_report_html(
     try:
         # Same column types the workflow nodes see: saved types reapplied,
         # leading-zero columns ("001") kept as text.
-        df = ml_utils.read_csv_with_dtypes(
+        df = ml_utils.read_node_output(
             path,
             encoding="utf-8",
             on_bad_lines="skip",
@@ -1297,7 +1309,7 @@ async def _resolve_csv_input(
     if file_url and not file_url.startswith(("http://", "https://")):
         # Only files inside the data volume, or the configured storage folder, can be read
         extra_directories = await ml_utils.extra_csv_directories()
-        if candidate_suffix in ("", ".csv"):
+        if candidate_suffix in ("", *NODE_OUTPUT_SUFFIXES):
             await training_data_storage.fetch_training_data(file_url, allowed_directories=extra_directories)
             try:
                 local_path = ml_utils.resolve_csv_file_path(
@@ -1372,6 +1384,11 @@ def _unsupported_file_type_error(
         return HTTPException(
             status_code=400,
             detail="Only CSV files can be previewed or profiled.",
+        )
+    if set(allowed_suffixes) == NODE_OUTPUT_SUFFIXES:
+        return HTTPException(
+            status_code=400,
+            detail="Only CSV and Parquet files can be previewed here.",
         )
     try:
         ensure_supported_training_file(f"file{suffix}")

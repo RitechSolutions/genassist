@@ -248,6 +248,29 @@ def csv_cell(value: Any) -> Any:
     return str(value)
 
 
+# Kinds the types saved next to a CSV don't tell apart; Parquet's do.
+_COARSE_KINDS = {
+    "negative_int": "int",
+    "unsigned_int": "int",
+    "big_int": "int",
+    "decimal": "other",
+    **{f"{kind}_decimal": "other" for kind in ("int", "negative_int", "unsigned_int", "big_int")},
+    "utc_datetime": "datetime",
+    "offset_datetime": "datetime",
+    "wide_datetime": "datetime",
+}
+_NS_MIN, _NS_MAX = pd.Timestamp.min.year + 1, pd.Timestamp.max.year - 1
+_WHOLE_KINDS = {"int", "negative_int", "unsigned_int", "big_int"}
+_NUMBER_KINDS = {*_WHOLE_KINDS, "float", "decimal", *(f"{kind}_decimal" for kind in _WHOLE_KINDS)}
+
+
+def _whole_kind(value: Any) -> str:
+    """How many bits a whole number needs: a long id must not lose its last digits."""
+    if -(2**63) <= value < 2**63:
+        return "int" if value >= 0 else "negative_int"
+    return "unsigned_int" if 0 <= value < 2**64 else "big_int"
+
+
 class ColumnTypeTracker:
     """Records which kinds of value each column held, for the saved dtypes."""
 
@@ -266,7 +289,7 @@ class ColumnTypeTracker:
         for column, value in zip(columns, row):
             kind = self._kind(value)
             if kind:
-                self._kinds[column].add(kind)
+                self._kinds.setdefault(column, set()).add(kind)
 
     @staticmethod
     def _kind(value: Any) -> Optional[str]:
@@ -277,16 +300,57 @@ class ColumnTypeTracker:
         if isinstance(value, bool):
             return "bool"
         if isinstance(value, int):
-            return "int"
+            return _whole_kind(value)
         if isinstance(value, float):
             return None if math.isnan(value) else "float"
+        if isinstance(value, decimal.Decimal):
+            if value.is_nan():
+                return None
+            # 5 is a whole number and 5.00 is not: the source gave it decimals.
+            whole = value.is_finite() and value.as_tuple().exponent == 0
+            return f"{_whole_kind(value)}_decimal" if whole else "decimal"
         if isinstance(value, (dt.datetime, dt.date)):
-            return "datetime"
+            offset = value.utcoffset() if isinstance(value, dt.datetime) else None
+            fits = _NS_MIN <= value.year <= _NS_MAX  # in nanoseconds
+            if offset is not None:
+                return "utc_datetime" if fits and not offset else "offset_datetime"
+            return "datetime" if fits else "wide_datetime"
         return "other"
+
+    def parquet_dtypes(self) -> Dict[str, str]:
+        """Every column's type for a Parquet output (see training_parquet).
+
+        Unlike a CSV's saved types, exact database numbers are numbers. A date
+        with an offset other than UTC stays text, which keeps its local time.
+        """
+        dtypes: Dict[str, str] = {}
+        for column, found in self._kinds.items():
+            whole = {kind.removesuffix("_decimal") for kind in found}
+            kinds = whole if whole <= _WHOLE_KINDS else found
+            if column in self._overrides:
+                dtypes[column] = self._overrides[column]
+            elif kinds == {"bool"}:
+                dtypes[column] = "boolean"
+            elif kinds and kinds <= {"int", "negative_int"}:
+                dtypes[column] = "Int64"
+            elif kinds and kinds <= {"int", "unsigned_int"}:
+                dtypes[column] = "UInt64"
+            elif kinds and kinds <= _NUMBER_KINDS:
+                dtypes[column] = "float64"
+            elif kinds == {"datetime"}:
+                dtypes[column] = "datetime64[ns]"
+            elif kinds == {"utc_datetime"}:
+                dtypes[column] = "datetime64[ns, UTC]"
+            elif kinds and kinds <= {"datetime", "wide_datetime"}:
+                dtypes[column] = "datetime64[us]"
+            else:
+                dtypes[column] = "object"
+        return dtypes
 
     def column_dtypes(self) -> Dict[str, str]:
         dtypes: Dict[str, str] = {}
-        for column, kinds in self._kinds.items():
+        for column, found in self._kinds.items():
+            kinds = {_COARSE_KINDS.get(kind, kind) for kind in found}
             if column in self._overrides:
                 dtypes[column] = self._overrides[column]
             elif kinds == {"bool"}:

@@ -18,7 +18,7 @@ from app.core.exceptions.exception_classes import AppException
 from app.core.exceptions.exception_handler import _response_error_detail
 from app.modules.integration.database.database_manager import DatabaseManager
 from app.modules.workflow.engine import base_node as base_node_module
-from app.modules.workflow.engine.nodes.ml import ml_utils
+from app.modules.workflow.engine.nodes.ml import ml_utils, training_parquet
 from app.modules.workflow.engine.nodes.ml.train_data_source_node import TrainDataSourceNode
 from app.modules.workflow.engine.workflow_state import WorkflowState
 
@@ -161,6 +161,7 @@ async def test_invalid_csv_encoding_is_safe_for_api_and_workflow(
 ):
     monkeypatch.setenv("ENV", "prod")
     monkeypatch.setattr(ml_utils, "DATA_VOLUME", tmp_path)
+    monkeypatch.setattr(training_parquet, "writes_parquet", AsyncMock(return_value=False))
     source = tmp_path / "private" / "customer-data.csv"
     source.parent.mkdir()
     source.write_bytes(b"id,name\n1,TOP-SECRET-\xff\n")

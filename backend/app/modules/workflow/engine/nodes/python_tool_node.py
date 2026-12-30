@@ -43,6 +43,11 @@ class PythonToolNode(BaseNode):
             # Execute the Python code with resolved params from code_params
             response = await execute_python_code(code, self.code_params or {})
             failure = script_error(response)
+            if failure:
+                # Imported here: it loads the ML libraries
+                from app.modules.workflow.engine.nodes.ml.training_parquet import script_hint
+
+                failure += script_hint(code, self.code_params)
             if unwrap:
                 response = response.get("result", None)
             if failure:

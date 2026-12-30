@@ -18,7 +18,7 @@ import warnings
 import tokenize
 import uuid
 from collections import deque
-from collections.abc import AsyncIterable, Collection, Mapping, Sequence
+from collections.abc import AsyncIterable, Callable, Collection, Mapping, Sequence
 from datetime import datetime
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple, Union
@@ -362,7 +362,7 @@ _DTYPES_SIDECAR_SUFFIX = ".dtypes.json"
 DAY_FIRST_DATES = "day_first"
 MONTH_FIRST_DATES = "month_first"
 UNCLEAR_DATES = "unclear_order"
-_DATE_ORDERS_ATTR = "date_orders"
+DATE_ORDERS_ATTR = "date_orders"
 
 
 def date_dtype(dtype: str, order: Optional[str]) -> str:
@@ -372,7 +372,7 @@ def date_dtype(dtype: str, order: Optional[str]) -> str:
 
 def date_orders(df: pd.DataFrame) -> Dict[str, str]:
     """The saved order of a loaded frame's date columns, where it matters."""
-    return dict(df.attrs.get(_DATE_ORDERS_ATTR, {}))
+    return dict(df.attrs.get(DATE_ORDERS_ATTR, {}))
 
 
 def dtypes_keeping_date_order(
@@ -546,7 +546,7 @@ def read_csv_with_dtypes(file_path: Any, **read_csv_kwargs: Any) -> pd.DataFrame
             **read_csv_kwargs,
         )
         if orders:
-            df.attrs[_DATE_ORDERS_ATTR] = orders
+            df.attrs[DATE_ORDERS_ATTR] = orders
         return df
     except (ValueError, TypeError, OSError) as e:
         logger.warning(
@@ -554,6 +554,17 @@ def read_csv_with_dtypes(file_path: Any, **read_csv_kwargs: Any) -> pd.DataFrame
             "reading the file with inferred types instead"
         )
         return read_csv_keeping_leading_zeros(file_path, **read_csv_kwargs)
+
+
+def read_node_output(file_path: Any, nrows: Optional[int] = None, **read_csv_kwargs: Any) -> pd.DataFrame:
+    """Data a node wrote, or a CSV upload, with its column types."""
+    from app.modules.workflow.engine.nodes.ml import training_parquet
+
+    if training_parquet.is_parquet(file_path):
+        return training_parquet.read_frame(file_path, nrows)
+    if nrows is not None:
+        read_csv_kwargs["nrows"] = nrows
+    return read_csv_with_dtypes(file_path, **read_csv_kwargs)
 
 
 def normalize_dtypes_for_training(df: pd.DataFrame) -> pd.DataFrame:
@@ -583,7 +594,8 @@ def normalize_dtypes_for_training(df: pd.DataFrame) -> pd.DataFrame:
             if dtype != bool:
                 df[column] = series.astype("float64") if has_missing else series.astype(bool)
         elif pd.api.types.is_integer_dtype(dtype):
-            if has_missing:
+            too_large = pd.api.types.is_unsigned_integer_dtype(dtype) and series.max() > np.iinfo("int64").max
+            if has_missing or too_large:
                 df[column] = series.astype("float64")
             elif dtype != "int64":
                 df[column] = series.astype("int64")
@@ -1052,12 +1064,12 @@ def translate_category_literals(
     return result
 
 
-def new_training_output_path(thread_id: str, suffix: str = "") -> Path:
+def new_training_output_path(thread_id: str, suffix: str = "", extension: str = ".csv") -> Path:
     """A new output file under DATA_VOLUME/train/<thread>; the random part keeps names unguessable and unique."""
     uploads_dir = DATA_VOLUME / "train" / thread_id
     uploads_dir.mkdir(parents=True, exist_ok=True)
     timestamp = datetime.now().strftime("%Y%m%d_%H%M%S")
-    return uploads_dir / f"{thread_id}_{timestamp}_{uuid.uuid4().hex}{suffix}.csv"
+    return uploads_dir / f"{thread_id}_{timestamp}_{uuid.uuid4().hex}{suffix}{extension}"
 
 
 def data_volume_reference(file_path: Any, base: str = "train") -> str:
@@ -1144,8 +1156,12 @@ async def stream_rows_to_csv(
     max_bytes: int,
     suffix: str = "",
     source_kind: str = "query",
+    observe: Optional[Callable[[Sequence[str], Sequence[Any]], None]] = None,
 ) -> Tuple[str, List[str], int, List[Dict[str, Any]]]:
-    """Write streamed row chunks to one CSV with bounded memory usage."""
+    """Write streamed row chunks to one CSV with bounded memory usage.
+
+    observe is called with the columns and each row, as the source gave it.
+    """
     try:
         source_label, byte_source_label, limit_hint = _STREAM_SOURCE_DETAILS[source_kind]
     except KeyError as exc:
@@ -1198,6 +1214,8 @@ async def stream_rows_to_csv(
                     )
 
                 for row in rows:
+                    if observe is not None:
+                        observe(columns, row)
                     normalized_row = tuple(
                         None if isinstance(value, float) and math.isnan(value) else value
                         for value in row
@@ -1606,18 +1624,18 @@ def resolve_csv_file_path(
                 error_detail=INLINE_DATA_DETAIL if looks_like_inline_data(file_url) else f"File not found: {file_url}",
             )
 
-        # Check if it's a CSV file
-        if file_path.suffix.lower() != ".csv":
+        # The files nodes write: CSV, or Parquet with the ML redesign switch on
+        if file_path.suffix.lower() not in (".csv", ".parquet"):
             raise AppException(
                 error_key=ErrorKey.INTERNAL_ERROR,
-                error_detail=f"Unsupported file type: {file_path.suffix}. Only CSV files are supported.",
+                error_detail=f"Unsupported file type: {file_path.suffix}. Only CSV and Parquet files are supported.",
             )
 
         # Check file is readable
         if not os.access(file_path, os.R_OK):
             raise AppException(
                 error_key=ErrorKey.INTERNAL_ERROR,
-                error_detail=f"CSV file is not readable: {file_url}",
+                error_detail=f"The file is not readable: {file_url}",
             )
 
         return file_path
@@ -1666,8 +1684,8 @@ def load_resolved_csv(file_path: Union[str, Path], shown_as: Optional[str] = Non
     Errors never name the server path; shown_as is only used in the log.
     """
     try:
-        # Load CSV file using pandas (with any saved column types reapplied)
-        df = read_csv_with_dtypes(file_path, encoding="utf-8")
+        # With any saved column types reapplied
+        df = read_node_output(file_path, encoding="utf-8")
         logger.info(f"Loaded {len(df)} rows from {file_path}")
         return df
     except AppException:
@@ -1960,6 +1978,7 @@ async def execute_and_process_preprocessing_code(
     Raises:
         AppException: If code execution fails or result cannot be processed (only if raise_on_error=True)
     """
+    from app.modules.workflow.engine.nodes.ml import training_parquet
     from app.modules.workflow.utils import execute_python_code, script_error
 
     # Prepare parameters for Python code execution
@@ -1985,6 +2004,7 @@ async def execute_and_process_preprocessing_code(
         # traceback; runner errors (syntax, sandbox, timeout) are short already
         if failure == response.get("script_error"):
             failure = _user_code_failure(failure, python_code)
+        failure += training_parquet.script_hint(python_code, file_url)
         if raise_on_error:
             raise AppException(
                 error_key=ErrorKey.INTERNAL_ERROR,
@@ -2057,7 +2077,7 @@ def analyze_csv_data(file_path: str) -> Dict[str, Any]:
     try:
         # Load CSV using pandas for better analysis (with any saved column
         # types reapplied, so the analysis matches what the next node sees)
-        df = read_csv_with_dtypes(file_path, encoding="utf-8", on_bad_lines="skip")
+        df = read_node_output(file_path, encoding="utf-8", on_bad_lines="skip")
         return analyze_dataframe(df)
     except AppException:
         raise

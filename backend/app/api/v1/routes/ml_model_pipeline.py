@@ -1,7 +1,9 @@
-import os
+import asyncio
 import logging
+import os
+import tempfile
 from pathlib import Path
-from typing import List, Optional
+from typing import Annotated, List, Optional
 from uuid import UUID
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, status
@@ -254,6 +256,36 @@ async def promote_pipeline_run(
 
 # ==================== Pipeline Artifact Endpoints ====================
 
+class _TemporaryFileResponse(FileResponse):
+    """Removes its file however the response ends. FileResponse skips its
+    background task for a Range header it refuses."""
+
+    async def __call__(self, scope, receive, send) -> None:
+        try:
+            await super().__call__(scope, receive, send)
+        finally:
+            Path(self.path).unlink(missing_ok=True)
+
+
+async def _csv_download(path: str, name: str) -> FileResponse:
+    """A run's Parquet data file as CSV, from a temporary copy removed once sent."""
+    from app.modules.workflow.engine.nodes.ml import training_parquet
+
+    handle, csv_path = tempfile.mkstemp(suffix=".csv")
+    os.close(handle)
+    try:
+        await asyncio.to_thread(training_parquet.write_csv, path, csv_path)
+    except BaseException:
+        Path(csv_path).unlink(missing_ok=True)
+        raise
+    return _TemporaryFileResponse(
+        path=csv_path,
+        filename=f"{Path(name).stem}.csv",
+        media_type="text/csv",
+        headers=no_store_headers(),
+    )
+
+
 @router.get(
     "/{model_id}/pipeline-runs/{run_id}/artifacts",
     response_model=List[MLModelPipelineArtifactRead],
@@ -288,6 +320,7 @@ async def download_artifact(
     model_id: UUID,
     run_id: UUID,
     artifact_id: UUID,
+    as_csv: Annotated[bool, Query(description="Return a Parquet data file as CSV.")] = False,
     service: MLModelPipelineArtifactService = Injected(MLModelPipelineArtifactService)
 ):
     """Download an artifact file."""
@@ -312,6 +345,9 @@ async def download_artifact(
             raise HTTPException(status_code=404, detail="Artifact file not found in the run's folders")
         # Serve the file that was checked, not a path that could be relinked since.
         safe_serving_path = os.path.realpath(str(artifact.artifact_path))
+
+        if as_csv and artifact.artifact_name.lower().endswith(".parquet"):
+            return await _csv_download(safe_serving_path, artifact.artifact_name)
 
         # Determine media type based on artifact type
         media_type = "application/octet-stream"

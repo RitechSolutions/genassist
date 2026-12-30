@@ -573,11 +573,11 @@ const MLModelDetail: React.FC = () => {
     }
   };
 
-  const handleDownloadArtifact = async (artifact: PipelineArtifact) => {
+  const handleDownloadArtifact = async (artifact: PipelineArtifact, asCsv = false) => {
     if (!id || !selectedRun?.id) return;
     try {
-      setDownloadingArtifactId(artifact.id);
-      await downloadPipelineArtifact(id, selectedRun.id, artifact.id, artifact.artifact_name);
+      setDownloadingArtifactId(asCsv ? `${artifact.id}:csv` : artifact.id);
+      await downloadPipelineArtifact(id, selectedRun.id, artifact.id, artifact.artifact_name, asCsv);
     } catch {
       toast.error("Failed to download the artifact.");
     } finally {
@@ -1403,16 +1403,30 @@ const MLModelDetail: React.FC = () => {
                                 </p>
                               </div>
                             </div>
-                            <Button
-                              variant="ghost"
-                              size="icon"
-                              className="h-8 w-8 shrink-0"
-                              aria-label={`Download ${artifact.artifact_name}`}
-                              loading={downloadingArtifactId === artifact.id}
-                              onClick={() => handleDownloadArtifact(artifact)}
-                            >
-                              <Download className="h-4 w-4" />
-                            </Button>
+                            <div className="flex shrink-0 items-center">
+                              {artifact.artifact_name.toLowerCase().endsWith(".parquet") && (
+                                <Button
+                                  variant="ghost"
+                                  size="sm"
+                                  className="h-8 px-2 text-xs"
+                                  aria-label={`Download ${artifact.artifact_name} as CSV`}
+                                  loading={downloadingArtifactId === `${artifact.id}:csv`}
+                                  onClick={() => handleDownloadArtifact(artifact, true)}
+                                >
+                                  CSV
+                                </Button>
+                              )}
+                              <Button
+                                variant="ghost"
+                                size="icon"
+                                className="h-8 w-8 shrink-0"
+                                aria-label={`Download ${artifact.artifact_name}`}
+                                loading={downloadingArtifactId === artifact.id}
+                                onClick={() => handleDownloadArtifact(artifact)}
+                              >
+                                <Download className="h-4 w-4" />
+                              </Button>
+                            </div>
                           </div>
                         );
                       })

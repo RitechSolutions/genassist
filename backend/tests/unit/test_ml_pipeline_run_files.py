@@ -6,6 +6,7 @@ the list used to scan train/<id>/ and was always empty.
 """
 
 import os
+from pathlib import Path
 from datetime import datetime, timezone
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock, patch
@@ -514,6 +515,41 @@ async def test_a_runs_file_downloads_when_train_is_a_linked_volume(volume, tmp_p
     with pytest.raises(HTTPException) as exc_info:
         await routes.download_artifact(model_id, run_id, uuid4(), service=service)
     assert exc_info.value.status_code == 404
+
+
+@pytest.mark.asyncio
+async def test_a_runs_parquet_file_downloads_as_csv_too(volume):
+    import pandas as pd
+
+    from app.api.v1.routes import ml_model_pipeline as routes
+
+    run_id = uuid4()
+    folder = volume / "train" / f"pipeline_run_{run_id}"
+    folder.mkdir(parents=True)
+    pd.DataFrame({"code": ["007", "x"], "n": [1, 2]}).to_parquet(folder / "data.parquet")
+    service = MagicMock()
+    service.get_by_id = AsyncMock(return_value=SimpleNamespace(
+        artifact_path=str(folder / "data.parquet"), artifact_name="data.parquet",
+        artifact_type=SimpleNamespace(value="data"),
+    ))
+
+    original = await routes.download_artifact(uuid4(), run_id, uuid4(), service=service)
+    assert os.path.realpath(original.path) == os.path.realpath(folder / "data.parquet")
+
+    response = await routes.download_artifact(uuid4(), run_id, uuid4(), as_csv=True, service=service)
+    assert 'filename="data.csv"' in response.headers["content-disposition"]
+    assert Path(response.path).read_text() == "code,n\n007,1\nx,2\n"
+    # A range past the end is refused, and the copy is removed all the same.
+    scope = {"type": "http", "method": "GET", "headers": [(b"range", b"bytes=999999-")]}
+    sent = []
+    await response(scope, AsyncMock(), AsyncMock(side_effect=sent.append))
+    assert sent[0]["status"] == 416 and not Path(response.path).exists()
+
+    response = await routes.download_artifact(uuid4(), run_id, uuid4(), as_csv=True, service=service)
+    sent.clear()
+    await response({"type": "http", "method": "GET", "headers": []}, AsyncMock(), AsyncMock(side_effect=sent.append))
+    assert b"".join(m.get("body", b"") for m in sent) == b"code,n\n007,1\nx,2\n"
+    assert not Path(response.path).exists()
 
 
 class TestBehindTheMlSwitch:

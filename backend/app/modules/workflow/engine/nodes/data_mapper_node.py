@@ -41,6 +41,11 @@ class DataMapperNode(BaseNode):
             response = await execute_python_code(python_script, params=self.code_params or {})
             failure = script_error(response)
             if failure:
+                # Imported here: it loads the ML libraries
+                from app.modules.workflow.engine.nodes.ml.training_parquet import script_hint
+
+                failure += script_hint(python_script, self.code_params)
+            if failure:
                 return node_failure(
                     f"Data mapper script failed: {failure}",
                     code=SCRIPT_FAILED,
