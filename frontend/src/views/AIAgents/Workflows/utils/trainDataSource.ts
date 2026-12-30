@@ -1,5 +1,6 @@
 import type { DataSource } from '@/interfaces/dataSource.interface';
 import type { TrainDataSourceNodeData } from '../types/nodes';
+import { type CsvReadingSettings, NO_CSV_READING } from './csvReading';
 
 const TRAINING_DATABASE_SOURCE_TYPES = new Set([
   'database',
@@ -26,6 +27,9 @@ type TrainDataSourceSelectionData = Partial<
     | 'csvFileId'
     | 'csvFileUrl'
     | 'sheetName'
+    | 'csvEncoding'
+    | 'csvDateOrder'
+    | 'csvDecimalSign'
     | 'query'
     | 'analysisResult'
   >
@@ -43,7 +47,7 @@ export interface TrainDataSourceSelection {
 }
 
 // In-progress dialog values; null marks a field the user has cleared.
-export interface TrainDataSourceDialogValues {
+export interface TrainDataSourceDialogValues extends CsvReadingSettings {
   name: string;
   sourceType: TrainDataSourceType;
   dataSourceId: string | null;
@@ -101,6 +105,7 @@ export function applyTrainDataSourceType(
     csvFileId: null,
     csvFileUrl: null,
     sheetName: null,
+    ...NO_CSV_READING,
     analysisResult: null,
   };
 }
@@ -143,6 +148,9 @@ export function hasTrainDataSourceConfigurationChanged(
     'csvFileId',
     'csvFileUrl',
     'sheetName',
+    'csvEncoding',
+    'csvDateOrder',
+    'csvDecimalSign',
   ];
 
   return fields.some((field) => (current[field] ?? '') !== (next[field] ?? ''));

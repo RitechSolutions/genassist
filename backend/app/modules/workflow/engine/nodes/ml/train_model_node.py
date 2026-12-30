@@ -670,6 +670,7 @@ class TrainModelNode(BaseNode):
             # Int64/boolean, string, category, datetime) are converted to the
             # plain dtypes the steps below select on - see
             # normalize_dtypes_for_training.
+            self._date_orders = ml_utils.date_orders(df)
             df = ml_utils.normalize_dtypes_for_training(df)
             logger.info(f"Loaded {len(df)} rows from {file_url}")
             rows_received = len(df)
@@ -2207,7 +2208,15 @@ class TrainModelNode(BaseNode):
                 f"the dates in '{column}' (e.g. 01/02/2024) could be day-first or month-first, and no value "
                 f"shows which - write them as YYYY-MM-DD, or include a date with a day over 12"
             )
-        day_first = date_order["order"] == "day_first"
+        # Dates converted at the source are year first here; the source's order
+        # is what prediction will still be given.
+        source_order = getattr(self, "_date_orders", {}).get(column) if date_order["order"] == "none" else None
+        if source_order == ml_utils.UNCLEAR_DATES:
+            fail(
+                f"the dates in '{column}' could be day-first or month-first, and no value shows which - "
+                f"choose the Date Format in the Train Data Source node"
+            )
+        day_first = date_order["order"] == "day_first" or source_order == ml_utils.DAY_FIRST_DATES
         parsed = {
             name: ml_utils.parse_datetime_values(split[column], day_first=day_first).set_axis(split.index)
             for name, split in splits.items() if split is not None

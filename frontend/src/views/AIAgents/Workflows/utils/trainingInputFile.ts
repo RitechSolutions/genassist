@@ -1,6 +1,7 @@
 import type { Edge, Node } from "reactflow";
 import type { NodeExecutionResult } from "../context/WorkflowExecutionContext";
 import type { TrainDataSourceNodeData } from "../types/nodes";
+import { isCsvFile, uploadMatchesOutput } from "./csvReading";
 
 /**
  * Works out which file a training node's Analyze / step preview should read.
@@ -29,6 +30,9 @@ const trainingSourceSettingsKey = (
     d.csvFilePath ?? "",
     d.csvFileUrl ?? "",
     d.sheetName ?? "",
+    d.csvEncoding ?? "",
+    d.csvDateOrder ?? "",
+    d.csvDecimalSign ?? "",
   ]);
 };
 
@@ -83,8 +87,6 @@ export interface ResolveInputFileArgs {
   fillVariables: (url: string) => string;
 }
 
-const isCsvFile = (name: string): boolean => /\.csv$/i.test(name.split(/[?#]/)[0]);
-
 const nodeLabel = (node: Node): string => {
   const name = (node.data as { name?: unknown } | undefined)?.name;
   if (typeof name === "string" && name.trim()) return name.trim();
@@ -129,13 +131,15 @@ const resolveSourceDataPath = ({
   if (isTrainingSource) {
     const d = source.data as TrainDataSourceNodeData;
     const selected = d.csvFilePath || d.csvFileUrl;
-    if (d.sourceType === "csv" && selected && isCsvFile(d.csvFileName || selected)) {
+    const name = (d.csvFileName || selected || "").split(/[?#]/)[0];
+    if (d.sourceType === "csv" && selected && isCsvFile(name) && uploadMatchesOutput(d, d.analysisResult)) {
       return { ok: true, fileUrl: selected };
     }
   }
 
-  // Otherwise (a database query, an Excel/Parquet/JSON upload, or a node
-  // that transforms the data) only a run knows the file.
+  // Otherwise (a database query, an Excel/Parquet/JSON upload, a CSV whose
+  // dates, numbers or encoding are converted, or a node that transforms the
+  // data) only a run knows the file.
   const latest = getLatestOutput(source.id);
   const dataPath = latest?.output?.data_path;
   const label = nodeLabel(source);

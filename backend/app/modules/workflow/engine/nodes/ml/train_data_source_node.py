@@ -31,6 +31,7 @@ from app.modules.integration.database.read_only_sql import (
 )
 from app.modules.workflow.engine.base_node import BaseNode
 from app.modules.workflow.engine.nodes.ml import ml_utils, training_data_storage
+from app.modules.workflow.engine.nodes.ml.csv_reading import CsvReading
 from app.modules.workflow.engine.nodes.ml.training_file_readers import (
     SUPPORTED_TRAINING_FILE_LABEL,
     SUPPORTED_TRAINING_FILE_SUFFIXES,
@@ -88,6 +89,8 @@ class TrainDataSourceNode(BaseNode):
                 - csvFileName: Name of the uploaded file (for file mode)
                 - csvFilePath: Server path to the uploaded file (for file mode)
                 - csvFileId: File Manager ID of the uploaded file (for file mode)
+                - csvEncoding, csvDateOrder, csvDecimalSign: how a CSV is read
+                  (see csv_reading); missing ones keep the earlier reading
 
         Returns:
             Dictionary with training data and metadata
@@ -431,6 +434,7 @@ class TrainDataSourceNode(BaseNode):
                 max_rows=limits.max_rows,
                 sheet_name=sheet_name,
                 json_max_bytes=settings.ML_EXTRACT_JSON_MAX_BYTES,
+                csv_reading=CsvReading.from_config(config),
             )
 
             async def stream_training_file():
@@ -441,12 +445,14 @@ class TrainDataSourceNode(BaseNode):
                     max_bytes=limits.max_bytes,
                     source_kind="csv" if reader.is_csv else "file",
                 )
-                if not reader.is_csv:
-                    # CSV has no types of its own (they're inferred
-                    # downstream, as before); every other format's column
-                    # types are saved next to the output for the next node.
+                # CSV has no types of its own (they're inferred downstream, as
+                # before) except the dates it was asked to read; every other
+                # format's column types are saved next to the output for the
+                # next node.
+                dtypes = reader.column_dtypes()
+                if dtypes or not reader.is_csv:
                     try:
-                        ml_utils.write_dtypes_mapping_sidecar(result[0], reader.column_dtypes())
+                        ml_utils.write_dtypes_mapping_sidecar(result[0], dtypes)
                     except BaseException:
                         Path(result[0]).unlink(missing_ok=True)
                         raise
@@ -465,12 +471,15 @@ class TrainDataSourceNode(BaseNode):
                 row_count,
                 len(columns),
             )
-            return self._build_success_response(
+            response = self._build_success_response(
                 saved_csv_path,
                 columns,
                 row_count,
                 sample_data,
             )
+            if reader.csv_report is not None:
+                response["metadata"]["csvReading"] = reader.csv_report
+            return response
 
         except AppException:
             raise

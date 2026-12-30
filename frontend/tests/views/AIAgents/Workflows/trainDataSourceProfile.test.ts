@@ -102,6 +102,16 @@ describe('Train Data Source profiling', () => {
     ).toMatchObject({ sheet_name: undefined });
   });
 
+  it('sends the CSV reading settings for CSV uploads only', () => {
+    const values = { sourceType: 'csv' as const, csvFileId: 'file-1', csvEncoding: 'auto', csvDateOrder: 'day_first' };
+    expect(buildProfileDataRequest({ ...values, csvFileName: 'rows.csv' })).toMatchObject({
+      csv_encoding: 'auto',
+      csv_date_order: 'day_first',
+      csv_decimal_sign: undefined,
+    });
+    expect(buildProfileDataRequest({ ...values, csvFileName: 'book.xlsx' })).not.toHaveProperty('csv_encoding');
+  });
+
   it('recognises supported training file types', () => {
     expect(isSupportedTrainingFile('A.PARQUET')).toBe(true);
     expect(isSupportedTrainingFile('notes.txt')).toBe(false);

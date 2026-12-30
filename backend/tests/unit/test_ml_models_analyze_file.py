@@ -154,3 +154,70 @@ async def test_profile_parquet_by_file_id_uses_the_typed_preview(monkeypatch, tm
     assert response.body == b"<html>ok</html>"
     assert captured["dtypes"]["n"] == "Int64"
     assert "sales.parquet" in captured["title"]
+
+
+CSV_WITH_DATES = "day;price;city\n03/04/2026;1,5;Köln\n15/04/2026;2,5;Bonn\n".encode("cp1252")
+
+
+@pytest.mark.asyncio
+async def test_csv_settings_are_previewed_with_what_they_did(tmp_path):
+    source = tmp_path / "sales.csv"
+    source.write_bytes(CSV_WITH_DATES)
+
+    result = await _analyze(
+        ml_models.AnalyzeFileRequest(
+            file_id=uuid4(), csv_encoding="auto", csv_date_order="auto", csv_decimal_sign="auto"
+        ),
+        _file_manager(source),
+    )
+
+    info = {column["name"]: column for column in result["columns_info"]}
+    assert info["day"]["is_date"] is True and info["day"]["dtype"].startswith("datetime64")
+    assert info["price"]["type"] == "numeric"
+    assert result["csv_reading"]["encoding"] == "windows-1252"
+    assert result["csv_reading"]["dates"][0]["order"] == "day_first"
+    assert result["sample_data"][0]["city"] == "Köln"
+
+
+@pytest.mark.asyncio
+async def test_csv_without_settings_is_previewed_as_before(tmp_path):
+    source = tmp_path / "sales.csv"
+    source.write_text("day;price\n03/04/2026;1,5\n15/04/2026;2,5\n")
+
+    result = await _analyze(ml_models.AnalyzeFileRequest(file_id=uuid4()), _file_manager(source))
+
+    assert "csv_reading" not in result
+    assert result["sample_data"][0] == {"day": "03/04/2026", "price": "1,5"}
+
+
+@pytest.mark.asyncio
+async def test_an_unknown_csv_setting_is_a_400(tmp_path):
+    source = tmp_path / "sales.csv"
+    source.write_text("a\n1\n")
+    with pytest.raises(HTTPException) as error:
+        await _analyze(
+            ml_models.AnalyzeFileRequest(file_id=uuid4(), csv_encoding="klingon"), _file_manager(source)
+        )
+    assert error.value.status_code == 400
+
+
+@pytest.mark.asyncio
+async def test_a_csv_is_profiled_with_its_settings(tmp_path, monkeypatch):
+    source = tmp_path / "sales.csv"
+    source.write_bytes(CSV_WITH_DATES)
+    seen = {}
+
+    def report(frame, **_kwargs):
+        seen["frame"] = frame
+        return "<html></html>"
+
+    monkeypatch.setattr(ml_models, "_build_dataframe_profile_report_html", report)
+    await ml_models.profile_data(
+        ml_models.ProfileDataRequest(
+            file_id=uuid4(), csv_encoding="auto", csv_date_order="auto", csv_decimal_sign="auto"
+        ),
+        _request(),
+        _file_manager(source),
+    )
+    assert seen["frame"]["price"].tolist() == [1.5, 2.5]
+    assert seen["frame"]["city"].tolist() == ["Köln", "Bonn"]
