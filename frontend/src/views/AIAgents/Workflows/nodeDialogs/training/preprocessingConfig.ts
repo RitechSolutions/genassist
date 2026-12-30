@@ -45,6 +45,9 @@ export interface PreprocessingStep {
   type: PreprocessingStepType;
   enabled: boolean;
   config: StepConfig;
+  // Set on every save (see withPredictionLabels). Missing on steps saved
+  // before it existed; read it with getPredictionLabel in the dialog.
+  predictionLabel?: PredictionLabel;
 }
 
 export type StepConfig =
@@ -176,20 +179,110 @@ export interface DropColumnOrRowStepConfig {
 }
 
 /**
- * Step types that only prepare training data, so they are skipped when the
- * model predicts: removing rows or columns makes no sense for the one row
- * being predicted, and the model never sees a removed column anyway. Marked
- * in the code with TRAINING_ONLY_MARKER, for when steps are repeated at
- * prediction time.
+ * What happens to a step when the model predicts. Saved with every step, in
+ * the stored steps (PreprocessingStep.predictionLabel) and as a comment in the
+ * code. Nothing reads it yet: steps aren't repeated at prediction so far.
  */
-const TRAINING_ONLY_STEP_TYPES: ReadonlySet<PreprocessingStepType> = new Set([
-  "drop_column_or_row",
-]);
+export type PredictionLabel = "repeated_at_prediction" | "training_only";
+
+export const PREDICTION_LABEL_NAMES: Record<PredictionLabel, string> = {
+  repeated_at_prediction: "Repeated at prediction",
+  training_only: "Training only",
+};
 
 export const TRAINING_ONLY_MARKER = "# TRAINING_ONLY: skipped when the model predicts";
+export const REPEATED_AT_PREDICTION_MARKER =
+  "# REPEATED_AT_PREDICTION: to be repeated when the model predicts";
+// For steps that may also remove rows: older nodes' saved steps and hand-edited ones.
+export const REPEATED_EXCEPT_ROW_REMOVAL_MARKER = `${REPEATED_AT_PREDICTION_MARKER}, except any rows it removes`;
 
-export function isTrainingOnlyStep(type: PreprocessingStepType): boolean {
-  return TRAINING_ONLY_STEP_TYPES.has(type);
+/**
+ * Steps that remove rows or columns are training only: every row being
+ * predicted needs an answer, the model never reads a removed column, and a
+ * missing-value share means nothing on a single row. Steps that change values
+ * are repeated, so the model reads its data the way it was trained on.
+ */
+const PREDICTION_LABELS: Record<PreprocessingStepType, PredictionLabel> = {
+  column_filter: "training_only",
+  remove_duplicates: "training_only",
+  drop_column_or_row: "training_only",
+  drop_high_null_columns: "training_only",
+  change_dtype: "repeated_at_prediction",
+  missing_value_handling: "repeated_at_prediction",
+  outlier_handling: "repeated_at_prediction",
+  categorical_encoding: "repeated_at_prediction",
+  feature_engineering: "repeated_at_prediction",
+};
+
+/**
+ * The step's label. The step's code in `pythonCode` may be edited by hand, and
+ * a saved Missing Value or Outlier Handling step can change values, remove
+ * rows or columns, or both. So a step is training only when every line is one
+ * the dialog writes for removing; otherwise it is repeated, except any rows it
+ * removes.
+ */
+export function getPredictionLabel(
+  step: Pick<PreprocessingStep, "id" | "type">,
+  pythonCode = ""
+): PredictionLabel {
+  const mayOnlyRemove = step.type === "missing_value_handling" || step.type === "outlier_handling";
+  const label = PREDICTION_LABELS[step.type];
+  if (label !== "training_only" && !mayOnlyRemove) return label;
+
+  const block = movedStepBlock(pythonCode.match(AUTOGEN_FUNCTION_SOURCE)?.[1] ?? "", step.id);
+  if (block === null) return label;
+  const lines = liveMovedStepBlock(block).split(/\r?\n/).map((line) => line.trim()).filter(Boolean);
+  const onlyRemoves = lines.every((line) => REMOVAL_LINE.test(line) || NEUTRAL_LINE.test(line));
+  // A step with nothing to run (switched off, not set up yet) keeps its type's label.
+  if (onlyRemoves && !lines.some((line) => REMOVAL_LINE.test(line))) return label;
+  return onlyRemoves ? "training_only" : "repeated_at_prediction";
+}
+
+/** Whether a repeated step's label excludes the rows it may remove. */
+export function mayRemoveRows(type: PreprocessingStepType): boolean {
+  return type !== "change_dtype";
+}
+
+function predictionLabelMarker(
+  step: Pick<PreprocessingStep, "id" | "type">,
+  pythonCode = ""
+): string {
+  if (getPredictionLabel(step, pythonCode) === "training_only") return TRAINING_ONLY_MARKER;
+  return mayRemoveRows(step.type)
+    ? REPEATED_EXCEPT_ROW_REMOVAL_MARKER
+    : REPEATED_AT_PREDICTION_MARKER;
+}
+
+/** The config with every step carrying its label, as it is saved. */
+export function withPredictionLabels(
+  config: PreprocessingConfig,
+  pythonCode: string
+): PreprocessingConfig {
+  return {
+    ...config,
+    steps: config.steps.map((step) => ({
+      ...step,
+      predictionLabel: getPredictionLabel(step, pythonCode),
+    })),
+  };
+}
+
+/**
+ * The code with the right label comment under each step's STEP_START. Adds it
+ * to moved steps and to an older node's kept code, and corrects it when the
+ * step's code was edited since. Only comments change, so the code runs the same.
+ */
+export function withPredictionLabelMarkers(pythonCode: string): string {
+  return pythonCode.replace(AUTOGEN_FUNCTION_SOURCE, (generatedFunction) =>
+    generatedFunction.replace(
+      /^([ \t]*)# STEP_START:([^:\r\n]+):([^\r\n]+)(\r?\n)(?:[ \t]*# (?:TRAINING_ONLY|REPEATED_AT_PREDICTION):[^\r\n]*\r?\n)?/gm,
+      (match: string, indent: string, id: string, type: string, newline: string) => {
+        if (!isKnownStepType(type) && !isMovedStepType(type)) return match;
+        const marker = predictionLabelMarker({ id, type }, pythonCode);
+        return `${indent}# STEP_START:${id}:${type}${newline}${indent}${marker}${newline}`;
+      }
+    )
+  );
 }
 
 // Remove High-Null Columns Step
@@ -275,6 +368,45 @@ function parsePyStringList(listBody: string): string[] {
 
 // `[ ... ]` whose body may contain string literals with "]" in them.
 const PY_STR_LIST_SOURCE = String.raw`\[((?:${PY_STR_SOURCE}|[^\]"'])*)\]`;
+
+// Whole lines the dialog writes, now or before PR #1076, in steps that remove
+// rows or columns - see getPredictionLabel.
+const COLUMN_SOURCE = String.raw`df\[(?:${PY_STR_SOURCE})\]`;
+const NUMBER_SOURCE = String.raw`-?[\d.]+`;
+const REMOVAL_LINE = wholeLine([
+  String.raw`df = df\[${PY_STR_LIST_SOURCE}\]`,
+  String.raw`df = df\.drop_duplicates\((?:subset=${PY_STR_LIST_SOURCE}, )?keep="(?:first|last)"\)`,
+  String.raw`df = df\.dropna\(subset=${PY_STR_LIST_SOURCE}\)`,
+  String.raw`df = df\.drop\(columns=${PY_STR_LIST_SOURCE}, errors=["']ignore["']\)`,
+  String.raw`df = df\.drop\(index=\[[\d, -]*\], errors="ignore"\)`,
+  String.raw`df = df\.loc\[:, df\.isnull\(\)\.mean\(\) \* 100 <= ${NUMBER_SOURCE}\]`,
+  String.raw`df = df\[\(${COLUMN_SOURCE} >= lower_bound\) & \(${COLUMN_SOURCE} <= upper_bound\)\]`,
+  String.raw`df = df\[\(z_scores\.abs\(\) <= ${NUMBER_SOURCE}\)\]`,
+]);
+// Lines around a removal that don't change the data.
+const NEUTRAL_LINE = wholeLine([
+  String.raw`#.*`,
+  String.raw`df = df\.reset_index\(drop=True\)`,
+  String.raw`_missing = \[c for c in ${PY_STR_LIST_SOURCE} if c not in df\.columns\]`,
+  String.raw`if _missing:`,
+  String.raw`raise ValueError\((?:${PY_STR_SOURCE}) \+ ", "\.join\(_missing\)\)`,
+  String.raw`_rows_before = len\(df\)`,
+  String.raw`_columns_before = (?:len\(df\.columns\)|list\(df\.columns\))`,
+  String.raw`_removed_columns = \[c for c in ${PY_STR_LIST_SOURCE} if c in df\.columns\]`,
+  String.raw`_removed_columns = \[str\(c\) for c in _columns_before if c not in df\.columns\]`,
+  String.raw`import json as _json`,
+  String.raw`print\("STEP_REPORT:" \+ _json\.dumps\(\{.*\}\)\)`,
+  String.raw`if (?:${PY_STR_SOURCE}) in df\.columns:`,
+  String.raw`Q[13] = ${COLUMN_SOURCE}\.quantile\(0\.[27]5\)`,
+  String.raw`IQR = Q3 - Q1`,
+  String.raw`(?:lower|upper)_bound = Q[13] [-+] ${NUMBER_SOURCE} \* IQR`,
+  String.raw`(?:mean|std) = ${COLUMN_SOURCE}\.(?:mean|std)\(\)`,
+  String.raw`z_scores = \(${COLUMN_SOURCE} - mean\) / std`,
+]);
+
+function wholeLine(sources: string[]): RegExp {
+  return new RegExp(`^(?:${sources.join("|")})$`);
+}
 
 /**
  * Base template for Python preprocessing code
@@ -364,9 +496,7 @@ export function generatePythonCodeFromConfig(
 
     // Step marker with ID and type
     autogenBodyLines.push(`    # STEP_START:${step.id}:${step.type}`);
-    if (isTrainingOnlyStep(step.type)) {
-      autogenBodyLines.push(`    ${TRAINING_ONLY_MARKER}`);
-    }
+    autogenBodyLines.push(`    ${predictionLabelMarker(step)}`);
 
     // A disabled step generates no code, but its markers stay - with its full
     // config in STEP_CONFIG, since there's no code left to parse it back

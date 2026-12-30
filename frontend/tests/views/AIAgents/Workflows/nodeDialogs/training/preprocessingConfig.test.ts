@@ -10,7 +10,7 @@ import {
   parsePythonCodeToConfig,
   createPreprocessingStep,
   getStepTypeDisplayName,
-  isTrainingOnlyStep,
+  getPredictionLabel,
   TRAINING_ONLY_MARKER,
 } from "@/views/AIAgents/Workflows/nodeDialogs/training/preprocessingConfig";
 
@@ -697,7 +697,7 @@ describe("preprocessingConfig - Remove Column/Row moved from Train Model (2.4)",
     }
   });
 
-  it("is marked training only, in the code and by isTrainingOnlyStep", () => {
+  it("is marked training only, in the code and by getPredictionLabel", () => {
     const code = generatePythonCodeFromConfig(
       step({ target: "column", columns: ["notes"], rowIndices: [] }),
       BASE_PYTHON_TEMPLATE
@@ -705,9 +705,7 @@ describe("preprocessingConfig - Remove Column/Row moved from Train Model (2.4)",
     expect(code).toContain(
       `    # STEP_START:step_mr:drop_column_or_row\n    ${TRAINING_ONLY_MARKER}\n`
     );
-    expect(isTrainingOnlyStep("drop_column_or_row")).toBe(true);
-    expect(isTrainingOnlyStep("change_dtype")).toBe(false);
-    expect(isTrainingOnlyStep("remove_duplicates")).toBe(false);
+    expect(getPredictionLabel({ id: "step_mr", type: "drop_column_or_row" })).toBe("training_only");
   });
 
   it("a switched-off missing_rows step keeps its config and generates no code", () => {

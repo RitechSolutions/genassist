@@ -42,6 +42,7 @@ import {
   PreprocessingConfig,
   PreprocessingStep,
   PreprocessingStepType,
+  PredictionLabel,
   generatePythonCodeFromConfig,
   BASE_PYTHON_TEMPLATE,
   createPreprocessingStep,
@@ -54,8 +55,12 @@ import {
   ChangeDtypeStepConfig,
   getMovedStepNotice,
   isMovedStepType,
-  isTrainingOnlyStep,
+  getPredictionLabel,
+  mayRemoveRows,
+  PREDICTION_LABEL_NAMES,
   withoutMissingMovedSteps,
+  withPredictionLabelMarkers,
+  withPredictionLabels,
 } from "./preprocessingConfig";
 import {
   cloneConfig,
@@ -101,6 +106,34 @@ function stepsUpTo(config: PreprocessingConfig, stepId: string): string {
     )
   );
 }
+
+function predictionLabelHint(step: PreprocessingStep, label: PredictionLabel): string {
+  if (!step.enabled) return "Switched off, so it doesn't run. The label applies when it is on.";
+  if (label === "training_only") {
+    return "Prepares training data only. Don't use it on data you predict on.";
+  }
+  const exception = mayRemoveRows(step.type) ? ", except any rows it removes" : "";
+  // Older nodes' fills, caps and encodings compute from the data they run on.
+  const trainingValues = isMovedStepType(step.type)
+    ? " Use the values worked out from the training data, such as its median or categories."
+    : "";
+  return `The data you predict on needs this step too${exception}. Repeating it at prediction isn't on yet, so do it yourself for now.${trainingValues}`;
+}
+
+const PredictionLabelBadge: React.FC<{ step: PreprocessingStep; pythonCode: string }> = ({
+  step,
+  pythonCode,
+}) => {
+  const label = getPredictionLabel(step, pythonCode);
+  return (
+    <span
+      className="rounded border px-1.5 py-0.5 text-[10px] font-medium uppercase tracking-wide text-muted-foreground"
+      title={predictionLabelHint(step, label)}
+    >
+      {PREDICTION_LABEL_NAMES[label]}
+    </span>
+  );
+};
 
 export const PreprocessingDialog: React.FC<PreprocessingDialogProps> = (
   props
@@ -349,8 +382,10 @@ export const PreprocessingDialog: React.FC<PreprocessingDialogProps> = (
         pythonCode,
         config
       );
-    const codeToSave =
-      mode === "configure" && !keepCode ? syncCodeToConfig(config) : pythonCode;
+    // Only the label comments are added or corrected in code that is kept.
+    const codeToSave = withPredictionLabelMarkers(
+      mode === "configure" && !keepCode ? syncCodeToConfig(config) : pythonCode
+    );
     if (!codeToSave.trim()) {
       toast({
         title: "Validation Error",
@@ -371,7 +406,7 @@ export const PreprocessingDialog: React.FC<PreprocessingDialogProps> = (
       // re-reading them from pythonCode. pythonCode is still what runs.
       preprocessingConfig: keepCode
         ? data.preprocessingConfig
-        : { ...cloneConfig(config), movedStepsKept: true },
+        : { ...withPredictionLabels(cloneConfig(config), codeToSave), movedStepsKept: true },
       analysisResult: analysisResults.initial || undefined, // For backward compatibility
       stepAnalysisResults:
         Object.keys(analysisResults).length > 0 ? analysisResults : undefined,
@@ -991,6 +1026,11 @@ export const PreprocessingDialog: React.FC<PreprocessingDialogProps> = (
                   Add preprocessing steps below. Steps are executed in order.
                   You can add multiple steps of the same type.
                 </p>
+                <p className="text-xs mt-1">
+                  Each step is labelled &quot;Repeated at prediction&quot; or &quot;Training
+                  only&quot;. Repeating steps at prediction isn&apos;t on yet, so for now prepare
+                  the data you predict on yourself.
+                </p>
               </div>
 
               {/* Steps List */}
@@ -1018,14 +1058,7 @@ export const PreprocessingDialog: React.FC<PreprocessingDialogProps> = (
                           <span className="text-sm font-semibold">
                             {getStepTypeDisplayName(step.type)}
                           </span>
-                          {isTrainingOnlyStep(step.type) && (
-                            <span
-                              className="rounded border px-1.5 py-0.5 text-[10px] font-medium uppercase tracking-wide text-muted-foreground"
-                              title="Prepares training data only. Don't use it on data you predict on."
-                            >
-                              Training only
-                            </span>
-                          )}
+                          <PredictionLabelBadge step={step} pythonCode={pythonCode} />
                         </div>
                         <div className="flex items-center gap-2">
                           <Button
