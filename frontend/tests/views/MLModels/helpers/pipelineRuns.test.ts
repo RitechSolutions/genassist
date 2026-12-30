@@ -13,6 +13,7 @@ import {
   isValidCron,
   runModelFileId,
   runModelFilePath,
+  runDataChecks,
   runQualityGate,
   runStatusMeta,
   isForbidden,
@@ -351,5 +352,27 @@ describe("runQualityGate", () => {
     expect(runQualityGate(withOutput({ metrics: {} }))).toBeNull();
     expect(runQualityGate(withOutput("text"))).toBeNull();
     expect(runQualityGate(withOutput({ quality_gate: { decision: "maybe" } }))).toBeNull();
+  });
+});
+
+describe("runDataChecks", () => {
+  const run = (results: unknown) =>
+    ({
+      execution_output: { state: { nodeExecutionStatus: { n: { output: null, data_checks: { results } }, other: { output: null } } } },
+    }) as unknown as PipelineRun;
+
+  it("gives what was found, what stopped the run first", () => {
+    const warn = { check: "missing", action: "warn", message: "More.", expected: "below 10%", found: "30%" };
+    const stop = { check: "rows", action: "stop", message: "Fewer.", expected: "at least 5 rows", found: "1 rows" };
+    expect(runDataChecks(run([warn, stop]))).toEqual([
+      { check: "rows", stopped: true, message: "Fewer.", expected: "at least 5 rows", found: "1 rows" },
+      { check: "missing", stopped: false, message: "More.", expected: "below 10%", found: "30%" },
+    ]);
+  });
+
+  it("gives nothing for a run with no findings or no checks", () => {
+    expect(runDataChecks(run([]))).toBeNull();
+    expect(runDataChecks(run("x"))).toBeNull();
+    expect(runDataChecks({} as PipelineRun)).toBeNull();
   });
 });

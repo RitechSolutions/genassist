@@ -5,7 +5,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.future import select
 from sqlalchemy.orm import selectinload
 from sqlalchemy.exc import IntegrityError
-from typing import List, Optional
+from typing import Any, List, Optional, Tuple
 from datetime import datetime, timezone
 from app.core.exceptions.error_messages import ErrorKey
 from app.core.exceptions.exception_classes import AppException
@@ -230,6 +230,22 @@ class MLModelPipelineRunRepository(DbRepository[MLModelPipelineRun]):
         query = query.order_by(MLModelPipelineRun.created_at.desc()).limit(limit).offset(offset)
         result = await self.db.execute(query)
         return list(result.scalars().all())
+
+    async def latest_completed_outputs(
+        self, pipeline_config_id: UUID, limit: int = 10
+    ) -> List[Tuple[UUID, Any]]:
+        """The last completed runs of a pipeline with their outputs, newest first."""
+        result = await self.db.execute(
+            select(MLModelPipelineRun.id, MLModelPipelineRun.execution_output)
+            .where(
+                MLModelPipelineRun.pipeline_config_id == pipeline_config_id,
+                MLModelPipelineRun.status == PipelineRunStatus.COMPLETED,
+                MLModelPipelineRun.is_deleted == 0,
+            )
+            .order_by(MLModelPipelineRun.completed_at.desc().nulls_last(), MLModelPipelineRun.created_at.desc())
+            .limit(limit)
+        )
+        return [(run_id, output) for run_id, output in result.all()]
 
     async def update_status(
         self,

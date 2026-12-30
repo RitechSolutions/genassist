@@ -56,6 +56,7 @@ from app.modules.workflow.engine.nodes.ml import hyperparameter_optimization as 
 from app.modules.workflow.engine.nodes.ml import ml_utils
 from app.modules.workflow.engine.nodes.ml import recipe as recipe_module
 from app.modules.workflow.engine.nodes.ml import model_registry
+from app.modules.workflow.engine.nodes.ml import data_checks
 from app.modules.workflow.engine.nodes.ml import quality_gate as gate
 from app.modules.workflow.engine.nodes.ml import training_checks
 from app.modules.workflow.engine.nodes.ml import training_data_storage
@@ -674,6 +675,26 @@ class TrainModelNode(BaseNode):
             # Load data from CSV file
             training_progress.report("loading_data", "Loading training data", 5)
             df = await training_data_storage.load_training_csv(file_url, self.state.thread_id)
+            # A pipeline run's data is compared with the last completed run's
+            # before anything is trained on it.
+            earlier_run = data_checks.earlier_run()
+            if earlier_run is not None and self._pipeline_run_id() is not None:
+                data_check_result = await asyncio.to_thread(
+                    data_checks.run, df,
+                    self._columns_used(target_column, feature_columns, config),
+                    data_checks.date_column_for(config), config.get("dataChecks"), earlier_run, self.node_id,
+                )
+                # On the node's own record, so the findings are kept when the
+                # training fails after them.
+                self.state.annotate_node_execution(
+                    self.node_id, data_checks=ml_utils.sanitize_for_json(data_check_result)
+                )
+                if data_check_result["results"]:
+                    logger.warning("Data checks found: %s", data_check_result["results"])
+                stopped = data_checks.stop_message(data_check_result["results"])
+                if stopped:
+                    return {"success": False, "error": stopped}
+
             # Column types saved by an upstream Preprocessing node (nullable
             # Int64/boolean, string, category, datetime) are converted to the
             # plain dtypes the steps below select on - see
@@ -3148,6 +3169,15 @@ class TrainModelNode(BaseNode):
     def _node_marker(self) -> str:
         # Old pods and models from before the owner columns still match on this text.
         return f"[train-model-node:{self.node_id}]"
+
+    @staticmethod
+    def _columns_used(target_column: str, feature_columns: List[str], config: Dict[str, Any]) -> List[str]:
+        """The data's columns this training reads."""
+        columns = [*feature_columns, target_column, data_checks.date_column_for(config)]
+        if config.get("splitMethod") == "time_based":
+            columns.append(config.get("groupColumn"))
+        columns.append((config.get("targetTransform") or {}).get("baselineColumn"))
+        return [c for c in dict.fromkeys(columns) if c]
 
     def _pipeline_run_id(self) -> Optional[UUID]:
         return coerce_uuid((self.state.initial_values or {}).get("pipeline_run_id"))

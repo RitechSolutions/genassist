@@ -57,6 +57,22 @@ Trains machine learning models on preprocessed data.
 - `modelParameters`: Model-specific hyperparameters
 - `validationSplit`: Fraction for validation (0.1-0.5)
 - `pythonCode`: Optional custom training code
+- `dataChecks`: What each check on a pipeline run's data does (`stop`, `warn` or `off`) and its limit; only changes to the defaults are saved
+
+**Data checks (pipeline runs, with the `workflow.mlRedesign` switch on):**
+Before it trains, a run's data is compared with the last completed run of the same pipeline.
+
+| Check | Finds | Default |
+| --- | --- | --- |
+| `columns` | A used column that is gone | Stop |
+| `types` | A used column that changed type | Stop |
+| `rows` | More than 50% fewer rows | Stop |
+| `newDates` | No date after the last run's | Stop |
+| `duplicates` | 10 points more copied rows | Warn |
+| `missing` | 10 points more missing values in a column | Warn |
+| `shift` | A column's values spread differently (score above 0.25) | Warn |
+
+A stopped run fails without making a version, and the live version stays live. The first run only saves what the next one is compared with.
 
 ## Workflow Example
 

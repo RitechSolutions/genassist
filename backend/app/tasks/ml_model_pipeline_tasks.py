@@ -5,7 +5,7 @@ Celery tasks for ML model pipeline execution.
 import logging
 from contextlib import ExitStack
 from uuid import UUID
-from typing import Dict, Any
+from typing import Any, Dict, Optional
 
 from celery import shared_task
 from app.auth.run_user import owner_of
@@ -68,6 +68,8 @@ def _training_succeeded(execution_output: Dict[str, Any]) -> bool:
     Train Model node trained a model - so a broken leftover Train Model next
     to the real one doesn't fail it.
     """
+    if _stopped_by_data_check(execution_output):
+        return False
     failed_nodes = execution_output.get("failed_nodes") or []
     train_model_failed = any(
         isinstance(node, dict) and node.get("type") == training_jobs.TRAIN_MODEL_NODE_TYPE for node in failed_nodes
@@ -78,8 +80,23 @@ def _training_succeeded(execution_output: Dict[str, Any]) -> bool:
     return isinstance(output, dict) and output.get("success") is True
 
 
+def _stopped_by_data_check(execution_output: Dict[str, Any]) -> Optional[str]:
+    """Why a data check stopped the run, or None. One stopped Train Model node
+    fails the run, even when another one trained."""
+    from app.modules.workflow.engine.nodes.ml.data_checks import stop_message
+
+    for checks in training_jobs.data_check_results(execution_output).values():
+        message = stop_message(checks.get("results") or [])
+        if message:
+            return message
+    return None
+
+
 def _summarize_run_failure(execution_output: Dict[str, Any]) -> str:
     """Build a readable error message for a run whose final output didn't succeed."""
+    stopped = _stopped_by_data_check(execution_output)
+    if stopped:
+        return stopped
     output = execution_output.get("output")
     if isinstance(output, dict) and output.get("error"):
         return str(output["error"])
@@ -172,6 +189,33 @@ async def _quality_gate_input(session, scheduled: bool) -> Dict[str, Any]:
         logger.warning("Could not read the %s switch; the quality gate is off", ML_REDESIGN_FLAG, exc_info=True)
         return {}
     return {QUALITY_GATE_INPUT: True}
+
+
+async def _earlier_run_for_data_checks(session, run) -> Optional[Dict[str, Any]]:
+    """What this run's training data is compared with: for each Train Model node,
+    the profile saved by the pipeline's last completed run that has one. Empty for
+    a first run. None leaves the checks off: the ML redesign switch is off, or the
+    earlier runs can't be read."""
+    from app.modules.workflow.engine.nodes.ml.data_checks import usable
+    from app.repositories.feature_flag import FeatureFlagRepository
+    from app.services.feature_flag import ML_REDESIGN_FLAG, FeatureFlagService
+
+    try:
+        # In a savepoint, so a database error here can't leave the run's
+        # session unable to save its status.
+        async with session.begin_nested():
+            if not await FeatureFlagService(FeatureFlagRepository(session)).is_enabled(ML_REDESIGN_FLAG):
+                return None
+            earlier = await MLModelPipelineRunRepository(session).latest_completed_outputs(run.pipeline_config_id)
+    except Exception:
+        logger.warning("Could not read the pipeline's earlier run; data checks are off", exc_info=True)
+        return None
+    found: Dict[str, Any] = {}
+    for run_id, output in earlier:
+        for node_id, checks in training_jobs.data_check_results(output).items():
+            if usable(checks.get("profile")):
+                found.setdefault(node_id, {"run_id": str(run_id), "profile": checks["profile"]})
+    return found
 
 
 # The gate's result while the task promotes the run's candidate (GEN-86): it
@@ -385,6 +429,7 @@ async def execute_pipeline_run_async(run_id: UUID, scheduled: bool = False):
                 }
 
                 # Imported lazily so the worker master never loads ML libs before forking
+                from app.modules.workflow.engine.nodes.ml.data_checks import checking_against
                 from app.modules.workflow.engine.workflow_engine import WorkflowEngine
 
                 workflow_engine = WorkflowEngine(workflow_config)
@@ -404,6 +449,7 @@ async def execute_pipeline_run_async(run_id: UUID, scheduled: bool = False):
                 }
                 gate_input = await _quality_gate_input(session, scheduled)
                 input_data.update(gate_input)
+                earlier_run = await _earlier_run_for_data_checks(session, run)
 
                 # Execute workflow
                 thread_id = run_thread_id(run_id)
@@ -411,14 +457,15 @@ async def execute_pipeline_run_async(run_id: UUID, scheduled: bool = False):
                 # Executor) may use its thread id too.
                 run_thread_token = allow_run_thread(run_id)
                 try:
-                    state = await workflow_engine.execute_from_node(
-                        input_data=input_data,
-                        thread_id=thread_id,
-                        pipeline_run_id=run_id,
-                        usage_context=WorkflowUsageContext(
-                            source="ml", workflow_id=coerce_uuid(workflow_engine.workflow_id)
-                        ),
-                    )
+                    with checking_against(earlier_run):
+                        state = await workflow_engine.execute_from_node(
+                            input_data=input_data,
+                            thread_id=thread_id,
+                            pipeline_run_id=run_id,
+                            usage_context=WorkflowUsageContext(
+                                source="ml", workflow_id=coerce_uuid(workflow_engine.workflow_id)
+                            ),
+                        )
                 finally:
                     reset_run_thread(run_thread_token)
 
