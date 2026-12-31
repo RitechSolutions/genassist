@@ -285,8 +285,8 @@ def build_recipe(
             "rows": json_safe(rows),
             "columns": [str(c) for c in columns],
             "date_column": date_column,
-            # The periods the time split gave each side, before any row was
-            # left out by a training step.
+            # The first and last date of the rows used on each side, for any
+            # split with a date column. A random split's periods overlap.
             "split_periods": {name: span for name, span in date_ranges.items() if span},
             "fingerprint": fingerprint,
         },

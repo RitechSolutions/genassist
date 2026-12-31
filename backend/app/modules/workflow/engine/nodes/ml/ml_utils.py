@@ -641,6 +641,21 @@ _DATE_PART = re.compile(
 )
 
 
+# One whole value that is a single date with a four-digit year, and maybe a time
+# after it. Stricter than _DATE_PART: a two-digit year, a weekday in front or a
+# range of dates can be read as another date than the one meant.
+_WHOLE_DATE = re.compile(
+    rf"(?:{_YEAR}([-/.]){_MONTH}\1{_DAY}"
+    rf"|{_YEAR}[-/](?:0[1-9]|1[0-2])"
+    rf"|{_DAY_OR_MONTH}([-/.]){_DAY_OR_MONTH}\2{_YEAR}"
+    rf"|{_DAY}{_ORDINAL}[ -]{_MONTH_NAME},?[ -]{_YEAR}"
+    rf"|{_MONTH_NAME} {_DAY}{_ORDINAL},? {_YEAR}"
+    rf"|{_MONTH_NAME}[ -]{_YEAR})"
+    r"(?:(?:T|,? )\d{1,2}:\d{2}(?::\d{2}(?:\.\d+)?)?(?: ?[ap]m)?(?: ?(?:Z|UTC|GMT|[+-]\d{2}(?::?\d{2})?))?)?",
+    re.IGNORECASE,
+)
+
+
 def looks_like_dates(values: pd.Series) -> bool:
     """Whether a column holds dates or times: a datetime dtype, or text of
     which at least 90% of a sample (up to 200 values) reads as dates."""
@@ -655,6 +670,16 @@ def looks_like_dates(values: pd.Series) -> bool:
     # Read the way training reads its date column, so a column offered here
     # also sorts there.
     return bool(parse_date_column(sample).notna().mean() >= _DATE_SHARE)
+
+
+def only_dates(values: pd.Series) -> pd.Series:
+    """The column with every value that isn't one clearly written date left
+    blank (see _WHOLE_DATE). A time alone (08:30) or "now" would otherwise be
+    read as today."""
+    if pd.api.types.is_datetime64_any_dtype(values):
+        return values
+    text = values.astype(str).str.strip()  # numeric_date_order reads from the first character
+    return text.where(values.notna() & text.str.fullmatch(_WHOLE_DATE))
 
 
 def parse_date_column(values: Any) -> pd.Series:

@@ -70,8 +70,11 @@ async def test_a_date_column_means_a_time_split_by_default(tmp_path):
 @pytest.mark.asyncio
 async def test_an_explicit_random_split_stays_random(tmp_path):
     result = await _train(tmp_path, _daily(), dateColumn="date", splitMethod="random")
-    assert "date_ranges" not in result
+    assert result["recipe"]["split"]["method"] == "random"
     assert result["validation_samples"] == 20
+    # Shuffled, so both sides reach across the data: the periods overlap (GEN-170).
+    ranges = result["date_ranges"]
+    assert ranges["training"]["end"] > ranges["validation"]["start"]
 
 
 @pytest.mark.asyncio

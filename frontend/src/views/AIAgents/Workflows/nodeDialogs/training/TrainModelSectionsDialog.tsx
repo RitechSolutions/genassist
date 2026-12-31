@@ -58,6 +58,7 @@ import {
   objectiveFieldFor,
 } from "./modelSettings";
 import { lastRunSummary } from "./lastRun";
+import { splitFieldsToSave } from "./splitFields";
 import { useWorkflowExecution } from "../../context/WorkflowExecutionContext";
 import { useTrainingInputFile } from "../../hooks/useTrainingInputFile";
 import { useNodeDialogState } from "../useNodeDialogState";
@@ -98,6 +99,7 @@ export type TrainModelDialogProps = BaseNodeDialogProps<
 
 // The Group Column choice for "no group column" (a Select item can't be empty).
 const NO_GROUP_COLUMN = "__none__";
+const NO_DATE_COLUMN = "__none__";
 
 /**
  * Train Model in five sections that follow the order the node runs in
@@ -157,14 +159,7 @@ export const TrainModelSectionsDialog: React.FC<TrainModelDialogProps> = (props)
         v.splitMethod === "time_based" && v.splitGapDays && Number.isFinite(v.splitGapDays)
           ? v.splitGapDays
           : undefined,
-      // A split method the node never stored and that is only the implied
-      // default (time-based with a date column) isn't written back, so
-      // opening such a node doesn't count as a change.
-      splitMethod:
-        !data.splitMethod && v.splitMethod === (data.dateColumn ? "time_based" : "random")
-          ? data.splitMethod
-          : v.splitMethod,
-      dateColumn: v.splitMethod === "time_based" ? v.dateColumn : undefined,
+      ...splitFieldsToSave(v, data, v.analysisResult?.column_names),
       groupColumn: v.splitMethod === "time_based" && v.groupColumn ? v.groupColumn : undefined,
       hyperparameterOptimization: v.hyperparameterOptimization,
       // With Tuning off only the metric (set under Split and scoring) is kept.
@@ -430,9 +425,17 @@ export const TrainModelSectionsDialog: React.FC<TrainModelDialogProps> = (props)
 
   // Set once the split method is picked by hand, so Analyze doesn't change it.
   const [splitChosen, setSplitChosen] = useState(false);
+  const isTimeBasedSplit = values.splitMethod === "time_based";
+
   const handleSplitMethodChange = (value: string) => {
     setSplitChosen(true);
     setField("splitMethod", value as TrainModelNodeData["splitMethod"]);
+  };
+
+  // A date column picked for a random split is a choice of that split too.
+  const handleDateColumnChange = (value: string) => {
+    if (value && !isTimeBasedSplit) setSplitChosen(true);
+    setField("dateColumn", value);
   };
 
   const handleHyperparameterOptimizationChange = (value: string) => {
@@ -870,40 +873,44 @@ export const TrainModelSectionsDialog: React.FC<TrainModelDialogProps> = (props)
                 </p>
               </div>
 
-              {/* Date Column (time-based split only) */}
-              {values.splitMethod === "time_based" && (
-                <div className="space-y-2">
-                  <Label htmlFor="dateColumn">Date Column *</Label>
-                  {values.analysisResult ? (
-                    <Select
-                      value={values.dateColumn}
-                      onValueChange={(v) => setField("dateColumn", v)}
-                    >
-                      <SelectTrigger className="w-full">
-                        <SelectValue placeholder="Select date column" />
-                      </SelectTrigger>
-                      <SelectContent>
-                        {values.analysisResult.column_names.map((columnName) => (
-                          <SelectItem key={columnName} value={columnName}>
-                            {columnName}
-                          </SelectItem>
-                        ))}
-                      </SelectContent>
-                    </Select>
-                  ) : (
-                    <DraggableInput
-                      id="dateColumn"
-                      value={values.dateColumn}
-                      onChange={(e) => setField("dateColumn", e.target.value)}
-                      placeholder="Enter date/timestamp column name"
-                      className="w-full"
-                    />
-                  )}
-                  <p className="text-xs text-muted-foreground">
-                    Column used to sort rows chronologically before splitting
-                  </p>
-                </div>
-              )}
+              {/* Date Column: sorts a time-based split; optional with a random one,
+                  where it only records the period of the rows (GEN-170) */}
+              <div className="space-y-2">
+                <Label htmlFor="dateColumn">
+                  {isTimeBasedSplit ? "Date Column *" : "Date Column"}
+                </Label>
+                {values.analysisResult ? (
+                  <Select
+                    value={values.dateColumn || (isTimeBasedSplit ? "" : NO_DATE_COLUMN)}
+                    onValueChange={(v) => handleDateColumnChange(v === NO_DATE_COLUMN ? "" : v)}
+                  >
+                    <SelectTrigger id="dateColumn" className="w-full">
+                      <SelectValue placeholder="Select date column" />
+                    </SelectTrigger>
+                    <SelectContent>
+                      {!isTimeBasedSplit && <SelectItem value={NO_DATE_COLUMN}>None</SelectItem>}
+                      {values.analysisResult.column_names.map((columnName) => (
+                        <SelectItem key={columnName} value={columnName}>
+                          {columnName}
+                        </SelectItem>
+                      ))}
+                    </SelectContent>
+                  </Select>
+                ) : (
+                  <DraggableInput
+                    id="dateColumn"
+                    value={values.dateColumn}
+                    onChange={(e) => handleDateColumnChange(e.target.value)}
+                    placeholder="Enter date/timestamp column name"
+                    className="w-full"
+                  />
+                )}
+                <p className="text-xs text-muted-foreground">
+                  {isTimeBasedSplit
+                    ? "Column used to sort rows chronologically before splitting"
+                    : "Optional. Records the dates of the training and validation rows in the version's recipe. It doesn't change the split."}
+                </p>
+              </div>
 
               {/* Group column (time-based split only, GEN-165) */}
               {values.splitMethod === "time_based" && (

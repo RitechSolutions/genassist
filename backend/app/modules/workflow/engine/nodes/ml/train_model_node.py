@@ -11,7 +11,7 @@ import pickle
 from pathlib import Path
 import re
 import time
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Optional, Tuple
 from uuid import UUID
 
 import numpy as np
@@ -272,7 +272,9 @@ class TrainModelNode(BaseNode):
                             dateColumn) is used for training and the latest fraction for
                             validation, with no shuffling.
                 - dateColumn: Name of the date/timestamp column to sort by (required when
-                            splitMethod is "time_based")
+                            splitMethod is "time_based"). With a random split it is
+                            optional and only records the period of the training and
+                            validation rows (GEN-170).
                 - splitGapDays: Optional gap for a time-based split, in days (fractions
                             for hours): training rows dated within it before the first
                             validation row are left out.
@@ -819,6 +821,12 @@ class TrainModelNode(BaseNode):
                 if split_method == "time_based" and date_column and date_column in df.columns
                 else None
             )
+            # The dates the version's periods are recorded from, for any split
+            # (GEN-170). Apart from row_dates, which also drives the baseline
+            # and the scoring of a time split: a random split keeps its own.
+            recorded_dates, dates_warning = (
+                (row_dates, None) if split_method == "time_based" else self._dates_to_record(df, date_column, X.index)
+            )
             # Each row's series (GEN-165), so "same time last week" is looked
             # up within it.
             row_groups = (
@@ -1357,8 +1365,8 @@ class TrainModelNode(BaseNode):
             date_ranges = {
                 name: span
                 for name, span in (
-                    ("training", baselines.date_range(row_dates, train_row_ids)),
-                    ("validation", baselines.date_range(row_dates, val_row_ids)),
+                    ("training", baselines.date_range(recorded_dates, train_row_ids)),
+                    ("validation", baselines.date_range(recorded_dates, val_row_ids)),
                 )
                 if span
             }
@@ -1385,7 +1393,7 @@ class TrainModelNode(BaseNode):
                     },
                     fingerprint=recipe_fingerprint,
                     columns=recipe_columns,
-                    date_column=date_column if split_method == "time_based" else None,
+                    date_column=date_column if recorded_dates is not None else None,
                     # The ranges of the rows actually used (after a split
                     # gap and dropped rows), as the baseline reports them (GEN-81).
                     date_ranges=date_ranges or recipe_date_ranges,
@@ -1568,6 +1576,7 @@ class TrainModelNode(BaseNode):
             ]
             training_warnings = (
                 dropped_row_warnings
+                + ([dates_warning] if dates_warning else [])
                 + auto_fill_warnings
                 + ([scoring_warning] if scoring_warning else [])
                 + training_warnings
@@ -2253,6 +2262,58 @@ class TrainModelNode(BaseNode):
             "output_columns": output_columns,
             "day_first": day_first,
         }
+
+    @staticmethod
+    def _dates_to_record(
+        df: pd.DataFrame, date_column: Optional[str], used_rows: pd.Index
+    ) -> Tuple[Optional[pd.Series], Optional[str]]:
+        """A random split's dates, only used to record the period of its rows
+        (GEN-170), and a warning when the chosen column can't give them. Only
+        the rows being split are read. The split doesn't need the dates, so
+        they never fail the training."""
+        if not date_column:
+            return None, None
+
+        def left_out(reason: str) -> Tuple[None, str]:
+            return None, f"The training and validation dates were not recorded: {reason}."
+
+        if date_column not in df.columns:
+            return left_out(f"the data has no column '{date_column}'")
+        if not df.index.is_unique:  # each row's date is looked up by its label
+            return left_out("the data's row labels repeat, e.g. its rows have more values than the header")
+        try:
+            values = df.loc[used_rows, date_column]
+            written_dates = ml_utils.only_dates(values)
+            if written_dates.isna().all():
+                return left_out(f"'{date_column}' doesn't hold dates such as 2024-01-31")
+            order = ml_utils.numeric_date_order(written_dates)["order"]
+            if order in ("ambiguous", "mixed"):
+                return left_out(
+                    f"the dates in '{date_column}' (e.g. 01/02/2024) could be day-first or month-first; "
+                    "write them as YYYY-MM-DD"
+                )
+            # Year-first dates apart: a day-first column would swap their day and month.
+            year_first = written_dates.astype(str).str.match(r"\d{4}")
+            dates = pd.concat(
+                [ml_utils.parse_date_column(part) for part in (written_dates[year_first], written_dates[~year_first])
+                 if len(part)]
+            ).reindex(values.index)
+            dates = pd.to_datetime(dates, utc=True).dt.tz_localize(None) if dates.dtype == object else dates
+            filled = values.notna() & (values.astype(str).str.strip() != "")
+            unread = int((filled & dates.isna()).sum())
+            if unread > 0.1 * int(filled.sum()):
+                return left_out(
+                    f"{unread} of {int(filled.sum())} values in '{date_column}' are not dates such as 2024-01-31"
+                )
+            return dates, (
+                f"{unread} value(s) in '{date_column}' are not dates, so the recorded training and "
+                "validation dates leave them out."
+                if unread
+                else None
+            )
+        except Exception as date_error:
+            logger.warning(f"Could not read the dates in '{date_column}': {date_error}")
+            return left_out(f"the dates in '{date_column}' could not be read")
 
     @staticmethod
     def _validate_column_transform_config(item: Dict[str, Any]) -> None:
