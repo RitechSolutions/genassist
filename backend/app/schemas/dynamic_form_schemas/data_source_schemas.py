@@ -395,6 +395,10 @@ DATA_SOURCE_SCHEMAS: Dict[str, TypeSchema] = {
         name="Gmail",
         fields=[],
     ),
+    "google_drive": TypeSchema(
+        name="Google Drive",
+        fields=[],
+    ),
     "o365": TypeSchema(
         name="Office 365",
         fields=[],
