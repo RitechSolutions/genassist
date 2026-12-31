@@ -4,6 +4,7 @@ import { Badge } from "@/components/badge";
 import { Button } from "@/components/button";
 import { DataSource } from "@/interfaces/dataSource.interface";
 import { CheckCircle, AlertCircle, HelpCircle, Database } from "lucide-react";
+import { isOAuthSource } from "../oauthSources";
 
 interface DataSourceCardProps {
   dataSources: DataSource[];
@@ -28,7 +29,7 @@ export function DataSourceCard({
   onDeleteDataSource,
 }: DataSourceCardProps) {
   const getConnectionBadge = (dataSource: DataSource) => {
-    const status = ["gmail", "o365"].includes(dataSource.source_type)
+    const status = isOAuthSource(dataSource.source_type)
       ? dataSource.connection_data.user_email !== undefined
         ? "Connected"
         : "Error"

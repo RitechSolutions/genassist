@@ -28,6 +28,17 @@ import {
 import { useQuery } from "@tanstack/react-query";
 import { GmailConnection } from "./GmailConnection";
 import { Office365Connection } from "./Office365Connection";
+import { GoogleDriveConnection } from "./GoogleDriveConnection";
+import {
+  GOOGLE_DRIVE_SOURCE_TYPE,
+  isOAuthSource,
+  isOwnPendingSource,
+  isSignInComplete,
+  oauthSourceLabel,
+} from "../oauthSources";
+import { offeredSourceTypes } from "../offeredSourceTypes";
+import { useFeatureFlagVisible } from "@/components/featureFlag";
+import { FeatureFlags } from "@/config/featureFlags";
 import { SalesforceConnection } from "./SalesforceConnection";
 import { SchemaFormRenderer } from "@/components/SchemaFormRenderer";
 import { isAdvancedField } from "@/components/SchemaFormRenderer/schemaFormUtils";
@@ -85,6 +96,13 @@ export function DataSourceDialog({
   // Bumped once the edited source (possibly fetched async for OAuth types) is
   // ready, so CRUDDialog re-initializes the form values from it via `resetKey`.
   const [formResetToken, setFormResetToken] = useState(0);
+  // The half-created data source the Google Drive panel made in this dialog.
+  const [pendingDriveSourceId, setPendingDriveSourceId] = useState<
+    string | undefined
+  >();
+  const isGoogleDriveEnabled = useFeatureFlagVisible(
+    FeatureFlags.DATA_SOURCES.GOOGLE_DRIVE,
+  );
 
   const { data, isLoading: isLoadingConfig } = useQuery({
     queryKey: ["dataSourceSchemas"],
@@ -127,7 +145,7 @@ export function DataSourceDialog({
       resetExtraState();
       if (dataSourceToEdit && mode === "edit") {
         if (
-          ["gmail", "o365"].includes(dataSourceToEdit.source_type) &&
+          isOAuthSource(dataSourceToEdit.source_type) &&
           dataSourceToEdit.id
         ) {
           try {
@@ -213,9 +231,15 @@ export function DataSourceDialog({
       ? currentDataSource
       : dataSourceToEdit;
 
+  // The stored data source the form is editing; none while a new one is created.
+  const storedDataSource = mode === "edit" ? editSource ?? undefined : undefined;
+  // An existing Google Drive data source keeps its type in the list while the switch is off.
+  const isEditingGoogleDrive =
+    storedDataSource?.source_type.toLowerCase() === GOOGLE_DRIVE_SOURCE_TYPE;
+
   // Show the General/Advanced tabs when the schema has advanced fields (never for OAuth or Salesforce).
   const selectedSchema = dataSourceSchemas[selectedSourceType];
-  const isOAuthSourceType = ["gmail", "o365"].includes(selectedSourceType);
+  const isOAuthSourceType = isOAuthSource(selectedSourceType);
   const isSalesforceSourceType = selectedSourceType === "salesforce";
   const hasAdvancedContent =
     !isOAuthSourceType &&
@@ -262,7 +286,7 @@ export function DataSourceDialog({
       loadingLabel={{ create: "Create", edit: "Update" }}
       successMessage={(values, m) =>
         m === "create"
-          ? ["gmail", "o365"].includes(values.sourceType) && values.dataSourceId
+          ? isOAuthSource(values.sourceType) && values.dataSourceId
             ? "Data source updated successfully."
             : "Data source created successfully."
           : "Data source updated successfully."
@@ -291,9 +315,9 @@ export function DataSourceDialog({
           return { connectionData: "invalid" };
         }
 
-        if (["gmail", "o365"].includes(values.sourceType)) {
+        if (isOAuthSource(values.sourceType)) {
           const oauthDataSource =
-            currentDataSource ||
+            storedDataSource ||
             ({
               id: values.dataSourceId,
               oauth_status: "disconnected",
@@ -303,11 +327,11 @@ export function DataSourceDialog({
               is_active: 0,
             } as DataSource);
 
-          if (oauthDataSource.oauth_status !== "connected") {
+          if (!isSignInComplete(oauthDataSource, values.sourceType)) {
             toast.error(
-              `Please authorize ${
-                values.sourceType === "o365" ? "Office 365" : "Gmail"
-              } access before saving.`,
+              `Please authorize ${oauthSourceLabel(
+                values.sourceType,
+              )} access before saving.`,
             );
             return { connectionData: "invalid" };
           }
@@ -369,10 +393,16 @@ export function DataSourceDialog({
           JSON.stringify(values.connectionData) !==
             JSON.stringify(testedConnectionData);
 
+        // A Google Drive connection is saved by its sign-in, so the form leaves it untouched.
+        const isConnectionSavedBySignIn =
+          values.sourceType === GOOGLE_DRIVE_SOURCE_TYPE;
+
         const payload: Partial<DataSource> = {
           name: values.name,
           source_type: values.sourceType,
-          connection_data: values.connectionData,
+          connection_data: isConnectionSavedBySignIn
+            ? undefined
+            : values.connectionData,
           connection_status: hasChangedSinceTest
             ? undefined
             : testStatus ?? undefined,
@@ -381,7 +411,7 @@ export function DataSourceDialog({
 
         if (m === "create") {
           if (
-            ["gmail", "o365"].includes(values.sourceType) &&
+            isOAuthSource(values.sourceType) &&
             values.dataSourceId
           ) {
             const updated = await updateDataSource(
@@ -403,9 +433,17 @@ export function DataSourceDialog({
       {({ values, setField, activeTab }) => {
         const sourceType = values.sourceType;
         const connectionData = values.connectionData;
-        const isOAuthType = ["gmail", "o365"].includes(sourceType);
+        const isOAuthType = isOAuthSource(sourceType);
         const isSalesforce = sourceType === "salesforce";
         const schema = dataSourceSchemas[sourceType];
+        const isGoogleDriveOffered =
+          isGoogleDriveEnabled ||
+          isEditingGoogleDrive ||
+          sourceType === GOOGLE_DRIVE_SOURCE_TYPE;
+        const sourceTypeOptions = offeredSourceTypes(
+          Object.keys(dataSourceSchemas),
+          isGoogleDriveOffered,
+        );
 
         const hasChangedSinceTest =
           testStatus !== null &&
@@ -459,13 +497,11 @@ export function DataSourceDialog({
                       <SelectValue placeholder="Select Source Type" />
                     </SelectTrigger>
                     <SelectContent>
-                      {Object.entries(dataSourceSchemas).map(
-                        ([type, schema]) => (
-                          <SelectItem key={type} value={type}>
-                            {schema.name}
-                          </SelectItem>
-                        ),
-                      )}
+                      {sourceTypeOptions.map((type) => (
+                        <SelectItem key={type} value={type}>
+                          {dataSourceSchemas[type].name}
+                        </SelectItem>
+                      ))}
                     </SelectContent>
                   </Select>
                 )}
@@ -510,6 +546,31 @@ export function DataSourceDialog({
                       }
                       dataSourceName={values.name}
                       onDataSourceCreated={(id) => setField("dataSourceId", id)}
+                    />
+                  )}
+
+                  {sourceType === GOOGLE_DRIVE_SOURCE_TYPE && (
+                    <GoogleDriveConnection
+                      dataSource={
+                        storedDataSource ||
+                        (isOwnPendingSource(
+                          values.dataSourceId,
+                          pendingDriveSourceId,
+                        )
+                          ? ({
+                              id: values.dataSourceId,
+                              name: values.name,
+                              source_type: sourceType,
+                              connection_data: connectionData,
+                              is_active: 0,
+                            } as DataSource)
+                          : undefined)
+                      }
+                      dataSourceName={values.name}
+                      onDataSourceCreated={(id) => {
+                        setPendingDriveSourceId(id);
+                        setField("dataSourceId", id);
+                      }}
                     />
                   )}
 
