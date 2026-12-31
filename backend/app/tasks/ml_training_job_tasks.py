@@ -103,8 +103,9 @@ def _stop_worker() -> None:
     os._exit(1)
 
 
-def _free_worker_if_still_fitting(job_id: str) -> None:
-    """Stop the worker when a job timed out while a model fit still runs in a thread.
+def free_worker_if_still_fitting(what: str) -> None:
+    """Stop the worker when a job or pipeline run (``what``, for the log) timed
+    out while a model fit still runs in a thread.
 
     A thread can't be stopped: cancelling the job's coroutine leaves the fit
     running, holding the "ml" worker (and asyncio.run would wait for it on exit).
@@ -116,7 +117,7 @@ def _free_worker_if_still_fitting(job_id: str) -> None:
 
     if training_progress.fits_running() == 0:
         return
-    logger.critical(f"Training job {job_id} timed out while a model fit was still running; stopping the worker to end it")
+    logger.critical(f"{what} timed out while a model fit was still running; stopping the worker to end it")
     _stop_worker()
 
 
@@ -248,7 +249,7 @@ async def _run_job(store: training_jobs.TrainingJobStore, job_id: str, payload: 
             error=_error_message(asyncio.TimeoutError()),
             progress=progress_snapshot(),
         )
-        _free_worker_if_still_fitting(job_id)
+        free_worker_if_still_fitting(f"Training job {job_id}")
         raise
     except Exception as e:
         stop_heartbeat.set()

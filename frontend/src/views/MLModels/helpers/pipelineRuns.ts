@@ -77,7 +77,8 @@ const STATUS_META: Record<string, RunStatusMeta> = {
     spinning: false,
   },
   cancelled: {
-    label: "Cancelled",
+    // Ended before it finished (its time limit); its alert says "stopped" too.
+    label: "Stopped",
     className: "border-border bg-muted text-muted-foreground",
     spinning: false,
   },

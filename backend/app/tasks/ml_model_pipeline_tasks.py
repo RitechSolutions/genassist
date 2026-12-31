@@ -2,6 +2,7 @@
 Celery tasks for ML model pipeline execution.
 """
 
+import asyncio
 import logging
 from contextlib import ExitStack
 from uuid import UUID
@@ -33,6 +34,7 @@ from app.services.ml_pipeline_run_files import (  # noqa: F401  (re-exported for
 )
 from app.tasks.base import (
     ABANDONED_RUN_ERROR,
+    TERMINAL_RUN_STATUSES,
     run_async_in_celery,
     run_task_for_all_tenants,
     should_execute_run,
@@ -45,6 +47,11 @@ from app.modules.websockets.socket_connection_manager import SocketConnectionMan
 from app.services.realtime_notifications import emit_notification, notification_payload
 
 logger = logging.getLogger(__name__)
+
+RUN_TIMEOUT_SECONDS = 2 * 60 * 60
+TIME_LIMIT_ERROR = (
+    f"The run reached its {RUN_TIMEOUT_SECONDS // 3600}-hour time limit and was stopped before it finished."
+)
 
 
 def _training_succeeded(execution_output: Dict[str, Any]) -> bool:
@@ -134,8 +141,8 @@ async def _commit_run_writes(run_id: UUID) -> bool:
 
 
 async def _retire_failed_run_candidates(session, run_id: UUID) -> None:
-    """Retire the candidate versions a failed run registered, in the session's
-    transaction: a failed run can't be promoted, so its model is not offered."""
+    """Retire the candidate versions a failed or stopped run registered, in the
+    session's transaction: such a run can't be promoted, so its model is not offered."""
     from app.repositories.ml_model_versions import MLModelVersionsRepository
     from app.services.ml_model_versions import MLModelVersionsService
 
@@ -174,6 +181,51 @@ async def _alert_if_scheduled(scheduled: bool, session, run_id: UUID) -> None:
         await alert_scheduled_run(session, run_id)
     except Exception:
         logger.warning("Scheduled run alert for run %s failed", run_id, exc_info=True)
+
+
+def _being_stopped() -> bool:
+    """Whether this run itself is being cancelled (its time limit), not only a call one of its steps made."""
+    task = asyncio.current_task()
+    return bool(task and task.cancelling())
+
+
+async def _stop_run(session, session_factory, run_id: UUID, scheduled: bool) -> None:
+    """Save a run ended before it finished as stopped (CANCELLED), and alert if it was scheduled (GEN-175).
+
+    Never raises, so the cancellation that stopped the run goes on afterwards.
+    """
+    from app.core.utils.db_connection_utils import rollback_scope_session
+
+    try:
+        # Whatever the run was writing is undone first: it may hold locks on
+        # the rows changed below.
+        try:
+            await session.rollback()
+        except Exception as e:
+            logger.warning(f"Could not roll back stopped pipeline run {run_id}: {e}")
+        await rollback_scope_session(context="ml_pipeline_run")
+
+        # A new session: the run's own was interrupted, perhaps in mid-query.
+        async with session_factory() as stop_session:
+            run_repository = MLModelPipelineRunRepository(stop_session)
+            run = await run_repository.get_by_id(run_id)
+            # Stopped after its result was saved (e.g. during its alert): that result stands.
+            if getattr(run.status, "value", run.status) in TERMINAL_RUN_STATUSES:
+                return
+            await run_repository.update_status(
+                run_id, PipelineRunStatus.CANCELLED, error_message=TIME_LIMIT_ERROR
+            )
+            await _retire_failed_run_candidates(stop_session, run_id)
+            await stop_session.commit()
+            logger.error(f"Pipeline run {run_id} was stopped: {TIME_LIMIT_ERROR}")
+            await _alert_if_scheduled(scheduled, stop_session, run_id)
+    except AppException as e:
+        if e.error_key == ErrorKey.NOT_FOUND:
+            logger.debug(f"Pipeline run {run_id} not found when stopping it, skipping")
+        else:
+            logger.error(f"Could not save pipeline run {run_id} as stopped: {e}")
+    except Exception as e:
+        logger.error(f"Could not save pipeline run {run_id} as stopped: {e}", exc_info=True)
 
 
 async def execute_pipeline_run_async(run_id: UUID, scheduled: bool = False):
@@ -334,7 +386,14 @@ async def execute_pipeline_run_async(run_id: UUID, scheduled: bool = False):
                     # Kept when the quality gate left the live version live.
                     await _alert_if_scheduled(scheduled, session, run_id)
 
-            except Exception as e:
+            except (Exception, asyncio.CancelledError) as e:
+                if isinstance(e, asyncio.CancelledError) and _being_stopped():
+                    # run_async_in_celery's time limit; `except Exception` misses it.
+                    await _stop_run(session, session_factory, run_id, scheduled)
+                    from app.tasks.ml_training_job_tasks import free_worker_if_still_fitting
+
+                    free_worker_if_still_fitting(f"Pipeline run {run_id}")
+                    raise
                 logger.error(
                     f"Error executing pipeline run {run_id}: {str(e)}", exc_info=True
                 )
@@ -346,7 +405,7 @@ async def execute_pipeline_run_async(run_id: UUID, scheduled: bool = False):
                     await session.rollback()
                     await _commit_run_writes(run_id)
                     await run_repository.update_status(
-                        run_id, PipelineRunStatus.FAILED, error_message=str(e)
+                        run_id, PipelineRunStatus.FAILED, error_message=str(e) or type(e).__name__
                     )
                     await _retire_failed_run_candidates(session, run_id)
                     await session.commit()
@@ -412,7 +471,7 @@ def execute_pipeline_run_task(run_id: str, scheduled: bool = False):
     try:
         run_async_in_celery(
             execute_pipeline_run_async_with_scope(UUID(run_id), scheduled=scheduled),
-            timeout=2 * 60 * 60,
+            timeout=RUN_TIMEOUT_SECONDS,
             task_name=f"execute_pipeline_run_task[{run_id}]",
         )
 

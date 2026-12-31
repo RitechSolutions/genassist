@@ -52,6 +52,10 @@ describe("runStatusMeta", () => {
     expect(runStatusMeta("completed").spinning).toBe(false);
   });
 
+  it("calls a run ended before it finished stopped, as its alert does", () => {
+    expect(runStatusMeta("cancelled").label).toBe("Stopped");
+  });
+
   it("falls back to the raw status for unknown values", () => {
     expect(runStatusMeta("weird").label).toBe("weird");
     expect(runStatusMeta("weird").spinning).toBe(false);
