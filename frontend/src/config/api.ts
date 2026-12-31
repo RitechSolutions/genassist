@@ -41,11 +41,15 @@ export const API_PREPROCESSING_TIMEOUT_MS = 630000;
  */
 export const API_WORKFLOW_TEST_TIMEOUT_MS = 1200000;
 
+/** Request fields masked when a request error is serialized, for example into logs. The request itself is unchanged. */
+const REDACTED_ERROR_FIELDS = ["data", "authorization"];
+
 const api = axios.create({
   headers: {
     "Content-Type": "application/json",
   },
   timeout: API_DEFAULT_TIMEOUT_MS,
+  redact: REDACTED_ERROR_FIELDS,
 });
 
 export { API_UPLOAD_TIMEOUT_MS } from "@/config/uploadConstants";
