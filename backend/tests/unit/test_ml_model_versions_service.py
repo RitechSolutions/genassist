@@ -2112,6 +2112,16 @@ class TestEvaluations:
             result = await self._evaluation(session, model)
         assert (result.last_run_status, result.last_run_ended_at) == ("failed", self.LATER)
 
+    @pytest.mark.asyncio
+    async def test_a_stopped_run_counts_as_the_last_one(self, sessions):
+        # GEN-175: a run that reached its time limit is saved as cancelled.
+        async with sessions() as session:
+            model = await self._model(session, {}, active=1)
+            await self._run(session, model, "completed", self.OLD)
+            await self._run(session, model, "cancelled", self.LATER)
+            result = await self._evaluation(session, model)
+        assert (result.last_run_status, result.last_run_ended_at) == ("cancelled", self.LATER)
+
 
 class TestTrueIsNotOne:
     @pytest.mark.asyncio

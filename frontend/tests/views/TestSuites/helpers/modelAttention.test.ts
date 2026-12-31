@@ -174,6 +174,12 @@ describe("evaluateModel", () => {
     expect(titles({ ...failed, last_run_status: "completed" })).toEqual([]);
   });
 
+  it("reports a last run that was stopped before it finished, until a newer file goes live (GEN-175)", () => {
+    const stopped = { last_run_status: "cancelled", last_run_ended_at: "2026-12-20T23:30:00Z" } as const;
+    expect(titles(stopped)[0]).toMatch(/^Last training run was stopped on .*20/);
+    expect(titles({ ...stopped, file_added_at: "2026-12-21T12:00:00Z" })).toEqual([]);
+  });
+
   it("reports the best candidate that doesn't score worse than the live version", () => {
     expect(titles({ other_versions: [other(4, null)] })).toEqual(["v4 is waiting for review"]);
     expect(titles({ other_versions: [other(1, scores(6))] })).toEqual(["v1 is waiting for review"]);

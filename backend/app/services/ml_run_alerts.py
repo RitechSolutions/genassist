@@ -7,13 +7,15 @@ live tells the team by email and/or Slack. A run that went live sends nothing.
 - Recipients come from the tenant's "ML Run Alerts" App Setting: email
   addresses and a Slack channel. Slack uses the bot token of the tenant's
   active Slack App Setting.
-- Outcomes: failed (the run failed, or its worker died), stopped (the run was
-  cancelled; nothing cancels a pipeline run yet, so this is ready for when
-  something does) and kept (the run finished but the live version stayed
-  live). A run is kept when it completed with its version kept as a
-  candidate, as a run does on a model with an Active version (GEN-174) or
-  with a version waiting for its first promotion, or
-  when the quality gate of item 1.5 records "kept_live" in the run's output.
+- Outcomes:
+  failed: the run hit an error, or its worker died.
+  stopped: the run was ended before it finished, and is saved as
+  ``cancelled``. Today that is a run that reached its time limit (GEN-175).
+  kept: the run finished but the live version stayed live. It completed with
+  its version kept as a candidate, as a run does on a model with an Active
+  version (GEN-174) or with a version waiting for its first promotion, or the
+  quality gate of item 1.5 recorded "kept_live" in the run's output. So a
+  candidate the gate refused is kept, not stopped.
   A kept alert shows the candidate's and the live version's scores.
 
 Sending never fails or changes the run: every problem is logged and skipped.
