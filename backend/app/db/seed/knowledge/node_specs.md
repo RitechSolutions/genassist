@@ -1295,7 +1295,7 @@ There is one `output_<case id>` handler per entry in `cases` (case `case_1` → 
 | featureColumns | tags | Yes | Feature column names |
 | validationSplit | number | Yes | Train/test split ratio (default: 0.2, range: 0.1–0.5) |
 | splitMethod | select | No | random or time_based. Defaults to time_based when dateColumn is set (validation rows are the latest), else random |
-| dateColumn | text | No | Date/time column a time_based split sorts by |
+| dateColumn | text | No | Date/time column a time_based split sorts by. Optional with random (set splitMethod to random explicitly): only records the training and validation periods |
 | splitGapDays | number | No | time_based only: leave out training rows dated within this many days before the first validation row (e.g. 7) |
 | randomSeed | number | No | Seed of the random split (default 42) |
 | name | text | No | Node name |

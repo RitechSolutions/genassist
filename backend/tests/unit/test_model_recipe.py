@@ -13,7 +13,9 @@ import numpy as np
 import pandas as pd
 import pytest
 from sklearn.ensemble import RandomForestRegressor
+from sklearn.model_selection import train_test_split
 
+from app.modules.workflow.engine.nodes.ml import ml_utils
 from app.modules.workflow.engine.nodes.ml import recipe as recipe_module
 from app.modules.workflow.engine.nodes.ml.train_model_node import TrainModelNode
 from app.modules.workflow.engine.workflow_state import WorkflowState
@@ -210,6 +212,158 @@ async def test_a_split_gap_shows_in_the_recipes_training_dates(tmp_path):
     assert gap_period["validation"] == plain_period["validation"]
     assert gap_period["training"]["start"] == plain_period["training"]["start"]
     assert gap_period["training"]["end"] < plain_period["training"]["end"]
+
+
+@pytest.mark.asyncio
+async def test_a_random_split_records_the_dates_of_the_rows_it_used(tmp_path):
+    """GEN-170: the periods are those of each side's own rows."""
+    df = _daily()
+    result = await _train(tmp_path, df, splitMethod="random", dateColumn="date")
+    used = df.dropna(subset=["target"])
+    training, validation = train_test_split(used["date"], test_size=0.25, random_state=42)
+    data = result["recipe"]["data"]
+    assert data["date_column"] == "date"
+    assert data["split_periods"] == {
+        "training": {"start": training.min(), "end": training.max()},
+        "validation": {"start": validation.min(), "end": validation.max()},
+    }
+    assert result["date_ranges"] == data["split_periods"]
+
+
+@pytest.mark.asyncio
+async def test_a_date_column_changes_nothing_else_about_a_random_split(tmp_path):
+    plain = await _train(tmp_path, _daily(), splitMethod="random")
+    dated = await _train(tmp_path, _daily(), splitMethod="random", dateColumn="date")
+    assert dated["metrics"] == plain["metrics"]
+    assert dated["baseline"] == plain["baseline"]
+    assert dated["recipe"]["data"]["fingerprint"] == plain["recipe"]["data"]["fingerprint"]
+    assert dated["recipe"]["split"] == plain["recipe"]["split"]
+    assert dated["recipe"]["data"]["rows"] == plain["recipe"]["data"]["rows"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "date_column,reason",
+    [(None, None), ("", None), ("missing", "no column 'missing'"), ("note", "doesn't hold dates"),
+     ("x", "doesn't hold dates")],
+)
+async def test_a_random_split_without_usable_dates_leaves_them_out(tmp_path, date_column, reason):
+    """No column, one that isn't in the data, text, or numbers: no dates, no
+    error, and a warning when a column was chosen."""
+    result = await _train(tmp_path, _daily(), splitMethod="random", dateColumn=date_column)
+    assert result["success"] is True
+    assert result["recipe"]["data"]["date_column"] is None
+    assert result["recipe"]["data"]["split_periods"] == {}
+    assert "date_ranges" not in result
+    warnings = [w for w in result.get("warnings", []) if "dates were not recorded" in w]
+    assert len(warnings) == (1 if reason else 0)
+    assert reason is None or reason in warnings[0]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("space", ["", " "])
+async def test_dates_that_could_be_day_or_month_first_are_not_guessed(tmp_path, space):
+    """1 to 12 February written day first would read as January to December."""
+    df = pd.concat([_daily(12).drop(columns="date")] * 5, ignore_index=True)
+    df["date"] = [f"{space}{day:02d}/02/2024" for day in range(1, 13)] * 5
+    result = await _train(tmp_path, df, splitMethod="random", dateColumn="date")
+    assert result["recipe"]["data"]["split_periods"] == {}
+    assert any("day-first or month-first" in w for w in result["warnings"])
+
+
+@pytest.mark.asyncio
+async def test_a_few_values_that_are_not_dates_are_left_out_with_a_warning(tmp_path):
+    """pandas reads a time alone, or "now", as today."""
+    df = _daily().dropna().reset_index(drop=True)
+    df.loc[[20, 30, 40], "date"] = ["08:30", "now", "unknown"]
+    result = await _train(tmp_path, df, splitMethod="random", dateColumn="date")
+    periods = result["recipe"]["data"]["split_periods"]
+    assert max(periods["training"]["end"], periods["validation"]["end"]) == "2024-02-29"
+    assert any("3 value(s) in 'date' are not dates" in w for w in result["warnings"])
+
+
+@pytest.mark.asyncio
+async def test_a_column_that_stops_holding_dates_later_on_is_not_recorded(tmp_path):
+    """Its first rows are dates, so a look at the first rows alone passes it."""
+    df = pd.concat([_daily(300), _daily(300).assign(date="unknown")], ignore_index=True)
+    result = await _train(tmp_path, df, splitMethod="random", dateColumn="date")
+    assert result["recipe"]["data"]["split_periods"] == {}
+    assert any("values in 'date' are not dates" in w for w in result["warnings"])
+
+
+@pytest.mark.asyncio
+async def test_only_the_rows_being_split_decide_whether_dates_are_recorded(tmp_path):
+    """Rows without a target are dropped, so their dates don't matter."""
+    df = _daily()
+    unused = pd.DataFrame({"date": ["TBD"] * 20 + ["01/02/2024"], "x": 0.0, "note": "a", "target": np.nan})
+    result = await _train(
+        tmp_path, pd.concat([unused, df], ignore_index=True), splitMethod="random", dateColumn="date"
+    )
+    assert set(result["recipe"]["data"]["split_periods"]) == {"training", "validation"}
+    assert not any("dates" in w for w in result.get("warnings", []))
+
+
+@pytest.mark.asyncio
+async def test_other_values_among_the_first_rows_dont_hide_a_column_of_dates(tmp_path):
+    df = _daily(1000).dropna().reset_index(drop=True)
+    df.loc[:24, "date"] = "unknown"
+    result = await _train(tmp_path, df, splitMethod="random", dateColumn="date")
+    assert set(result["recipe"]["data"]["split_periods"]) == {"training", "validation"}
+    assert any("25 value(s)" in w for w in result["warnings"])
+
+
+@pytest.mark.parametrize(
+    "value",
+    ["2024-01-05", "2024/1/5", "2024-01", "13/02/2024", "05.01.2024", "5 Jan 2024", "January 5th, 2024",
+     "2024-01-05 08:30", "2024-01-05T08:30:00.123Z", "2024-01-05 08:30:00+01:00", "2024-01-05 08:30:00+00",
+     "2024-01-05 08:30 GMT", "05-Jan-2024", "1/13/2024 8:30 PM"],
+)
+def test_one_clearly_written_date_counts_as_a_date(value):
+    assert ml_utils.only_dates(pd.Series([value])).notna().all()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("suffix", ["", " 08:30 UTC", " 08:30 PM", " 08:30:00+00"])
+async def test_year_first_dates_keep_their_month_in_a_day_first_column(tmp_path, suffix):
+    """Read day first, 2024-01-05 08:30 UTC would be 1 May."""
+    df = _daily(60).dropna().reset_index(drop=True)
+    days = pd.to_datetime(df["date"])
+    df["date"] = [f"{d:%Y-%m-%d}{suffix}" if i % 3 else f"{d:%d/%m/%Y}" for i, d in enumerate(days)]
+    result = await _train(tmp_path, df, splitMethod="random", dateColumn="date")
+    periods = result["recipe"]["data"]["split_periods"]
+    assert min(p["start"] for p in periods.values())[:10] == "2024-01-01"
+    assert max(p["end"] for p in periods.values())[:10] == "2024-02-29"
+
+
+@pytest.mark.parametrize(
+    "value",
+    ["24-01-05", "05/01/24", "Thu 01/02/2024", "2024-01-08/2024-01-14", "08:30", "now", "1.2.3", "2024", "n/a"],
+)
+def test_a_value_that_could_be_misread_is_not_a_date(value):
+    assert ml_utils.only_dates(pd.Series([value])).isna().all()
+
+
+@pytest.mark.asyncio
+async def test_repeated_row_labels_dont_fail_a_random_split(tmp_path):
+    """A file whose rows have one more value than its header: pandas takes the
+    first value as the row label, and labels can repeat."""
+    df = _daily().dropna()
+    path = tmp_path / "labels.csv"
+    lines = [",".join(df.columns)]
+    lines += [f"{i % 20}," + ",".join(str(v) for v in row) for i, row in enumerate(df.itertuples(index=False))]
+    path.write_text("\n".join(lines) + "\n")
+    result = await _train(tmp_path, df, fileUrl=str(path), splitMethod="random", dateColumn="date")
+    assert result["success"] is True
+    assert result["recipe"]["data"]["split_periods"] == {}
+    assert any("row labels repeat" in w for w in result["warnings"])
+
+
+@pytest.mark.asyncio
+async def test_a_random_run_without_a_validation_split_records_the_training_dates_only(tmp_path):
+    result = await _train(tmp_path, _daily(), splitMethod="random", dateColumn="date", validationSplit=0)
+    assert result["recipe"]["data"]["split_periods"] == {
+        "training": {"start": "2024-01-01", "end": "2024-02-29"},
+    }
 
 
 def test_the_api_returns_a_versions_recipe():

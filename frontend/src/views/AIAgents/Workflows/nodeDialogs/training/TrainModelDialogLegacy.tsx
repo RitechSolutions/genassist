@@ -50,6 +50,7 @@ import {
 } from "./scoringOptions";
 import { FeatureEngineeringHandler } from "./components/FeatureEngineeringHandler";
 import { useTrainingInputFile } from "../../hooks/useTrainingInputFile";
+import { splitFieldsToSave } from "./splitFields";
 import { useNodeDialogState } from "../useNodeDialogState";
 import { ML_MODEL_TYPES } from "@/constants/mlModelTypes";
 import {
@@ -127,14 +128,14 @@ export const TrainModelDialogLegacy: React.FC<TrainModelDialogProps> = (props) =
       featureColumns: v.featureColumns,
       modelParameters: v.modelParameters,
       validationSplit: v.validationSplit,
-      // A split method the node never stored and that is only the implied
-      // default (time-based with a date column) isn't written back, so
-      // opening such a node doesn't count as a change.
-      splitMethod:
-        !data.splitMethod && v.splitMethod === (data.dateColumn ? "time_based" : "random")
-          ? data.splitMethod
-          : v.splitMethod,
-      dateColumn: v.splitMethod === "time_based" ? v.dateColumn : undefined,
+      // This dialog has no date column for a random split, so it keeps the one
+      // a saved random split already has (GEN-170) and never adds one.
+      ...splitFieldsToSave(
+        v.splitMethod === "time_based"
+          ? v
+          : { ...v, dateColumn: data.splitMethod === "random" ? data.dateColumn : undefined },
+        data
+      ),
       hyperparameterOptimization: v.hyperparameterOptimization,
       optimizationConfig:
         v.hyperparameterOptimization === "none" ? undefined : v.optimizationConfig,

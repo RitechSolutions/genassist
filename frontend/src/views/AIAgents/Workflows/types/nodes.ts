@@ -755,7 +755,7 @@ export interface TrainModelNodeData extends BaseNodeData {
   randomSeed?: number; // Seed for the random split (default: 42)
   splitGapDays?: number; // Time-based split: days before validation left out of training
   splitMethod?: SplitMethod; // How to split train/validation data (default: "random")
-  dateColumn?: string; // Date/timestamp column to sort by when splitMethod is "time_based"
+  dateColumn?: string; // Time-based split: the column rows are sorted by. Random split: optional, only records the training and validation periods
   groupColumn?: string; // Time-based split: each row's series (e.g. a location), so "same time last week" matches within it
   hyperparameterOptimization?: HyperparameterOptimizationMethod; // Search method (default: "none")
   optimizationConfig?: OptimizationConfig; // Overrides for the selected search method

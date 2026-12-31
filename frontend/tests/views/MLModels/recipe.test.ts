@@ -57,6 +57,15 @@ describe("recipeSections", () => {
     expect(value("Data", "Columns")).toBe("x, target");
   });
 
+  it("leaves the dates out for a model with no date column (GEN-170)", () => {
+    const undated = { ...recipe, data: { ...recipe.data, date_column: null, split_periods: {} } };
+    const labels = recipeSections(undated).find((s) => s.title === "Data")?.rows.map((r) => r.label);
+    expect(labels).toContain("Training rows");
+    expect(labels).not.toContain("Date column");
+    expect(labels).not.toContain("Training period");
+    expect(labels).not.toContain("Validation period");
+  });
+
   it("shows the split, steps, parameters, libraries and seed", () => {
     expect(value("Split", "Method")).toBe("Time-based");
     expect(value("Split", "Validation share")).toBe("25%");
