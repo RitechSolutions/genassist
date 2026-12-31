@@ -9,6 +9,7 @@ from app.db.models.datasource import DataSourceModel
 from app.repositories.db_repository import DbRepository
 from app.schemas.datasource import DataSourceCreate
 from starlette_context import context
+from starlette_context.errors import ContextDoesNotExistError
 
 @inject
 class DataSourcesRepository(DbRepository[DataSourceModel]):
@@ -58,7 +59,11 @@ class DataSourcesRepository(DbRepository[DataSourceModel]):
         for key, value in update_data.items():
             setattr(datasource, key, value)
         
-        datasource.updated_by = context.get("user_id")
+        try:
+            datasource.updated_by = context.get("user_id")
+        except (LookupError, ContextDoesNotExistError):
+            # No signed-in user outside a web request.
+            pass
         await self.db.flush()
         await self.db.refresh(datasource)
         return datasource

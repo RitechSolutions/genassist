@@ -155,6 +155,55 @@ export const buildGmailOAuthUrl = (
   return `https://accounts.google.com/o/oauth2/auth?${params.toString()}`;
 };
 
+// Google Drive OAuth specific functions
+export const GOOGLE_DRIVE_SCOPES = [
+  "https://www.googleapis.com/auth/drive.file",
+  "https://www.googleapis.com/auth/userinfo.email",
+];
+
+export const createTempGoogleDriveDataSource = async (
+  name: string,
+  appSettingsId: string
+): Promise<string> => {
+  const pendingDataSource: DataSource = {
+    name,
+    source_type: "google_drive",
+    connection_data: { app_settings_id: appSettingsId },
+    is_active: 0,
+  };
+
+  const response = await createDataSource(pendingDataSource);
+  return response.id!;
+};
+
+export const buildGoogleDriveOAuthUrl = (
+  clientId: string,
+  datasourceId: string
+): string => {
+  const params = new URLSearchParams({
+    client_id: clientId,
+    redirect_uri: `${window.location.origin}/gauth/callback`,
+    scope: GOOGLE_DRIVE_SCOPES.join(" "),
+    response_type: "code",
+    access_type: "offline",
+    prompt: "consent",
+    state: datasourceId,
+  });
+
+  return `https://accounts.google.com/o/oauth2/auth?${params.toString()}`;
+};
+
+/** Points a Google Drive data source at another Google configuration before it signs in. */
+export const saveGoogleDriveConfiguration = async (
+  dataSourceId: string,
+  connectionData: DataSource["connection_data"],
+  appSettingsId: string,
+): Promise<void> => {
+  await updateDataSource(dataSourceId, {
+    connection_data: { ...connectionData, app_settings_id: appSettingsId },
+  });
+};
+
 // Office365-specific functions
 export const getOffice365SettingValue = async (
   setting_key_name: string

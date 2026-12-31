@@ -2,14 +2,31 @@ import { useEffect, useState, useRef } from "react";
 import { useNavigate, useSearchParams } from "react-router-dom";
 import { toast } from "react-hot-toast";
 import { Loader2 } from "lucide-react";
+import { AxiosError } from "axios";
 import { apiRequest } from "@/config/api";
+import {
+  GOOGLE_DRIVE_SOURCE_TYPE,
+  googleSignInSourceType,
+  oauthSourceLabel,
+} from "../oauthSources";
+
+/** The server's own reason for refusing the sign-in, when it gave one. */
+const refusalReason = (error: unknown): string | undefined => {
+  const response = (error as AxiosError<{ detail?: unknown }>).response;
+  const detail = response?.data?.detail;
+  const isExplainedRefusal = response?.status === 400 && typeof detail === "string";
+  return isExplainedRefusal ? (detail as string) : undefined;
+};
 
 export function GmailOAuthCallback() {
   const navigate = useNavigate();
   const [searchParams] = useSearchParams();
+  const sourceType = googleSignInSourceType(searchParams.get("state"));
+  const accountLabel = oauthSourceLabel(sourceType);
+  const isGoogleDriveSignIn = sourceType === GOOGLE_DRIVE_SOURCE_TYPE;
   const [isProcessing, setIsProcessing] = useState(true);
   const [statusMessage, setStatusMessage] = useState(
-    "Processing Gmail Authorization"
+    `Processing ${accountLabel} Authorization`
   );
   const [shouldRedirect, setShouldRedirect] = useState(false);
   const [redirectDelay, setRedirectDelay] = useState(0);
@@ -40,7 +57,7 @@ export function GmailOAuthCallback() {
 
       if (error) {
         // OAuth was cancelled or failed
-        toast.error("Gmail authorization failed.");
+        toast.error(`${accountLabel} authorization failed.`);
         setStatusMessage("Authorization failed. Redirecting...");
         setIsProcessing(false);
         setShouldRedirect(true);
@@ -50,7 +67,7 @@ export function GmailOAuthCallback() {
 
       if (!code || !state) {
         // Invalid callback parameters
-        toast.error("Invalid Gmail authorization response.");
+        toast.error(`Invalid ${accountLabel} authorization response.`);
         setStatusMessage("Invalid response. Redirecting...");
         setIsProcessing(false);
         setShouldRedirect(true);
@@ -71,13 +88,16 @@ export function GmailOAuthCallback() {
           redirect_uri: redirectUri,
         });
 
-        toast.success("Gmail connected successfully.");
-        setStatusMessage("Gmail connected successfully! Redirecting...");
+        toast.success(`${accountLabel} connected successfully.`);
+        setStatusMessage(`${accountLabel} connected successfully! Redirecting...`);
         setIsProcessing(false);
         setShouldRedirect(true);
         setRedirectDelay(1000);
       } catch (error) {
-        toast.error("Failed to complete Gmail authorization.");
+        const driveRefusalReason = isGoogleDriveSignIn ? refusalReason(error) : undefined;
+        toast.error(
+          driveRefusalReason ?? `Failed to complete ${accountLabel} authorization.`,
+        );
         setStatusMessage("Authorization failed. Redirecting...");
         setIsProcessing(false);
         setShouldRedirect(true);

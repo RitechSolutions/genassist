@@ -1,13 +1,14 @@
 from uuid import UUID
 from fastapi import APIRouter, Depends, HTTPException, status
 from pydantic import BaseModel
-from typing import Dict, Any
+from typing import Dict, Any, Optional
 import logging
 from app.core.permissions.constants import Permissions as P
 from requests import request
 from app.auth.dependencies import auth, permissions
 from app.core.utils.encryption_utils import decrypt_key
 from app.core.utils.gmail import get_access_token, get_user_email
+from app.core.utils.google_drive import has_drive_file_access, is_google_drive_source
 from app.schemas.datasource import DataSourceUpdate
 from app.services.app_settings import AppSettingsService
 from fastapi_injector import Injected
@@ -76,6 +77,8 @@ async def store_oauth_code(
                 detail="Failed to exchange authorization code for token"
             )
 
+        ensure_drive_access_granted(ds.source_type, token_data.get("scope"))
+
         # get user email from profile
         user_email = await get_user_email(token_data['access_token'])
 
@@ -95,6 +98,16 @@ async def store_oauth_code(
         raise HTTPException(
             status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
             detail=f"Authentication failed: {str(e)}"
+        )
+
+
+def ensure_drive_access_granted(source_type: Optional[str], granted_scope: Optional[str]) -> None:
+    """Refuse a Google Drive sign-in that came back without Drive access."""
+    is_missing_drive_access = is_google_drive_source(source_type) and not has_drive_file_access(granted_scope)
+    if is_missing_drive_access:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Google Drive access was not granted. Connect again and allow access to Google Drive files.",
         )
 
 

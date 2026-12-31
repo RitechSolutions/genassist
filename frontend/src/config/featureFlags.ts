@@ -41,6 +41,11 @@ export const FeatureFlags = {
       SHOW_FALLBACK_CHAINS: 'llmSettings.showFallbackChains',
     },
 
+    // Data source types hidden from the "Source Type" list until an admin enables them.
+    DATA_SOURCES: {
+      GOOGLE_DRIVE: 'dataSources.googleDrive',
+    },
+
     // Workflow specific flags
     WORKFLOW: {
       CHAT_INPUT: 'workflow.chatInput',
