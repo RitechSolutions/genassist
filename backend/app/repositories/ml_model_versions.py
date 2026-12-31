@@ -158,7 +158,7 @@ class MLModelVersionsRepository(DbRepository[MLModelVersion]):
         }
 
     async def last_finished_runs(self) -> dict[UUID, tuple]:
-        """Each model's newest completed or failed run by model id: its status and when it ended."""
+        """Each model's newest completed, failed or stopped run by model id: its status and when it ended."""
         result = await self.db.execute(
             select(
                 MLModelPipelineRun.model_id,
@@ -170,7 +170,9 @@ class MLModelVersionsRepository(DbRepository[MLModelVersion]):
             .distinct(MLModelPipelineRun.model_id)
             .where(
                 MLModelPipelineRun.is_deleted == 0,
-                MLModelPipelineRun.status.in_([PipelineRunStatus.COMPLETED, PipelineRunStatus.FAILED]),
+                MLModelPipelineRun.status.in_(
+                    [PipelineRunStatus.COMPLETED, PipelineRunStatus.FAILED, PipelineRunStatus.CANCELLED]
+                ),
             )
             .order_by(MLModelPipelineRun.model_id, MLModelPipelineRun.created_at.desc())
         )

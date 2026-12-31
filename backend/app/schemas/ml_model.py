@@ -330,7 +330,7 @@ class MLModelEvaluationRead(BaseModel):
             "so it was trained then or before. Set for every live version."
         ),
     )
-    last_run_status: Optional[Literal["completed", "failed"]] = Field(
+    last_run_status: Optional[Literal["completed", "failed", "cancelled"]] = Field(
         default=None, description="How the newest finished pipeline run ended. None when none has finished."
     )
     last_run_ended_at: Optional[datetime] = None

@@ -107,9 +107,9 @@ function best(options: Option[], liveTask: Scored["taskType"]): Option | undefin
   return ranked.reduce((top, v) => (rank(v) > rank(top) ? v : top));
 }
 
-/** The last finished run failed, and no newer file has gone live since. */
+/** The last run failed or was stopped (saved as cancelled), and no newer file has gone live since. */
 function hasUnresolvedFailure({ last_run_status, last_run_ended_at, file_added_at }: MLModelEvaluation): boolean {
-  if (last_run_status !== "failed") return false;
+  if (last_run_status !== "failed" && last_run_status !== "cancelled") return false;
   return !last_run_ended_at || !file_added_at || new Date(last_run_ended_at) >= new Date(file_added_at);
 }
 
@@ -173,7 +173,8 @@ export function evaluateModel(source: MLModelEvaluation, now: Date = new Date())
           timeZone: displayTimeZone(),
         })}`
       : "";
-    addSerious(`Last training run failed${on}`, "Check the run.");
+    const ended = source.last_run_status === "cancelled" ? "was stopped" : "failed";
+    addSerious(`Last training run ${ended}${on}`, "Check the run.");
   }
 
   if (comparison?.grade === "About the same as baseline") {

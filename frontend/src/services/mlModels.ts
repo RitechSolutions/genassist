@@ -149,7 +149,7 @@ export interface MLModelEvaluation {
   // trained_at, or else a date the live file is known to have existed by.
   file_known_since: string | null;
   // The newest finished pipeline run.
-  last_run_status: "completed" | "failed" | null;
+  last_run_status: "completed" | "failed" | "cancelled" | null;
   last_run_ended_at: string | null;
   // The newest training of any version, live or not.
   last_trained_at: string | null;
